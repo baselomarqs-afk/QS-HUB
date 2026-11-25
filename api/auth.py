@@ -159,6 +159,21 @@ async def register(req: UserRegister, background_tasks: BackgroundTasks):
                 pass
     
     hashed = password_hash(req.password)
+    require_verif = os.environ.get("REQUIRE_EMAIL_VERIFICATION", "0").strip().lower() in ("1", "true", "yes")
+
+    if not require_verif:
+        success, err = safe_execute(
+            "INSERT INTO qto_users (email, password_hash, role, extra_projects_allowance, name, email_verified, verification_token_hash) VALUES (%s, %s, %s, %s, %s, %s, NULL)",
+            (email, hashed, "user", 0, req.name, 1)
+        )
+        if not success:
+            raise HTTPException(status_code=500, detail=f"Database insertion failed: {err}")
+        return {
+            "message": "User registered successfully. You can now sign in.",
+            "requires_verification": False,
+            "email": email,
+        }
+
     code, stored_hash = _make_verification_code()
     success, err = safe_execute(
         "INSERT INTO qto_users (email, password_hash, role, extra_projects_allowance, name, email_verified, verification_token_hash) VALUES (%s, %s, %s, %s, %s, %s, %s)",
@@ -300,11 +315,11 @@ async def login(req: UserLogin):
     if user["role"] == "blocked":
         raise HTTPException(status_code=403, detail="Your account has been suspended.")
 
-    # Block ONLY newly-registered accounts that have a pending verification code.
-    # Pre-existing accounts (verification_token_hash IS NULL) and admins are NEVER locked out.
+    # Block unverified accounts ONLY when REQUIRE_EMAIL_VERIFICATION=1 is explicitly enabled.
+    require_verif = os.environ.get("REQUIRE_EMAIL_VERIFICATION", "0").strip().lower() in ("1", "true", "yes")
     pending_verif = user.get("verification_token_hash")
     has_pending = pending_verif is not None and str(pending_verif).strip() not in ("", "nan", "None")
-    if user["role"] != "admin" and int(user["email_verified"] or 0) == 0 and has_pending:
+    if require_verif and user["role"] != "admin" and int(user["email_verified"] or 0) == 0 and has_pending:
         raise HTTPException(
             status_code=403,
             detail="EMAIL_NOT_VERIFIED: Please enter the 6-digit verification code sent to your email.",

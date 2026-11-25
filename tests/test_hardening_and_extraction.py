@@ -150,12 +150,26 @@ def test_query_param_tokens_rejected_on_api_and_cache(isolated_db_app):
 
 # ── 3. Email Verification Lifecycle (New Accounts Only; Existing Unaffected) ─
 
-def test_email_verification_new_account_and_existing_account_compatibility(isolated_db_app):
-    """New accounts require 6-digit email verification; pre-existing accounts log in directly."""
+def test_email_verification_new_account_and_existing_account_compatibility(isolated_db_app, monkeypatch):
+    """Default mode registers & logs in directly without verification code; opt-in mode enforces 6-digit code."""
     client, db_mod, _app = isolated_db_app
     from utils.security import password_hash
 
-    # Pre-existing legacy user (email_verified=0, verification_token_hash=NULL) MUST STILL LOG IN!
+    # 1. Default mode (REQUIRE_EMAIL_VERIFICATION unset/0): direct instant signup + login
+    monkeypatch.delenv("REQUIRE_EMAIL_VERIFICATION", raising=False)
+    r_direct_reg = client.post("/api/auth/register", json={
+        "email": "direct@example.com",
+        "password": "password123",
+        "name": "Eng. Direct",
+    })
+    assert r_direct_reg.status_code == 200
+    assert r_direct_reg.json().get("requires_verification") is False
+    r_direct_login = client.post("/api/auth/login", json={"email": "direct@example.com", "password": "password123"})
+    assert r_direct_login.status_code == 200
+    assert "token" in r_direct_login.json()
+
+    # 2. Opt-in mode (REQUIRE_EMAIL_VERIFICATION=1): legacy users still bypass, new users verify 6-digit code
+    monkeypatch.setenv("REQUIRE_EMAIL_VERIFICATION", "1")
     db_mod.safe_execute(
         "INSERT INTO qto_users (email, password_hash, role, email_verified, verification_token_hash) VALUES (%s, %s, 'user', 0, NULL)",
         ("legacy@example.com", password_hash("secret123")),
@@ -168,12 +182,10 @@ def test_email_verification_new_account_and_existing_account_compatibility(isola
         return True
 
     with patch("utils.mailer.send_verification_email", side_effect=_fake_send_verif):
-        # Legacy user logs in seamlessly
         r_leg = client.post("/api/auth/login", json={"email": "legacy@example.com", "password": "secret123"})
         assert r_leg.status_code == 200
         assert "token" in r_leg.json()
 
-        # New user registers -> receives 6-digit code & requires_verification=True
         r_reg = client.post("/api/auth/register", json={
             "email": "newqs@example.com",
             "password": "password123",
@@ -185,21 +197,17 @@ def test_email_verification_new_account_and_existing_account_compatibility(isola
         code = captured_codes[0]
         assert len(code) == 6 and code.isdigit()
 
-        # Unverified new user CANNOT log in yet -> 403 EMAIL_NOT_VERIFIED
         r_blk = client.post("/api/auth/login", json={"email": "newqs@example.com", "password": "password123"})
         assert r_blk.status_code == 403
         assert "EMAIL_NOT_VERIFIED" in r_blk.json()["detail"]
 
-        # Wrong code is rejected
         r_bad = client.post("/api/auth/verify-email", json={"email": "newqs@example.com", "code": "000000"})
         assert r_bad.status_code == 400
 
-        # Correct 6-digit code verifies & logs in immediately!
         r_ok = client.post("/api/auth/verify-email", json={"email": "newqs@example.com", "code": code})
         assert r_ok.status_code == 200, r_ok.text
         assert "token" in r_ok.json()
 
-        # Subsequent normal login succeeds
         r_in = client.post("/api/auth/login", json={"email": "newqs@example.com", "password": "password123"})
         assert r_in.status_code == 200
 
