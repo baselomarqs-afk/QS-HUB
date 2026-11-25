@@ -509,3 +509,39 @@ def test_step3_extract_page_foundations_and_schedules(monkeypatch, tmp_path):
         assert res_tb["tb_width"] == pytest.approx(0.25, abs=0.01)
         assert res_tb["tb_depth"] == pytest.approx(0.60, abs=0.01)
         assert res_tb["tb_total_length"] == pytest.approx(95.0, abs=0.1)
+
+
+def test_mailer_supports_both_port_465_ssl_and_port_587_starttls(monkeypatch):
+    """utils/mailer.py must use SMTP_SSL on port 465 (Hostinger) and STARTTLS on port 587."""
+    from unittest.mock import MagicMock
+    from utils.mailer import send_verification_email
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.hostinger.com")
+    monkeypatch.setenv("SMTP_USER", "support@qshub.online")
+    monkeypatch.setenv("SMTP_FROM", "support@qshub.online")
+    monkeypatch.setenv("SMTP_PASS", "dummy-test-pass")
+
+    # Port 465 -> must invoke smtplib.SMTP_SSL
+    monkeypatch.setenv("SMTP_PORT", "465")
+    fake_ssl = MagicMock()
+    fake_ssl.__enter__.return_value = fake_ssl
+    with patch("smtplib.SMTP_SSL", return_value=fake_ssl) as mock_ssl, \
+         patch("smtplib.SMTP") as mock_plain:
+        assert send_verification_email("user@example.com", "654321", "Eng. Basel") is True
+        mock_ssl.assert_called_once_with("smtp.hostinger.com", 465, timeout=20)
+        mock_plain.assert_not_called()
+        fake_ssl.login.assert_called_once_with("support@qshub.online", "dummy-test-pass")
+        fake_ssl.sendmail.assert_called_once()
+
+    # Port 587 -> must invoke smtplib.SMTP + starttls()
+    monkeypatch.setenv("SMTP_PORT", "587")
+    fake_tls = MagicMock()
+    fake_tls.__enter__.return_value = fake_tls
+    with patch("smtplib.SMTP", return_value=fake_tls) as mock_plain, \
+         patch("smtplib.SMTP_SSL") as mock_ssl:
+        assert send_verification_email("user@example.com", "654321", "Eng. Basel") is True
+        mock_plain.assert_called_once_with("smtp.hostinger.com", 587, timeout=20)
+        mock_ssl.assert_not_called()
+        fake_tls.starttls.assert_called_once()
+        fake_tls.login.assert_called_once_with("support@qshub.online", "dummy-test-pass")
+        fake_tls.sendmail.assert_called_once()

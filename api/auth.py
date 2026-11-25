@@ -167,12 +167,21 @@ async def register(req: UserRegister, background_tasks: BackgroundTasks):
     if not success:
         raise HTTPException(status_code=500, detail=f"Database insertion failed: {err}")
 
+    import asyncio
     from utils.mailer import send_verification_email
-    background_tasks.add_task(send_verification_email, email, code, req.name)
+    sent = await asyncio.to_thread(send_verification_email, email, code, req.name)
+    if not sent:
+        # Roll back the unverified row so the user isn't trapped with "already exists"
+        safe_execute("DELETE FROM qto_users WHERE email=%s AND email_verified=0", (email,))
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to send the verification email right now. Please try again shortly or contact support@qshub.online.",
+        )
     
     return {
         "message": "Verification code sent to your email. Please verify to activate your account.",
         "requires_verification": True,
+        "email_sent": True,
         "email": email,
     }
 
@@ -249,9 +258,15 @@ async def resend_verification(req: ResendVerificationReq, background_tasks: Back
         "UPDATE qto_users SET verification_token_hash=%s, email_verified=0 WHERE id=%s",
         (stored_hash, int(user["id"])),
     )
-    _RESEND_COOLDOWN[email] = now
+    import asyncio
     from utils.mailer import send_verification_email
-    background_tasks.add_task(send_verification_email, email, code, user.get("name"))
+    sent = await asyncio.to_thread(send_verification_email, email, code, user.get("name"))
+    if not sent:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not deliver the verification email right now. Please try again shortly or contact support@qshub.online.",
+        )
+    _RESEND_COOLDOWN[email] = now
     return {"message": "A new 6-digit verification code has been sent to your email."}
 
 

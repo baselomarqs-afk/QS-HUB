@@ -1,124 +1,112 @@
+"""SMTP email delivery (supports both Port 465 SSL and Port 587 STARTTLS)."""
+from __future__ import annotations
+
+import html as _html
+import logging
 import os
+import re
 import smtplib
-from email.mime.text import MIMEText
+from email.header import Header
 from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.utils import formataddr
 
-def send_admin_email(subject: str, body_html: str) -> bool:
-    """
-    Sends a real email via SMTP to the Admin.
-    Expects SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, QTO_ADMIN_EMAIL in environment variables.
-    """
-    smtp_host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
-    smtp_port = int(os.environ.get("SMTP_PORT", 587))
-    smtp_user = os.environ.get("SMTP_USER", "")
-    # SECURITY: no hardcoded SMTP credentials. Provide via env (rotate any that leaked).
+logger = logging.getLogger("qto.mailer")
+
+
+def _html_to_plain(body_html: str) -> str:
+    text = re.sub(r"<br\s*/?>", "\n", body_html or "", flags=re.IGNORECASE)
+    text = re.sub(r"</p>|</div>|</h[1-6]>|</li>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = _html.unescape(text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _send_smtp(
+    to_email: str,
+    subject: str,
+    body_html: str,
+    from_name: str = "THE QS HUB",
+    plain_text: str | None = None,
+) -> bool:
+    """Send an HTML + plain-text UTF-8 email via SMTP (auto-selects SSL on 465 or STARTTLS on 587)."""
+    smtp_host = (os.environ.get("SMTP_HOST") or "").strip()
+    smtp_port = int(os.environ.get("SMTP_PORT") or 587)
+    smtp_user = (os.environ.get("SMTP_USER") or "").strip()
+    # SECURITY: no hardcoded SMTP credentials — read strictly from environment variables.
     smtp_pass = os.environ.get("SMTP_PASS") or os.environ.get("SMTP_PASSWORD") or ""
-    admin_email = os.environ.get("QTO_ADMIN_EMAIL", "")
-    from_email = os.environ.get("SMTP_FROM", smtp_user)
+    from_email = (os.environ.get("SMTP_FROM") or smtp_user).strip()
+    target = (to_email or "").strip()
 
-    if not smtp_host or not smtp_user or not smtp_pass:
-        print("SMTP credentials not configured. Email not sent.")
+    if not smtp_host or not smtp_user or not smtp_pass or not target:
+        logger.warning(
+            "SMTP not fully configured (host=%s, user=%s, pass_set=%s, to=%s). Email not sent.",
+            bool(smtp_host), bool(smtp_user), bool(smtp_pass), bool(target),
+        )
         return False
 
     msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = f"AI Manager <{from_email}>"
-    msg["To"] = admin_email
+    msg["Subject"] = str(Header(subject, "utf-8"))
+    msg["From"] = formataddr((str(Header(from_name, "utf-8")), from_email))
+    msg["To"] = target
+    msg["Reply-To"] = from_email
 
-    part1 = MIMEText(body_html, "html")
-    msg.attach(part1)
+    text_body = plain_text if plain_text is not None else _html_to_plain(body_html)
+    msg.attach(MIMEText(text_body, "plain", "utf-8"))
+    msg.attach(MIMEText(body_html, "html", "utf-8"))
 
     try:
-        server = smtplib.SMTP(smtp_host, smtp_port)
-        server.starttls()
-        server.login(smtp_user, smtp_pass)
-        server.sendmail(smtp_user, admin_email, msg.as_string())
-        server.quit()
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20) as server:
+                server.login(smtp_user, smtp_pass)
+                server.sendmail(from_email, [target], msg.as_string())
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as server:
+                server.ehlo()
+                server.starttls()
+                server.ehlo()
+                server.login(smtp_user, smtp_pass)
+                server.sendmail(from_email, [target], msg.as_string())
+        logger.info("Email sent via %s:%s to %s (%s)", smtp_host, smtp_port, target, subject[:60])
         return True
-    except Exception as e:
-        print(f"Failed to send email: {e}")
+    except Exception as exc:
+        logger.error("SMTP send failed via %s:%s to %s: %s", smtp_host, smtp_port, target, exc)
         return False
+
+
+def send_admin_email(subject: str, body_html: str) -> bool:
+    """Send a real email via SMTP to the platform Admin (QTO_ADMIN_EMAIL)."""
+    admin_email = (os.environ.get("QTO_ADMIN_EMAIL") or "").strip()
+    if not admin_email:
+        logger.warning("QTO_ADMIN_EMAIL not configured. Admin email not sent.")
+        return False
+    return _send_smtp(admin_email, subject, body_html, from_name="THE QS HUB — AI Manager")
+
 
 def send_reset_email(to_email: str, token: str) -> bool:
-    """
-    Sends a password reset email to the user.
-    """
-    smtp_host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
-    smtp_port = int(os.environ.get("SMTP_PORT", 587))
-    smtp_user = os.environ.get("SMTP_USER", "")
-    smtp_pass = os.environ.get("SMTP_PASS") or os.environ.get("SMTP_PASSWORD") or ""
-    from_email = os.environ.get("SMTP_FROM", smtp_user)
-
-    if not smtp_host or not smtp_user or not smtp_pass:
-        print("SMTP credentials not configured. Email not sent.")
-        return False
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = "Password Reset Token - THE QS HUB"
-    msg["From"] = f"The QS Hub <{from_email}>"
-    msg["To"] = to_email
-
+    """Send a password reset token email to the user."""
+    safe_token = _html.escape(str(token))
     body_html = f"""
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #ddd; border-radius: 10px;">
-        <h2 style="color: #3b82f6;">Password Reset</h2>
+        <h2 style="color: #3b82f6;">Password Reset — THE QS HUB</h2>
         <p>You requested a password reset for your THE QS HUB account.</p>
         <p>Please use the following reset token on the platform to set a new password:</p>
         <div style="background-color: #f3f4f6; padding: 15px; text-align: center; font-size: 20px; font-weight: bold; letter-spacing: 2px; border-radius: 8px; margin: 20px 0;">
-            {token}
+            {safe_token}
         </div>
         <p style="color: #666; font-size: 14px;">If you didn't request this, you can safely ignore this email.</p>
     </div>
     """
-    part1 = MIMEText(body_html, "html")
-    msg.attach(part1)
+    return _send_smtp(to_email, "Password Reset Token - THE QS HUB", body_html, from_name="THE QS HUB")
 
-    try:
-        server = smtplib.SMTP(smtp_host, smtp_port)
-        server.starttls()
-        server.login(smtp_user, smtp_pass)
-        server.sendmail(smtp_user, to_email, msg.as_string())
-        server.quit()
-        return True
-    except Exception as e:
-        print(f"Failed to send reset email: {e}")
-        return False
+
 def send_custom_email(subject: str, body_html: str, to_email: str) -> bool:
-    """
-    Sends a custom email via SMTP to a specific user.
-    """
-    smtp_host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
-    smtp_port = int(os.environ.get("SMTP_PORT", 587))
-    smtp_user = os.environ.get("SMTP_USER", "")
-    smtp_pass = os.environ.get("SMTP_PASS") or os.environ.get("SMTP_PASSWORD") or ""
-    from_email = os.environ.get("SMTP_FROM", smtp_user)
-
-    if not smtp_host or not smtp_user or not smtp_pass:
-        print("SMTP credentials not configured. Email not sent.")
-        return False
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = f"The QS Hub <{from_email}>"
-    msg["To"] = to_email
-
-    part1 = MIMEText(body_html, "html")
-    msg.attach(part1)
-
-    try:
-        server = smtplib.SMTP(smtp_host, smtp_port)
-        server.starttls()
-        server.login(smtp_user, smtp_pass)
-        server.sendmail(smtp_user, to_email, msg.as_string())
-        server.quit()
-        return True
-    except Exception as e:
-        print(f"Failed to send custom email: {e}")
-        return False
+    """Send a custom email via SMTP to a specific user."""
+    return _send_smtp(to_email, subject, body_html, from_name="THE QS HUB")
 
 
 def send_verification_email(to_email: str, code: str, name: str | None = None) -> bool:
     """Send a bilingual 6-digit email verification code to newly registered users."""
-    import html as _html
     safe_name = _html.escape((name or "").strip())
     greeting_en = f"Hi {safe_name}," if safe_name else "Hi,"
     greeting_ar = f"مرحباً {safe_name}،" if safe_name else "مرحباً،"
@@ -140,4 +128,17 @@ def send_verification_email(to_email: str, code: str, name: str | None = None) -
         </div>
     </div>
     """
-    return send_custom_email("THE QS HUB — Email Verification Code | رمز تأكيد الحساب", body_html, to_email)
+    plain = (
+        f"THE QS HUB - Email Verification Code\n\n"
+        f"Your 6-digit verification code is: {code}\n"
+        f"This code expires in 30 minutes.\n\n"
+        f"رمز تأكيد حسابك في THE QS HUB هو: {code}\n"
+        f"صلاحية الرمز 30 دقيقة."
+    )
+    return _send_smtp(
+        to_email,
+        "THE QS HUB — Email Verification Code | رمز تأكيد الحساب",
+        body_html,
+        from_name="THE QS HUB Support",
+        plain_text=plain,
+    )
