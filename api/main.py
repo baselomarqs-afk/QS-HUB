@@ -174,6 +174,13 @@ async def lifespan(app: FastAPI):
         _ensure_feedback_tables()
     except Exception as _e:
         _logging.getLogger("qto").warning("ensure feedback tables failed: %s", _e)
+    # Mark any orphaned 'running'/'queued' extraction jobs left over from a previous
+    # container crash/restart as failed immediately so browsers never hang at 51%.
+    try:
+        import worker as _bg_worker
+        _bg_worker.cleanup_orphaned_running_jobs()
+    except Exception as _we:
+        _logging.getLogger("qto").warning("cleanup orphaned jobs failed: %s", _we)
     # Start the garbage collection background task on startup
     task = asyncio.create_task(cache_cleanup_task())
     yield

@@ -547,6 +547,8 @@ async def _ask_ai_with_retry(img_bytes: bytes, full_prompt: str, mgr, force_reex
                 )
 
             resp = await asyncio.to_thread(_call_model)
+            if hasattr(mgr, "mark_success"):
+                mgr.mark_success(current_model)
             raw = re.sub(r"```json|```", "", resp.text).strip()
             
             # Save to Cache
@@ -573,12 +575,15 @@ async def _ask_ai_with_retry(img_bytes: bytes, full_prompt: str, mgr, force_reex
             last_err = str(e)
             low_err = last_err.lower()
             is_not_found = "404" in low_err or "no longer available" in low_err or "not found" in low_err
-            is_transient = any(code in low_err for code in ("429", "resource_exhausted", "quota", "503", "unavailable", "high demand", "overloaded"))
+            is_overloaded = any(code in low_err for code in ("503", "unavailable", "high demand", "overloaded"))
+            is_transient = is_overloaded or any(code in low_err for code in ("429", "resource_exhausted", "quota"))
 
             if is_not_found and hasattr(mgr, "mark_model_unavailable"):
                 mgr.mark_model_unavailable(current_model)
             else:
                 mgr.mark_rate_limited(current_key, current_model)
+                if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
+                    mgr.mark_model_overloaded(current_model)
             consecutive_failures += 1
             
             if not is_transient and not is_not_found:
@@ -1073,6 +1078,8 @@ Return ONLY this JSON structure (null for not found):
                     full_prompt,
                 ],
             )
+            if hasattr(mgr, "mark_success"):
+                mgr.mark_success(current_model)
             raw  = re.sub(r"```json|```", "", resp.text).strip()
             data = json.loads(raw)
             
@@ -1152,12 +1159,15 @@ Return ONLY this JSON structure (null for not found):
             last_err = str(e)
             low_err = last_err.lower()
             is_not_found = "404" in low_err or "no longer available" in low_err or "not found" in low_err
-            is_transient = any(code in low_err for code in ("429", "resource_exhausted", "quota", "503", "unavailable", "high demand", "overloaded"))
+            is_overloaded = any(code in low_err for code in ("503", "unavailable", "high demand", "overloaded"))
+            is_transient = is_overloaded or any(code in low_err for code in ("429", "resource_exhausted", "quota"))
 
             if is_not_found and hasattr(mgr, "mark_model_unavailable"):
                 mgr.mark_model_unavailable(current_model)
             else:
                 mgr.mark_rate_limited(current_key, current_model)
+                if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
+                    mgr.mark_model_overloaded(current_model)
             consecutive_failures += 1
             
             if not is_transient and not is_not_found:

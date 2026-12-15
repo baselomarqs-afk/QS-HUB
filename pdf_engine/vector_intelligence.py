@@ -17,9 +17,36 @@ Covers:
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections import defaultdict
 from typing import Optional
+
+_MAX_VECTOR_STREAM_BYTES = int(
+    os.environ.get(
+        "QTO_MAX_VECTOR_STREAM_BYTES",
+        "2200000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
+    )
+)
+_MAX_SEGMENTS = 35000
+
+
+def _is_bloated_vector_page(page) -> bool:
+    """Return True if a page's raw vector stream is too dense for 512MB RAM hosts."""
+    try:
+        doc = getattr(page, "parent", None)
+        if doc is None:
+            return False
+        total = 0
+        for xref in page.get_contents() or ():
+            stream = doc.xref_stream(xref)
+            if stream:
+                total += len(stream)
+                if total > _MAX_VECTOR_STREAM_BYTES:
+                    return True
+    except Exception:
+        return False
+    return False
 
 try:
     import fitz  # PyMuPDF
@@ -43,6 +70,9 @@ def _pt_to_m(scale_ratio: float) -> float:
 def _iter_segments(page):
     """Yield (x1, y1, x2, y2, length_pt, width) for every straight edge, incl.
     rectangle sides. `width` is the stroke line-weight (0 if unknown)."""
+    if _is_bloated_vector_page(page):
+        return
+    emitted = 0
     for d in page.get_drawings():
         width = float(d.get("width") or 0) or 0.0
         for it in d.get("items", []):
@@ -50,13 +80,17 @@ def _iter_segments(page):
                 if it[0] == "l":
                     p1, p2 = it[1], it[2]
                     yield (p1.x, p1.y, p2.x, p2.y, math.hypot(p2.x - p1.x, p2.y - p1.y), width)
+                    emitted += 1
                 elif it[0] == "re":
                     r = it[1]
                     corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]
                     for a, b in zip(corners, corners[1:] + corners[:1]):
                         yield (a[0], a[1], b[0], b[1], math.hypot(b[0] - a[0], b[1] - a[1]), width)
+                        emitted += 1
             except Exception:
                 continue
+            if emitted >= _MAX_SEGMENTS:
+                return
 
 
 def _dimension_tokens(page):
@@ -216,7 +250,7 @@ def _shoelace(points) -> float:
 def polygon_area_m2(page, scale_ratio: int) -> Optional[float]:
     """Largest plausible CLOSED polygon area (m²) via shoelace — a real footprint
     instead of a bounding box. Returns None if nothing convincing is found."""
-    if fitz is None:
+    if fitz is None or _is_bloated_vector_page(page):
         return None
     try:
         pt_to_m = _pt_to_m(scale_ratio)
@@ -253,7 +287,7 @@ def filtered_building_bounds(page, scale_ratio: int) -> Optional[dict]:
     """Bounding box of the WALL-weight geometry only (dimension/grid lines have a
     thinner stroke and are dropped), clipped away from the title block. Returns
     {longest_length_m, longest_width_m, external_perimeter_m} or None."""
-    if fitz is None:
+    if fitz is None or _is_bloated_vector_page(page):
         return None
     try:
         pt_to_m = _pt_to_m(scale_ratio)

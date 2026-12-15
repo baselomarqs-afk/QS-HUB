@@ -39,6 +39,37 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi.responses import StreamingResponse
 import asyncio
 import concurrent.futures
+import gc
+
+
+def _find_page_image(project_cache: str, pdf_type: str, page_idx: int) -> str | None:
+    prefix = "str" if pdf_type == "structural" else "arch"
+    for ext in ("jpg", "jpeg", "png"):
+        p = os.path.join(project_cache, f"{prefix}_page_{page_idx}.{ext}")
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def _count_available_page_images(project_cache: str, ready: List[Dict[str, Any]]) -> int:
+    return sum(
+        1 for p in ready
+        if _find_page_image(project_cache, p.get("pdf", ""), int(p.get("page_index", 0))) is not None
+    )
+
+
+def _extraction_page_workers() -> int:
+    """Keep page concurrency at 1 on 512MB Render hosts to avoid OOM kills on dense CAD PDFs."""
+    env_override = os.environ.get("EXTRACTION_MAX_WORKERS")
+    if env_override:
+        try:
+            return max(1, min(4, int(env_override)))
+        except ValueError:
+            pass
+    if os.environ.get("RENDER") in ("true", "1"):
+        return 1
+    from utils.key_manager import get_key_manager
+    return 2 if get_key_manager().key_count() >= 4 else 1
 
 
 def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) -> Dict[str, Any]:
@@ -70,6 +101,14 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
         raise ValueError("No pages classified for extraction. Please classify drawings first.")
 
     project_cache = os.path.join(CACHE_ROOT, str(project_id))
+
+    # Guard against Render ephemeral disk wipe after restart/sleep: NEVER silently skip
+    # every page and advance to Step 4 with all zeros!
+    if _count_available_page_images(project_cache, ready) == 0:
+        raise ValueError(
+            "CACHE_EXPIRED: Temporary drawing files were cleared after a server restart. "
+            "Please go back to Step 1 and re-upload your PDF drawings to run extraction."
+        )
 
     str_texts = state_data.get("str_texts") or []
     arch_texts = state_data.get("arch_texts") or []
@@ -217,6 +256,8 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
                 "drawing_type": dtype,
                 **page_info,
             }
+        finally:
+            gc.collect()
 
     results = {}
     total_pages = len(ready)
@@ -225,8 +266,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
     initial_args = [(p, None) for p in ready]
     completed_count = 0
 
-    from utils.key_manager import get_key_manager
-    _page_workers = 2 if get_key_manager().key_count() >= 4 else 1
+    _page_workers = _extraction_page_workers()
     with ThreadPoolExecutor(max_workers=_page_workers) as executor:
         future_to_args = {executor.submit(extract_single_page, arg): arg for arg in initial_args}
         while future_to_args:
@@ -253,6 +293,14 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
 
                 progress = 5 + int(70 * (completed_count / total_pages))
                 _emit(progress, f"Extracting AI Data ({completed_count}/{total_pages})...")
+
+    # Never silently advance to Step 4 with all zeros when 0 pages succeeded!
+    ok_pages = sum(1 for v in results.values() if isinstance(v, dict) and v.get("_ok"))
+    if len(results) == 0 or ok_pages == 0:
+        raise ValueError(
+            "Extraction could not read any pages (0 successful pages). "
+            "Please re-upload your PDF drawings in Step 1 and try again."
+        )
 
     _emit(80, "Cross-checking doors and windows...")
 

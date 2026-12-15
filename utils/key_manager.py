@@ -86,6 +86,8 @@ class KeyManager:
 
         self._index = 0
         self._usage: dict = {}
+        self._model_503_streak: dict[str, int] = {}
+        self._model_cooldown_until: dict[str, float] = {}
         for k, m in self._combinations:
             self._usage[(k, m)] = {"count": 0, "date": date.today(), "exhausted": False, "exhausted_at": 0, "permanent": False}
 
@@ -101,6 +103,22 @@ class KeyManager:
                 self._advance()
                 return combo
             return None, "gemini-2.5-flash" # fallback if all exhausted
+
+    def mark_success(self, model: str):
+        """Reset consecutive 503 streak when a model responds normally."""
+        with self._lock:
+            self._model_503_streak[model] = 0
+
+    def mark_model_overloaded(self, model: str, cooldown_seconds: int = 90):
+        """Track consecutive 503/overloaded responses for a model; after 3 in a row,
+        temporarily cool down the entire model so traffic fails over immediately to
+        healthy models instead of burning 20 keys on an overloaded endpoint."""
+        with self._lock:
+            streak = self._model_503_streak.get(model, 0) + 1
+            self._model_503_streak[model] = streak
+            if streak >= 3:
+                self._model_cooldown_until[model] = time.time() + cooldown_seconds
+                self._model_503_streak[model] = 0
 
     def mark_rate_limited(self, key: str, model: str):
         """استدعِ هذا عند استقبال 429 أو 503 — يتخطى هذه التركيبة لمدة 60 ثانية فقط."""
@@ -169,6 +187,12 @@ class KeyManager:
         now = time.time()
         for _ in range(len(self._combinations)):
             combo = self._combinations[self._index % len(self._combinations)]
+            _k, m = combo
+            # Skip any model currently in temporary 503 overload cooldown
+            cd_until = self._model_cooldown_until.get(m, 0.0)
+            if cd_until > now:
+                self._index += 1
+                continue
             u = self._usage[combo]
             # Auto-recover temporary 429/503 cooldowns after 60 seconds (never recover 404 permanent models same day)
             if u["exhausted"] and not u.get("permanent") and (now - u.get("exhausted_at", 0)) > 60:

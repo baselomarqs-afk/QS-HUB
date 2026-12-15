@@ -660,7 +660,13 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
             return;
           }
           if (info.status === 'failed') {
-            throw new Error(info.error || (isArabic ? 'فشلت مهمة الاستخراج.' : 'Extraction job failed.'));
+            const rawErr = String(info.error || '');
+            if (rawErr.includes('CACHE_EXPIRED') || rawErr.includes('SERVER_RESTARTED')) {
+              throw new Error(isArabic
+                ? 'تم إعادة تشغيل السيرفر ومسح الملفات المؤقتة للمخططات. يرجى الضغط على "1. رفع المخططات" بالأعلى وإعادة رفع ملفات الـ PDF ثم تشغيل الاستخراج.'
+                : 'Temporary drawing files were cleared after a server restart. Please click "1. Upload" above to re-upload your PDF drawings and run extraction again.');
+            }
+            throw new Error(rawErr || (isArabic ? 'فشلت مهمة الاستخراج.' : 'Extraction job failed.'));
           }
         } catch (pollErr) {
           if (pollErr.message && (pollErr.message.includes('interrupted') || pollErr.message.includes('انقطع') || pollErr.message.includes('failed') || pollErr.message.includes('فشلت'))) {

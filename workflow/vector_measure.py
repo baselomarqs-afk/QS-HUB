@@ -68,8 +68,36 @@ def detect_page_scale(page) -> int:
     return 100
 
 
+_MAX_VECTOR_STREAM_BYTES = int(
+    os.environ.get(
+        "QTO_MAX_VECTOR_STREAM_BYTES",
+        "2200000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
+    )
+)
+_MAX_SEGMENTS = 35000
+
+
+def _is_bloated_vector_page(page) -> bool:
+    try:
+        doc = getattr(page, "parent", None)
+        if doc is None:
+            return False
+        total = 0
+        for xref in page.get_contents() or ():
+            stream = doc.xref_stream(xref)
+            if stream:
+                total += len(stream)
+                if total > _MAX_VECTOR_STREAM_BYTES:
+                    return True
+    except Exception:
+        return False
+    return False
+
+
 def _segments(page, pt_to_m: float) -> list[tuple]:
     """All straight segments as (mx, my, length_m), filtered to plausible beams."""
+    if _is_bloated_vector_page(page):
+        return []
     out = []
     for d in page.get_drawings():
         for it in d["items"]:
@@ -87,6 +115,8 @@ def _segments(page, pt_to_m: float) -> list[tuple]:
                     L = math.hypot(b[0] - a[0], b[1] - a[1]) * pt_to_m
                     if _MIN_BEAM_M <= L <= _MAX_BEAM_M:
                         out.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, L))
+            if len(out) >= _MAX_SEGMENTS:
+                return out
     return out
 
 
@@ -176,6 +206,9 @@ def measure_tie_beams(pdf_path: str, page_index: int,
         doc.close()
         return {}
     page  = doc[page_index]
+    if _is_bloated_vector_page(page):
+        doc.close()
+        return {}
     ratio = scale_ratio or detect_page_scale(page)
     pt_to_m = _pt_to_m(ratio)
 
@@ -193,6 +226,10 @@ def measure_tie_beams(pdf_path: str, page_index: int,
                              ((r.x1, r.y1), (r.x0, r.y1)), ((r.x0, r.y1), (r.x0, r.y0))):
                     if math.hypot(b[0] - a[0], b[1] - a[1]) > 3:
                         raw.append((a[0], a[1], b[0], b[1]))
+            if len(raw) >= _MAX_SEGMENTS:
+                break
+        if len(raw) >= _MAX_SEGMENTS:
+            break
 
     occ = _mark_occurrences(page, _TB_MARK_RE)   # {mark: [(cx,cy)…]}
     doc.close()

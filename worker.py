@@ -6,11 +6,14 @@ request/response cycle so the API never blocks on long-running AI calls.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import gc
 import json
 import logging
+import os
 import threading
 import time
 import traceback
+import uuid
 
 from utils.jobs import (
     get_job,
@@ -24,11 +27,15 @@ from utils.jobs import (
 _log = logging.getLogger("qto.worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 
-# Dedicated bounded background pool (max 2 concurrent jobs protects 512MB RAM hosts
-# while keeping FastAPI's HTTP event loop 100% responsive for all other users).
-_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="qto-worker")
+# On 512MB Render hosts run 1 background extraction job at a time to prevent OOM kills;
+# on larger hosts allow 2 concurrent jobs.
+_IS_RENDER = os.environ.get("RENDER") in ("true", "1")
+_WORKER_POOL_SIZE = int(os.environ.get("QTO_BG_WORKERS", "1" if _IS_RENDER else "2"))
+_EXECUTOR = ThreadPoolExecutor(max_workers=max(1, _WORKER_POOL_SIZE), thread_name_prefix="qto-worker")
 _PROGRESS_LOCK = threading.Lock()
 _LIVE_PROGRESS: dict[int, dict] = {}
+_ACTIVE_JOB_IDS: set[int] = set()
+BOOT_ID = uuid.uuid4().hex[:12]
 
 
 # ── Job Processors ────────────────────────────────────────────────
@@ -269,42 +276,75 @@ def process_job(job: dict, progress_cb=None) -> dict:
     return result
 
 
+def cleanup_orphaned_running_jobs() -> int:
+    """Mark stale 'queued'/'running' jobs left behind by a container crash or restart as failed."""
+    from utils.db import safe_execute, safe_query
+    try:
+        df = safe_query(
+            "SELECT id FROM qto_background_jobs WHERE status IN ('queued', 'running')"
+        )
+        if df.empty:
+            return 0
+        with _PROGRESS_LOCK:
+            active_now = set(_ACTIVE_JOB_IDS)
+        stale_ids = [int(x) for x in df["id"].tolist() if int(x) not in active_now]
+        for jid in stale_ids:
+            mark_job_failed(
+                jid,
+                "SERVER_RESTARTED: Extraction was interrupted by a server restart. Please click Run Extraction again (or re-upload PDFs in Step 1 if prompted).",
+            )
+        if stale_ids:
+            _log.warning("Cleaned up %d orphaned background job(s): %s", len(stale_ids), stale_ids)
+        return len(stale_ids)
+    except Exception as exc:
+        _log.warning("Orphaned job cleanup error: %s", exc)
+        return 0
+
+
 def _run_job_by_id(job_id: int) -> None:
     """Execute a queued job inside the background thread pool without blocking HTTP."""
-    job = get_job(job_id)
-    if not job:
-        _log.warning("Background job #%d not found", job_id)
-        return
-    mark_job_started(job_id)
-
-    def _on_progress(progress: int, status_text: str) -> None:
-        with _PROGRESS_LOCK:
-            _LIVE_PROGRESS[job_id] = {
-                "progress": int(progress),
-                "status_text": str(status_text),
-            }
-        try:
-            update_job_progress(job_id, int(progress), str(status_text))
-        except Exception:
-            pass
-
-    _on_progress(5, "Starting background extraction worker...")
+    with _PROGRESS_LOCK:
+        _ACTIVE_JOB_IDS.add(int(job_id))
     try:
-        result = process_job(job, progress_cb=_on_progress)
-        mark_job_done(job_id, result)
+        job = get_job(job_id)
+        if not job:
+            _log.warning("Background job #%d not found", job_id)
+            return
+        mark_job_started(job_id)
+
+        def _on_progress(progress: int, status_text: str) -> None:
+            with _PROGRESS_LOCK:
+                _LIVE_PROGRESS[job_id] = {
+                    "progress": int(progress),
+                    "status_text": str(status_text),
+                }
+            try:
+                update_job_progress(job_id, int(progress), str(status_text))
+            except Exception:
+                pass
+
+        _on_progress(5, "Starting background extraction worker...")
+        try:
+            result = process_job(job, progress_cb=_on_progress)
+            mark_job_done(job_id, result)
+            with _PROGRESS_LOCK:
+                _LIVE_PROGRESS[job_id] = {"progress": 100, "status_text": "Completed"}
+        except Exception as exc:
+            _log.exception("Background job #%d failed", job_id)
+            err_msg = str(exc) or traceback.format_exc()
+            mark_job_failed(job_id, err_msg)
+            with _PROGRESS_LOCK:
+                _LIVE_PROGRESS.pop(job_id, None)
+    finally:
         with _PROGRESS_LOCK:
-            _LIVE_PROGRESS[job_id] = {"progress": 100, "status_text": "Completed"}
-    except Exception as exc:
-        _log.exception("Background job #%d failed", job_id)
-        err_msg = str(exc) or traceback.format_exc()
-        mark_job_failed(job_id, err_msg)
-        with _PROGRESS_LOCK:
-            _LIVE_PROGRESS.pop(job_id, None)
+            _ACTIVE_JOB_IDS.discard(int(job_id))
+        gc.collect()
 
 
 def submit_background_job(job_id: int) -> None:
     """Dispatch an already-enqueued job to the worker thread pool immediately."""
     with _PROGRESS_LOCK:
+        _ACTIVE_JOB_IDS.add(int(job_id))
         _LIVE_PROGRESS[job_id] = {"progress": 2, "status_text": "Queued for extraction worker..."}
     _EXECUTOR.submit(_run_job_by_id, int(job_id))
 
@@ -328,6 +368,7 @@ def get_job_status(job_id: int, user_id: int, role: str = "user") -> dict | None
 
     with _PROGRESS_LOCK:
         live = _LIVE_PROGRESS.get(job_id)
+        is_active_here = int(job_id) in _ACTIVE_JOB_IDS
 
     if status == "done":
         return {
@@ -346,6 +387,24 @@ def get_job_status(job_id: int, user_id: int, role: str = "user") -> dict | None
             "status_text": "Extraction failed",
             "result": None,
             "error": str(job.get("error") or "Extraction job failed."),
+        }
+
+    # If the DB says running/queued, but this live server process has NO active worker
+    # tracking this job (e.g. Render restarted mid-extraction), fail it immediately so
+    # the user's browser NEVER freezes at 51% forever!
+    if status in ("queued", "running") and not is_active_here:
+        err_msg = (
+            "SERVER_RESTARTED: Extraction was interrupted by a server restart. "
+            "Please go back to Step 1 and re-upload your PDF drawings to try again."
+        )
+        mark_job_failed(int(job_id), err_msg)
+        return {
+            "job_id": int(job_id),
+            "status": "failed",
+            "progress": 0,
+            "status_text": "Interrupted by server restart",
+            "result": None,
+            "error": err_msg,
         }
 
     # Queued or running

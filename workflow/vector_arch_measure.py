@@ -1,11 +1,35 @@
 import sys
 import os
+import gc
 import math
 import fitz
 from collections import defaultdict
 import re
 
 sys.path.insert(0, os.path.dirname(__file__))
+
+# Guard against bloated AutoCAD hatch PDFs that expand into 300-500MB Python dicts
+# and OOM-kill 512MB hosts (Render Free/Starter). Above this raw content-stream size,
+# skip vector parsing cleanly so AI Vision + OpenCV finish without crashing.
+_MAX_VECTOR_STREAM_BYTES = int(
+    os.environ.get(
+        "QTO_MAX_VECTOR_STREAM_BYTES",
+        "2200000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
+    )
+)
+_MAX_RAW_SEGMENTS = 35000
+
+
+def _page_stream_bytes(doc, page) -> int:
+    total = 0
+    try:
+        for xref in page.get_contents() or ():
+            stream = doc.xref_stream(xref)
+            if stream:
+                total += len(stream)
+    except Exception:
+        return 0
+    return total
 
 def _pt_to_m(scale_ratio: int) -> float:
     return (25.4 / 72.0) * scale_ratio / 1000.0
@@ -47,6 +71,15 @@ def extract_arch_vectors(pdf_path: str, page_index: int, scale_ratio: int = None
         doc.close()
         return {}
     page = doc[page_index]
+    stream_sz = _page_stream_bytes(doc, page)
+    if stream_sz > _MAX_VECTOR_STREAM_BYTES:
+        print(
+            f"  [Vector Engine] Skipping dense CAD vector parse on page {page_index} "
+            f"({stream_sz / 1_000_000:.2f}MB stream > {_MAX_VECTOR_STREAM_BYTES / 1_000_000:.2f}MB RAM guard; using AI Vision + OpenCV)."
+        )
+        doc.close()
+        return {}
+
     ratio = scale_ratio or detect_page_scale(page)
     pt_to_m = _pt_to_m(ratio)
 
@@ -55,7 +88,8 @@ def extract_arch_vectors(pdf_path: str, page_index: int, scale_ratio: int = None
     # weight lets us keep wall geometry and drop the rest — which is what used to
     # inflate the wall length several-fold.
     raw = []  # (x1, y1, x2, y2, width)
-    for d in page.get_drawings():
+    drawings = page.get_drawings()
+    for d in drawings:
         wt = float(d.get("width") or 0) or 0.0
         for it in d["items"]:
             if it[0] == "l":
@@ -68,7 +102,13 @@ def extract_arch_vectors(pdf_path: str, page_index: int, scale_ratio: int = None
                     (r.x1, r.y1, r.x0, r.y1, wt),
                     (r.x0, r.y1, r.x0, r.y0, wt),
                 ])
+            if len(raw) >= _MAX_RAW_SEGMENTS:
+                break
+        if len(raw) >= _MAX_RAW_SEGMENTS:
+            break
+    del drawings
     doc.close()
+    gc.collect()
 
     # Line-weight filter: keep only the heavier (wall-weight) lines — but ONLY
     # when there is a clear weight distinction AND enough lines survive, otherwise
