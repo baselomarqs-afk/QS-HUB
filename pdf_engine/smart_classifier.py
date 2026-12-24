@@ -116,6 +116,24 @@ PAGE_ITEMS_MAP = {
         "extract_items": ["slab_concrete", "beam_concrete", "parapet_block_work", "parapet_concrete"],
         "ai_prompt_focus": "Extract roof slab thickness, beam dims, parapet height and perimeter.",
     },
+    "beam_slab_schedule": {
+        "drawing_keywords": [
+            "beam schedule", "slab schedule", "beam & slab schedule", "schedule of beams",
+            "schedule of slabs", "beams schedule", "جدول الكمرات", "جدول البلاطات"
+        ],
+        "pdf_type": "structural",
+        "extract_items": ["beam_concrete_1st", "beam_concrete_2nd", "beam_concrete_roof", "slab_concrete_1st", "slab_concrete_roof"],
+        "ai_prompt_focus": "Extract every beam mark (B1, FB1, RB1, etc.) with width, depth, run length, and slab thickness.",
+    },
+    "staircase": {
+        "drawing_keywords": [
+            "staircase", "stair details", "stair section", "staircase layout", "stairs details",
+            "تفاصيل الدرج", "تفاصيل السلم", "درج", "سلم"
+        ],
+        "pdf_type": "structural",
+        "extract_items": ["staircase_1st"],
+        "ai_prompt_focus": "Extract staircase width, waist slab thickness, flights, and concrete volume per level (m³).",
+    },
     "setting_out": {
         "drawing_keywords": [
             "setting out", "site plan", "INTERLOCK", "COMPOUND", "موقع", "plot plan",

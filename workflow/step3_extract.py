@@ -64,6 +64,8 @@ FOUNDATION_TYPES = {"foundations"}
 TIE_BEAM_TYPES   = {"tie_beam"}
 SLAB_TYPES       = {"slab_1st", "slab_2nd", "slab_roof", "roof_slab"}
 SCHEDULE_TYPES   = {"schedules", "door_schedule", "window_schedule", "arch_doors", "arch_windows"}
+STAIRCASE_TYPES  = {"staircase"}
+BEAM_SLAB_SCHEDULE_TYPES = {"beam_slab_schedule"}
 SETTING_OUT_TYPES= {"setting_out"}
 ELEVATION_TYPES  = {"elevations", "sections"}
 
@@ -135,6 +137,25 @@ Extract every row of the window / glazed panel / curtain wall schedule table:
 Return ONLY this JSON (no markdown, no explanation):
 {"doors":[{"mark":"D1","width_mm":900,"height_mm":2100,"count":5}],
  "windows":[{"mark":"W1","width_mm":1500,"height_mm":2400,"count":6}],
+ "confidence":"high|medium|low","notes":""}"""
+
+STAIRCASE_PROMPT = """You are reading a STAIRCASE DETAILS / SECTION / SCHEDULE drawing of a UAE residential villa.
+Extract (ALL dimensions in METRES):
+- "width_m": flight width in metres (e.g. 1.20)
+- "waist_thickness_m": waist slab thickness in metres (e.g. 0.18 or 0.20)
+- "flights": number of flights per floor (typically 2)
+- "staircase_volume_per_level": total concrete volume per floor level in cubic metres (m³), including waist slab, steps/risers, and mid-landing (typical UAE villa: 4.0 to 10.0 m³ per level). Compute it geometrically from the drawn dimensions if not printed.
+Return ONLY this JSON (no extra text):
+{"width_m":1.20,"waist_thickness_m":0.20,"flights":2,"staircase_volume_per_level":5.5,"confidence":"high|medium|low","notes":""}"""
+
+BEAM_SLAB_SCHEDULE_PROMPT = """You are reading a STRUCTURAL SLAB & BEAM SCHEDULE sheet of a UAE villa.
+Extract EVERY beam mark (B1, B2, FB1, HB1, RB1, RFB1, etc.) and slab thickness shown (ALL dimensions in METRES):
+- "slab_thickness": typical suspended slab thickness in metres (e.g. 0.25)
+- "beams": list of every beam type in the schedule:
+    {"mark":"RB1","level":"roof|1st|2nd|general","width":<m>,"depth":<m>,"length":<total run length in m if shown else 0>,"count":<count if shown else 1>}
+Return ONLY this JSON (no extra text):
+{"slab_thickness":0.25,
+ "beams":[{"mark":"B1","level":"1st","width":0.20,"depth":0.60,"length":18.0,"count":1},{"mark":"RB1","level":"roof","width":0.20,"depth":0.60,"length":22.0,"count":1}],
  "confidence":"high|medium|low","notes":""}"""
 
 SETTING_OUT_PROMPT = """You are reading a SETTING OUT (site layout / master plan) of a UAE villa.
@@ -658,6 +679,10 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
         full_prompt = COLUMN_PROMPT
     elif drawing_type in PERFLOOR_COLUMN_TYPES:
         full_prompt = PERFLOOR_COLUMN_PROMPT
+    elif drawing_type in STAIRCASE_TYPES:
+        full_prompt = STAIRCASE_PROMPT
+    elif drawing_type in BEAM_SLAB_SCHEDULE_TYPES:
+        full_prompt = BEAM_SLAB_SCHEDULE_PROMPT
         
     elif drawing_type in FOUNDATION_TYPES:
         import asyncio

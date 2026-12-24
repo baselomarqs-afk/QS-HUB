@@ -30,7 +30,10 @@ def test_classify_rejects_regulations_notes_and_boundary_wall():
     assert _classify_single(rebar_detail, "structural")["detected_type"] == "unknown"
 
     stair_str = "STAIR CASE LAYOUT B1 WITH STAIR SECTION 1-1 FROM TIE BEAM TO LANDING LVL"
-    assert _classify_single(stair_str, "structural")["detected_type"] == "unknown"
+    assert _classify_single(stair_str, "structural")["detected_type"] == "staircase"
+
+    beam_sched = "SCHEDULE OF BEAMS AND SLABS B1 200x600 RB1 200x600 SLAB S1 THK 180MM"
+    assert _classify_single(beam_sched, "structural")["detected_type"] == "beam_slab_schedule"
 
 
 def test_classify_structural_distinguishes_columns_tie_beam_footings_slabs():

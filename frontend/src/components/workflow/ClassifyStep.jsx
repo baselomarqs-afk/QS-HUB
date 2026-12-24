@@ -131,6 +131,8 @@ export default function ClassifyStep({
                   <option value="slab_1st">{isArabic ? 'سقف الأول (1st Floor Slab)' : '1st Floor Slab'}</option>
                   <option value="slab_2nd">{isArabic ? 'سقف الثاني (2nd Floor Slab)' : '2nd Floor Slab'}</option>
                   <option value="roof_slab">{isArabic ? 'سقف الملحق/السطح (Roof Slab)' : 'Roof Slab'}</option>
+                  <option value="beam_slab_schedule">{isArabic ? 'جدول البلاطات والكمرات (Slab & Beam Schedule)' : 'Slab & Beam Schedule'}</option>
+                  <option value="staircase">{isArabic ? 'تفاصيل الدرج / السلم (Staircase Details)' : 'Staircase Details'}</option>
                   <option value="elevations">{isArabic ? 'الواجهات والمقاطع (Elevations / Sections)' : 'Elevations / Sections'}</option>
                   <option value="ground_floor_plan">{isArabic ? 'معماري الأرضي (Ground Floor Plan)' : 'Ground Floor Plan'}</option>
                   <option value="first_floor_plan">{isArabic ? 'معماري الأول (First Floor Plan)' : 'First Floor Plan'}</option>

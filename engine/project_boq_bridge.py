@@ -215,6 +215,7 @@ def _tie_beam_dims(project: dict) -> tuple[float, float, float, bool]:
 def _slab_beams(project: dict, slab_key: str, floor_area: float) -> tuple[list[dict], bool]:
     """
     Slab beams → engine keys: length_m, width_m, depth_m, count.
+    Falls back to schedules['beam_slab_schedule'] when a floor slab plan omitted beam dimensions.
     """
     alt_keys = {
         "slab_1f": ["slab_1st", "slab_1f"],
@@ -230,6 +231,18 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float) -> tuple[list[d
                         .get("beams", []))
         if beams:
             break
+
+    if not beams:
+        combined = (project.get("schedules", {}).get("beam_slab_schedule") or {}).get("beams") or []
+        if combined:
+            is_roof = slab_key == "slab_roof"
+            roof_beams = [
+                b for b in combined
+                if str(b.get("level") or "").lower() in ("roof", "top_roof")
+                or str(b.get("mark") or "").upper().startswith(("RB", "RFB"))
+            ]
+            floor_beams = [b for b in combined if b not in roof_beams]
+            beams = (roof_beams or combined) if is_roof else (floor_beams or combined)
 
     estimated = False
     out = []

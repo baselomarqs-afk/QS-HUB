@@ -156,6 +156,9 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
             if "slab_2nd" in lw: retry_map.setdefault("slab_2nd", []).append(w)
             if "roof_slab" in lw or "beam" in lw:
                 retry_map.setdefault("roof_slab", []).append(w)
+                retry_map.setdefault("beam_slab_schedule", []).append(w)
+            if "stair" in lw:
+                retry_map.setdefault("staircase", []).append(w)
             if "door" in lw or "window" in lw:
                 retry_map.setdefault("door_schedule", []).append(w)
                 retry_map.setdefault("window_schedule", []).append(w)

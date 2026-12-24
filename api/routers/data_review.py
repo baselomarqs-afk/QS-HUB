@@ -105,6 +105,48 @@ def reconstruct_project_inputs(state_data: dict):
             existing = (schedules.get(dtype) or {}).get("beams") or []
             if (dtype not in schedules) or (new_beams and len(new_beams) >= len(existing)):
                 schedules[dtype] = {"beams": new_beams, "slab_thickness_mm": ((page.get("slab_thickness") or 0.2) * 1000)}
+        elif dtype == "beam_slab_schedule":
+            new_beams = page.get("beams") or []
+            existing_bs = (schedules.get("beam_slab_schedule") or {}).get("beams") or []
+            merged_bs = list(existing_bs)
+            seen_marks = {str(b.get("mark") or "").strip().upper() for b in merged_bs if b.get("mark")}
+            for b in new_beams:
+                mk = str(b.get("mark") or "").strip().upper()
+                if not mk or mk not in seen_marks:
+                    merged_bs.append(b)
+                    if mk:
+                        seen_marks.add(mk)
+            slab_thk_mm = ((page.get("slab_thickness") or 0.25) * 1000)
+            schedules["beam_slab_schedule"] = {"beams": merged_bs, "slab_thickness_mm": slab_thk_mm}
+            # Backfill roof_slab / slab_1st / slab_2nd beams when layout pages omitted beam tables
+            if merged_bs:
+                roof_bs = [
+                    b for b in merged_bs
+                    if str(b.get("level") or "").lower() in ("roof", "top_roof")
+                    or str(b.get("mark") or "").upper().startswith(("RB", "RFB"))
+                ]
+                second_bs = [
+                    b for b in merged_bs
+                    if str(b.get("level") or "").lower() in ("2nd", "second", "2f")
+                    or str(b.get("mark") or "").upper().startswith(("SB", "B2F"))
+                ]
+                floor_bs = [b for b in merged_bs if b not in roof_bs and b not in second_bs]
+                if roof_bs and not ((schedules.get("roof_slab") or {}).get("beams")):
+                    schedules.setdefault("roof_slab", {})["beams"] = roof_bs
+                if floor_bs and not ((schedules.get("slab_1st") or {}).get("beams")):
+                    schedules.setdefault("slab_1st", {})["beams"] = floor_bs
+                if second_bs and not ((schedules.get("slab_2nd") or {}).get("beams")):
+                    schedules.setdefault("slab_2nd", {})["beams"] = second_bs
+        elif dtype == "staircase":
+            sv = float(page.get("staircase_volume_per_level") or page.get("staircase_volume_m3") or 0.0)
+            if 1.0 <= sv <= 35.0:
+                confirmed["staircase_volume_per_level"] = round(sv, 2)
+                schedules["staircase"] = {
+                    "volume_per_level_m3": round(sv, 2),
+                    "flights": page.get("flights"),
+                    "width_m": page.get("width_m"),
+                    "waist_thickness_m": page.get("waist_thickness_m"),
+                }
                 
     confirmed["schedules"] = schedules
 

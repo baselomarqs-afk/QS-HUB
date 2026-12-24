@@ -289,3 +289,51 @@ def test_boq_formatting_slabs_staircase_arabic_excel_and_pdf(tmp_path):
         p1_text = pdf_doc[0].get_text()
         assert "Plot Area: Not Provided" in p1_text
         assert "Plot Area: 0" not in p1_text
+
+
+def test_staircase_and_beam_slab_schedule_feed_boq_quantities():
+    """Dedicated staircase and beam_slab_schedule sheets must reconstruct and feed BOQ non-zero quantities."""
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.project_boq_bridge import compute_all_quantities
+
+    state = {
+        "extraction_results": {
+            "str_p1_beam_slab_schedule": {
+                "_ok": True,
+                "drawing_type": "beam_slab_schedule",
+                "slab_thickness": 0.25,
+                "beams": [
+                    {"mark": "B1", "level": "1st", "width": 0.20, "depth": 0.60, "length": 45.0, "count": 1},
+                    {"mark": "RB1", "level": "roof", "width": 0.20, "depth": 0.60, "length": 53.75, "count": 1},
+                ],
+            },
+            "str_p2_staircase": {
+                "_ok": True,
+                "drawing_type": "staircase",
+                "width_m": 1.25,
+                "waist_thickness_m": 0.20,
+                "flights": 2,
+                "staircase_volume_per_level": 6.02,
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state)
+    cad = state["confirmed_auto_data"]
+    assert abs(cad["staircase_volume_per_level"] - 6.02) < 0.01
+    assert len(cad["schedules"]["roof_slab"]["beams"]) == 1
+    assert len(cad["schedules"]["slab_1st"]["beams"]) == 1
+
+    project = {
+        "structural_levels": 3,
+        "gf_area": 250.0,
+        "ext_perimeter": 70.0,
+        "roof_slab_area": 200.0,
+        "staircase_volume_per_level": cad["staircase_volume_per_level"],
+        "schedules": cad["schedules"],
+        "floors": {},
+    }
+    res, _ = compute_all_quantities(project)
+    assert abs(res["staircase_1st"] - 12.04) < 0.05
+    assert abs(res["beam_concrete_roof"] - 6.45) < 0.05
+    assert abs(res["beam_concrete_1st"] - 5.40) < 0.05

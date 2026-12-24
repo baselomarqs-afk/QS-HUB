@@ -26,11 +26,11 @@ from workflow.workflow_state import mark_step_done
 _STRUCT_TYPES = [
     "foundations", "tie_beam", "column_layout", "upper_columns", "neck_columns",
     "ground_columns", "columns_1f", "columns_2f", "columns_roof",
-    "slab_1st", "slab_2nd", "roof_slab", "unknown",
+    "slab_1st", "slab_2nd", "roof_slab", "beam_slab_schedule", "staircase", "unknown",
 ]
 _ARCH_TYPES = [
     "ground_floor_plan", "first_floor_plan", "second_floor_plan",
-    "roof_floor_plan", "elevations", "setting_out", "schedules", "unknown",
+    "roof_floor_plan", "elevations", "setting_out", "schedules", "staircase", "unknown",
 ]
 
 # Repeating consultant title-block disclaimers that poison naive keyword matching
@@ -114,9 +114,6 @@ def _is_non_takeoff_sheet(raw_text: str, clean_text: str, pdf_type: str) -> tupl
         # Area calculation / BUA summary table sheet (NOT a floor plan — no room layout)
         if _has_kw(up, r"\b(?:AREA\s+CALCULATION|BUILT[\s\-]+UP\s+AREA\s+SCHEDULE|PROPOSED\s+VILLA\s+GROUND\s+FLOOR)\b") and len(_ROOM_WORDS_RE.findall(up)) < 3:
             return True, "area_calculation_sheet"
-        # Pure stair detail sheets (e.g. "STAIRS DETAILS - SECTION 3-3")
-        if _has_kw(up, r"\b(?:STAIRS?\s+DET(?:AILS?|IALS?)|STAIR\s*CASE\s+DET(?:AILS?|IALS?))\b"):
-            return True, "stair_details"
         # Boundary wall elevation/section detail sheets (not villa elevations and not setting-out)
         if _has_kw(up, r"\b(?:FRONT|REAR|LEFT|RIGHT)\s+ELEVATION\s+B\.?W\.?\b|\bBOUNDARY\s+WALL\s+(?:FRONT|REAR|SIDE|LEFT|RIGHT)?\s*ELEVATION\b|\bSITE\s+SECTIONS?\b"):
             return True, "boundary_wall_elevation"
@@ -128,15 +125,12 @@ def _is_non_takeoff_sheet(raw_text: str, clean_text: str, pdf_type: str) -> tupl
         if (
             60 <= len(raw_text.strip()) < 650
             and _has_kw(up, r"\b(?:COVER\s+SHEET|DRAWING\s+LIST|PROJECT\s+TITLE|MUNICIPALITY\s+APPROVAL|CLIENT\s*:)\b")
-            and not _has_kw(up, r"\b(?:FOOTING|FOUNDATION|TIE\s+BEAM|SLAB|COLUMN|BEAM)\b")
+            and not _has_kw(up, r"\b(?:FOOTING|FOUNDATION|TIE\s+BEAM|SLAB|COLUMN|BEAM|STAIR)\b")
         ):
             return True, "sparse_cover"
         # Structural boundary-wall / fence layout (must NEVER be mixed with villa foundations/tie-beams!)
         if _has_kw(up, r"\b(?:BOUNDARY\s+WALL\s+(?:LAYOUT|DETAIL|SECTION|FOOTING)|TYPICAL\s+IN\s+BOUNDARY\s+WALL|COMPOUND\s+WALL\s+(?:LAYOUT|FOOTING|DETAIL))\b"):
             return True, "structural_boundary_wall"
-        # Staircase structural layout/detail sheet (staircase concrete is computed parametrically per level)
-        if _has_kw(up, r"\b(?:STAIR\s*CASE\s+(?:LAYOUT|DETAIL|TREAD)|STAIRS?\s+DETAILS?)\b") and not _has_kw(up, r"\b(?:FIRST\s+FLOOR|1ST\s+FLOOR|F\.?FLOOR|ROOF)\s+SLAB\b"):
-            return True, "structural_stair_detail"
         # Standard/typical rebar details & notes sheets (no villa layout)
         if _has_kw(up, r"\b(?:TYPICAL\s+ARRANGEMENT\s+OF|TYPICAL\s+RFT\.?\s+DETAIL|TYPICAL\s+DETAIL\s+OF|TYPICAL\s+SLAB\s+DETAIL|SLEEVE\s+THROUGH|SCHEDULE\s+OF\s+PUNCHING\s+SHEAR|COLUMN\s+REACTIONS)\b"):
             return True, "typical_rebar_detail"
@@ -154,6 +148,18 @@ def _classify_structural(raw_text: str, clean_text: str) -> dict:
         return {"detected_type": "unknown", "confidence": "high", "items": [], "reason": reason}
 
     up = clean_text.upper()
+
+    # 0. Dedicated Staircase Structural Layout / Section / Reinforcement Detail Sheet
+    if _has_kw(
+        up,
+        r"\b(?:STAIR\s*CASE\s+(?:LAYOUT|DET(?:AILS?|IALS?)|SECTION|PLAN|REINFORCEMENT|RFT|TREAD)|"
+        r"STAIRS?\s+DET(?:AILS?|IALS?)|STAIR\s+SECTION)\b",
+    ) and not _has_kw(up, r"\b(?:FIRST\s+FLOOR|1ST\s+FLOOR|F\.?FLOOR|ROOF)\s+SLAB\b"):
+        return {
+            "detected_type": "staircase",
+            "confidence": "high",
+            "items": PAGE_ITEMS_MAP["staircase"]["extract_items"],
+        }
 
     # 1. Explicit Tie-Beam Layout (must check BEFORE generic "column layout" because
     #    some consultants title the tie-beam plan "TIE BEAM COLUMN LAYOUT" alongside
@@ -265,6 +271,19 @@ def _classify_structural(raw_text: str, clean_text: str) -> dict:
             "items": PAGE_ITEMS_MAP["slab_1st"]["extract_items"],
         }
 
+    # 4b. Dedicated Beam & Slab Schedule Sheet (standalone schedule without a floor slab layout)
+    if _has_kw(
+        up,
+        r"\b(?:BEAM\s*(?:&|AND|/)?\s*SLAB\s+SCHEDULE|SLAB\s*(?:&|AND|/)?\s*BEAM\s+SCHEDULE|"
+        r"SCHEDULE\s+(?:OF|FOR)\s+(?:BEAMS?|SLABS?|SLABS?\s*(?:&|AND)\s*BEAMS?|BEAMS?\s*(?:&|AND)\s*SLABS?)|"
+        r"BEAMS?\s+SCHEDULE|SLABS?\s+SCHEDULE)\b",
+    ):
+        return {
+            "detected_type": "beam_slab_schedule",
+            "confidence": "high",
+            "items": PAGE_ITEMS_MAP["beam_slab_schedule"]["extract_items"],
+        }
+
     # 5. Soft keyword fallback (low/medium confidence -> triggers AI Vision confirmation!)
     scores = {}
     for ptype, config in PAGE_ITEMS_MAP.items():
@@ -365,6 +384,17 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
             "detected_type": "roof_floor_plan",
             "confidence": "high",
             "items": PAGE_ITEMS_MAP["roof_floor_plan"]["extract_items"],
+        }
+
+    # 3b. Dedicated Staircase Details / Sections Sheet
+    if _has_kw(
+        up,
+        r"\b(?:STAIRS?\s+DET(?:AILS?|IALS?)|STAIR\s*CASE\s+(?:DET(?:AILS?|IALS?)|SECTION|PLAN|LAYOUT)|STAIR\s+SECTION)\b",
+    ):
+        return {
+            "detected_type": "staircase",
+            "confidence": "high",
+            "items": PAGE_ITEMS_MAP["staircase"]["extract_items"],
         }
 
     # 4. Elevations & Sections (distinguished cleanly from floor plans that only have callout arrows!)
@@ -484,7 +514,8 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
                 "- elevations: Villa Elevations or Building Sections (shows vertical building height & F.F.L levels)\n"
                 "- setting_out: Site Plan / Setting Out Plan (shows full plot boundary, setbacks, interlock, compound wall)\n"
                 "- schedules: Door and/or Window Schedule or Opening Details sheet\n"
-                "- unknown: Cover sheet, general notes, regulations, legend, area calculation table, boundary wall elevation/details, stair details, 3D perspectives, or blank/non-takeoff sheet."
+                "- staircase: Staircase Details, Stair Section, or Staircase Plan/Layout sheet\n"
+                "- unknown: Cover sheet, general notes, regulations, legend, area calculation table, boundary wall elevation/details, 3D perspectives, or blank/non-takeoff sheet."
             )
         else:
             guidance = (
@@ -501,7 +532,9 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
                 "- slab_1st: First Floor Slab & Beam Framing Layout (or Ground Floor Covering Slab)\n"
                 "- slab_2nd: Second Floor Slab & Beam Framing Layout\n"
                 "- roof_slab: Roof Slab & Beam Framing Layout\n"
-                "- unknown: Cover sheet, general notes, legend, typical rebar details, boundary/compound wall structural sheet, staircase details, or non-takeoff sheet."
+                "- beam_slab_schedule: Dedicated Beam Schedule and/or Slab Schedule table sheet (beams B1/RB1/TB1, slab thicknesses & rebar tables)\n"
+                "- staircase: Staircase Structural Layout, Stair Section, Flight/Landing & Waist Slab Reinforcement Details\n"
+                "- unknown: Cover sheet, general notes, legend, typical rebar details, boundary/compound wall structural sheet, or non-takeoff sheet."
             )
 
         prompt = (
