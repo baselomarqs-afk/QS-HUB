@@ -100,13 +100,20 @@ async def get_system_stats(admin: dict = Depends(verify_admin)):
                 except:
                     pass
 
-    # 4. OCR Ready Check
-    ocr_ok = False
+    # 4. OCR Ready Check — Primary OCR is Gemini Vision (multi-key); EasyOCR is optional local fallback
+    vision_ocr_keys = 0
+    try:
+        from utils.key_manager import get_key_manager
+        vision_ocr_keys = get_key_manager().key_count()
+    except Exception:
+        pass
+    easyocr_ok = False
     try:
         import easyocr
-        ocr_ok = True
-    except:
+        easyocr_ok = True
+    except Exception:
         pass
+    ocr_ok = vision_ocr_keys > 0 or easyocr_ok
 
     # 5. PyMuPDF Blueprint Engine Check
     pdf_ok = False
@@ -165,6 +172,8 @@ async def get_system_stats(admin: dict = Depends(verify_admin)):
             "size_mb": round(cache_size_mb, 2)
         },
         "ocr_ready": ocr_ok,
+        "vision_ocr_keys": vision_ocr_keys,
+        "easyocr_installed": easyocr_ok,
         "pdf_ready": pdf_ok,
         "system_perfect": db_ok and all(env_status.values()) and ocr_ok and pdf_ok,
         "analytics": {

@@ -63,7 +63,7 @@ def build_boq_dataframe(
     add_item("Tie Beam PCC (Blinding)", "بيتون عادي الميدة", "m³", sub_results.get("tb_pcc", (0.0,))[0])
     add_item("Tie Beam Bitumen", "بيتومين الميدة", "m²", sub_results.get("tb_bitumen", (0.0,))[0])
     add_item("Slab on Grade Concrete", "خرسانة بلاطة الأرضية", "m³", sub_results.get("sog", (0.0,))[0])
-    add_item("Solid Block Work (Sub-Grade)", "بلوك مصمت تحت الأرض", "m³", sub_results.get("solid_bw", (0.0,))[0])
+    add_item("Solid Block Work (Sub-Grade)", "بلوك مصمت تحت الأرض", "m²", sub_results.get("solid_bw", (0.0,))[0])
     add_item("Block Work Bitumen", "بيتومين البلوك", "m²", sub_results.get("bw_bitumen", (0.0,))[0])
     add_item("Anti-Termite (Tie Beam)", "مبيد حشرات الميدة", "m²", sub_results.get("anti_termite_tb", (0.0,))[0])
     add_item("Polyethylene Sheet (Tie Beam)", "نايلون الميدة", "m²", sub_results.get("poly_tb", (0.0,))[0])

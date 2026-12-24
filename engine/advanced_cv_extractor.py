@@ -78,13 +78,16 @@ def process_floor_plan_image(img_path):
                         box = np.int32(cv2.boxPoints(rect))
                         cv2.drawContours(img_color, [box], 0, (0, 165, 255), 2)
 
-        # Save the Auto-Colored Takeoff Markup
-        markup_path = img_path.replace(".png", "_markup.png")
-        cv2.imwrite(markup_path, img_color)
+        # Save the Auto-Colored Takeoff Markup WITHOUT overwriting the original .jpg!
+        base_no_ext, _ = os.path.splitext(img_path)
+        markup_path = f"{base_no_ext}_markup.jpg"
+        cv2.imwrite(markup_path, img_color, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
         
         markup_filename = os.path.basename(markup_path)
         
         total_internal_px = 0  # To prevent NameError crash
+
+        del img_gray, img_color, thresh, walls, clean
         
         return {
             "cv_perimeter_px": max_perimeter,

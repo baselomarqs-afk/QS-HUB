@@ -4,10 +4,11 @@ Hybrid classifier:
   1. Deterministic title/keyword/content scoring with word boundaries, boilerplate
      stripping, floor-plan vs elevation/section disambiguation, and non-takeoff
      sheet rejection (cover sheets, regulations/notes, typical rebar details,
-     structural boundary wall sheets, staircase detail sheets).
-  2. Concurrent AI Vision fallback (_ai_classify) for pages with SHX vector-stroke
-     titles or ambiguous text — including explicit 'unknown' classification for
-     non-takeoff sheets.
+     structural boundary wall sheets).
+  2. Concurrent AI Vision fallback (_ai_classify) for pages with scanned/raster
+     images, SHX vector-stroke titles, or ambiguous text — reads Title Blocks &
+     sheet numbers (S-01, A-03, etc.) and renders lightweight thumbnails on the
+     fly from cached PDFs whenever background JPGs are not ready yet.
 """
 import os
 import io
@@ -121,8 +122,14 @@ def _is_non_takeoff_sheet(raw_text: str, clean_text: str, pdf_type: str) -> tupl
             return True, "boundary_wall_elevation"
 
     elif pdf_type == "structural":
-        # Cover / very sparse title page with no structural layout keywords
-        if len(raw_text.strip()) < 650 and not _has_kw(up, r"\b(?:FOOTING|FOUNDATION|TIE\s+BEAM|SLAB|COLUMN|BEAM)\b"):
+        # Cover / title page with explicit cover keywords and NO structural layout keywords.
+        # IMPORTANT: Scanned / image-only PDF pages have < 60 chars of embedded text; NEVER
+        # mark them as high-confidence 'unknown' here so AI Vision can read their title blocks!
+        if (
+            60 <= len(raw_text.strip()) < 650
+            and _has_kw(up, r"\b(?:COVER\s+SHEET|DRAWING\s+LIST|PROJECT\s+TITLE|MUNICIPALITY\s+APPROVAL|CLIENT\s*:)\b")
+            and not _has_kw(up, r"\b(?:FOOTING|FOUNDATION|TIE\s+BEAM|SLAB|COLUMN|BEAM)\b")
+        ):
             return True, "sparse_cover"
         # Structural boundary-wall / fence layout (must NEVER be mixed with villa foundations/tie-beams!)
         if _has_kw(up, r"\b(?:BOUNDARY\s+WALL\s+(?:LAYOUT|DETAIL|SECTION|FOOTING)|TYPICAL\s+IN\s+BOUNDARY\s+WALL|COMPOUND\s+WALL\s+(?:LAYOUT|FOOTING|DETAIL))\b"):
@@ -469,19 +476,19 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
         mime_type = _detect_mime(img)
         if pdf_type == "architectural":
             guidance = (
-                "Look at the drawing title block and layout. Pick ONE type from:\n"
+                "Carefully read the DRAWING TITLE BLOCK (usually bottom-right or right border: Drawing Title & Sheet Number like A-01, A-03, A-07, etc.) AND inspect the visual drawing. Pick ONE type from:\n"
                 "- ground_floor_plan: Ground Floor architectural plan (rooms, entrance, majlis, kitchen)\n"
                 "- first_floor_plan: First Floor architectural plan (upper bedrooms)\n"
                 "- second_floor_plan: Second Floor architectural plan\n"
                 "- roof_floor_plan: Roof / Top Roof / Penthouse plan\n"
-                "- elevations: Villa Elevations or Sections (shows vertical building height & F.F.L levels)\n"
+                "- elevations: Villa Elevations or Building Sections (shows vertical building height & F.F.L levels)\n"
                 "- setting_out: Site Plan / Setting Out Plan (shows full plot boundary, setbacks, interlock, compound wall)\n"
                 "- schedules: Door and/or Window Schedule or Opening Details sheet\n"
                 "- unknown: Cover sheet, general notes, regulations, legend, area calculation table, boundary wall elevation/details, stair details, 3D perspectives, or blank/non-takeoff sheet."
             )
         else:
             guidance = (
-                "Look at the drawing title block and layout. Pick ONE type from:\n"
+                "Carefully read the DRAWING TITLE BLOCK (usually bottom-right or right border: Drawing Title & Sheet Number like S-01, S-02, S-06, etc.) AND inspect the visual drawing. Pick ONE type from:\n"
                 "- foundations: Villa Footing / Foundation Layout Plan or Footing Schedule (NOT boundary wall)\n"
                 "- tie_beam: Villa Tie Beam / Ground Beam / Plinth Beam Layout Plan or Tie Beam Schedule\n"
                 "- column_layout: General Column Axis Layout Plan\n"
@@ -541,12 +548,55 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
         return None
 
 
-def classify_pages_hybrid(pages: list[dict], project_cache: str = "") -> list[dict]:
+def _render_classify_thumbnail(project_cache: str, prefix: str, pidx: int, state_data: dict | None = None) -> bytes | None:
+    """Render a lightweight 100-DPI JPEG thumbnail directly from the cached PDF on disk.
+    Used whenever /upload's background JPG renderer hasn't finished writing page JPGs yet
+    so scanned / image-only PDFs NEVER get skipped by AI Vision classification!"""
+    if not project_cache:
+        return None
+    pdf_path = None
+    local_idx = pidx
+    boundaries = (state_data or {}).get(f"{prefix}_boundaries") or []
+    for b in boundaries:
+        start = int(b.get("start", 0))
+        end = int(b.get("end", -1))
+        if start <= pidx <= end:
+            cand = os.path.join(project_cache, b.get("pdf_path", ""))
+            if os.path.exists(cand):
+                pdf_path = cand
+                local_idx = pidx - start
+                break
+    if not pdf_path:
+        fallback = os.path.join(project_cache, f"{prefix}_0.pdf")
+        if os.path.exists(fallback):
+            pdf_path = fallback
+            local_idx = pidx
+    if not pdf_path:
+        return None
+    try:
+        import fitz
+        with fitz.open(pdf_path) as doc:
+            if local_idx < 0 or local_idx >= len(doc):
+                return None
+            page = doc[local_idx]
+            # 100 DPI keeps Title Block & sheet codes crisp while using only ~2-4MB RAM
+            mat = fitz.Matrix(100.0 / 72.0, 100.0 / 72.0)
+            pix = page.get_pixmap(matrix=mat, alpha=False)
+            data = pix.tobytes("jpeg", jpg_quality=78)
+            del pix
+            return data
+    except Exception:
+        return None
+
+
+def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data: dict | None = None) -> list[dict]:
     """
     Refine any low/medium-confidence pages in `pages` concurrently using AI Vision
-    (e.g. AutoCAD SHX stroke-font titles that cannot be read as PDF text).
+    (e.g. scanned/image-only PDFs or AutoCAD SHX stroke-font titles that cannot be read as PDF text).
     Each entry in `pages` has keys: pdf, page_index, text_full (optional), detected_type, confidence, ...
     """
+    import gc
+    import threading
     from utils.key_manager import get_key_manager
     mgr = get_key_manager()
     if mgr.key_count() == 0:
@@ -565,18 +615,38 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "") -> list[di
                 if os.path.exists(cand):
                     img_path = cand
                     break
-        if img_path:
-            to_refine.append((idx, img_path, p.get("pdf", "architectural"), p.get("text_preview", "")))
+        # Even if background JPG isn't on disk yet, queue the page so the worker
+        # renders a lightweight 100-DPI thumbnail straight from the cached PDF!
+        if img_path or project_cache:
+            to_refine.append((idx, img_path, prefix, pidx, p.get("pdf", "architectural"), p.get("text_preview", "")))
 
     if not to_refine:
         return pages
 
+    render_lock = threading.Lock()
+
+    def _classify_item(item):
+        idx, img_path, prefix, pidx, ptype, hint = item
+        img_input = img_path
+        if not img_input:
+            # Check again in case background renderer just finished
+            for ext in ("jpg", "jpeg", "png"):
+                cand = os.path.join(project_cache, f"{prefix}_page_{pidx}.{ext}")
+                if os.path.exists(cand):
+                    img_input = cand
+                    break
+        if not img_input:
+            with render_lock:
+                img_input = _render_classify_thumbnail(project_cache, prefix, pidx, state_data)
+        if not img_input:
+            return None
+        res = _ai_classify(img_input, ptype, hint)
+        del img_input
+        return res
+
     workers = min(4, max(1, mgr.key_count()))
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = {
-            ex.submit(_ai_classify, img_path, ptype, hint): idx
-            for idx, img_path, ptype, hint in to_refine
-        }
+        futs = {ex.submit(_classify_item, item): item[0] for item in to_refine}
         for fut, idx in futs.items():
             try:
                 ai_type = fut.result()
@@ -588,4 +658,5 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "") -> list[di
                     pages[idx]["method"] = "ai_vision"
             except Exception:
                 pass
+    gc.collect()
     return pages

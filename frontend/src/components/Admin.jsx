@@ -528,9 +528,11 @@ export default function Admin({ token, isArabic }) {
                         </span>
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 15px', background: 'var(--bg-secondary)', borderRadius: '8px' }}>
-                        <span>EasyOCR Fallback Local Engine</span>
+                        <span>{isArabic ? 'محرك القراءة البصرية (AI Vision OCR)' : 'AI Vision OCR Engine (Gemini Multi-Key)'}</span>
                         <span style={{ fontWeight: 700, color: systemStats.ocr_ready ? 'var(--success)' : 'var(--error)' }}>
-                          {systemStats.ocr_ready ? '🟢 Ready' : '🔴 Missing'}
+                          {systemStats.ocr_ready
+                            ? `🟢 Ready${systemStats.vision_ocr_keys ? ` (${systemStats.vision_ocr_keys} Keys)` : ''}`
+                            : '🔴 Missing'}
                         </span>
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 15px', background: 'var(--bg-secondary)', borderRadius: '8px' }}>

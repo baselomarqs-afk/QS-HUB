@@ -114,18 +114,49 @@ def reconstruct_project_inputs(state_data: dict):
     prev_totals = dict(openings.get("totals") or {})
     openings["totals"] = {"door_count": 0, "window_area": 0.0}
     
-    # First pass: Extract arrays from schedules if not already present
+    # First pass: MERGE arrays across ALL schedule pages (many villas split windows/doors
+    # across 2-3 schedule sheets — never drop pages 2 & 3!).
+    sched_doors_map: dict[str, dict] = {}
+    sched_windows_map: dict[str, dict] = {}
+    extra_doors: list[dict] = []
+    extra_windows: list[dict] = []
     for page_key, page in ext_res.items():
         if not isinstance(page, dict) or not page.get("_ok"):
             continue
         dtype = page.get("drawing_type") or page.get("detected_type")
         if dtype in ["schedules", "door_schedule", "window_schedule", "arch_doors", "arch_windows"]:
-            if "doors" not in openings and page.get("doors"):
-                openings["doors"] = page["doors"]
-            if "windows" not in openings and page.get("windows"):
-                openings["windows"] = page["windows"]
-                
-    # Calculate totals from the authoritative arrays if they exist
+            for d in (page.get("doors") or []):
+                mk = str(d.get("mark") or d.get("type") or "").strip().upper().replace("-", "").replace(" ", "")
+                if not mk:
+                    extra_doors.append(d)
+                elif mk not in sched_doors_map or int(d.get("count") or 0) > int(sched_doors_map[mk].get("count") or 0):
+                    sched_doors_map[mk] = dict(d)
+            for w in (page.get("windows") or []):
+                mk = str(w.get("mark") or w.get("type") or "").strip().upper().replace("-", "").replace(" ", "")
+                if not mk:
+                    extra_windows.append(w)
+                else:
+                    prev_w = sched_windows_map.get(mk)
+                    if not prev_w:
+                        sched_windows_map[mk] = dict(w)
+                    else:
+                        # Prefer the record that carries dimensions & higher count
+                        prev_c = int(prev_w.get("count_in_plans") or prev_w.get("count") or 0)
+                        new_c = int(w.get("count_in_plans") or w.get("count") or 0)
+                        merged_w = dict(prev_w)
+                        for k_dim in ("width_m", "height_m", "width_mm", "height_mm", "width", "height"):
+                            if not merged_w.get(k_dim) and w.get(k_dim):
+                                merged_w[k_dim] = w[k_dim]
+                        if new_c > prev_c:
+                            merged_w["count"] = new_c
+                        sched_windows_map[mk] = merged_w
+
+    if sched_doors_map or extra_doors:
+        openings["doors"] = list(sched_doors_map.values()) + extra_doors
+    if sched_windows_map or extra_windows:
+        openings["windows"] = list(sched_windows_map.values()) + extra_windows
+
+    # Calculate totals from the authoritative merged schedule arrays if they exist
     if openings.get("doors"):
         for d in openings["doors"]:
             mark = str(d.get("mark") or d.get("type") or "").strip().upper()
@@ -134,14 +165,16 @@ def reconstruct_project_inputs(state_data: dict):
             qty = int(d.get("count_in_plans") or d.get("count") or d.get("qty") or d.get("quantity") or 1)
             openings["totals"]["door_count"] += qty
             
+    ai_sched_window_area = 0.0
     if openings.get("windows"):
         for w in openings["windows"]:
             qty = int(w.get("count_in_plans") or w.get("count") or w.get("qty") or w.get("quantity") or 1)
             width = float(w.get("width_m") or w.get("width") or (float(w.get("width_mm") or 0)/1000) or 1.0)
             height = float(w.get("height_m") or w.get("height") or (float(w.get("height_mm") or 0)/1000) or 1.0)
-            if width > 10: width /= 1000.0
-            if height > 10: height /= 1000.0
-            openings["totals"]["window_area"] += (qty * width * height)
+            if width > 25: width /= 1000.0
+            if height > 25: height /= 1000.0
+            ai_sched_window_area += (qty * width * height)
+        openings["totals"]["window_area"] = round(ai_sched_window_area, 2)
 
     # Second pass: Fallback to floor plan estimates if authoritative arrays are missing
     for page_key, page in ext_res.items():
@@ -166,6 +199,15 @@ def reconstruct_project_inputs(state_data: dict):
     # (100% deterministic counts) and reads schedule dimensions via text + Vision.
     # If any mark still lacks a size in `vec`, fill its width/height from the AI
     # schedule extraction in `openings` so we combine exact counts with full sizes.
+    def _norm_open_m(v) -> float:
+        try:
+            f = float(v or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        if f > 25.0:
+            return round(f / 1000.0, 4)
+        return round(f, 4)
+
     vec = state_data.get("_vector_openings")
     if vec and vec.get("_ok"):
         ai_win_sizes = {}
@@ -203,34 +245,39 @@ def reconstruct_project_inputs(state_data: dict):
                 r["size_source"] = "ai_schedule"
             merged_doors.append(r)
 
-        if merged_windows:
-            openings["windows"] = merged_windows
-        if merged_doors:
-            openings["doors"] = merged_doors
-
-        def _norm_open_m(val) -> float:
-            try:
-                v = float(val or 0)
-            except (TypeError, ValueError):
-                return 0.0
-            return round(v / 1000.0, 4) if v > 100.0 else v
-
-        for r in merged_windows:
-            if r.get("width_m") is not None:
-                r["width_m"] = _norm_open_m(r["width_m"])
-            if r.get("height_m") is not None:
-                r["height_m"] = _norm_open_m(r["height_m"])
-
         v_area = round(sum(_norm_open_m(r.get("width_m")) * _norm_open_m(r.get("height_m")) * int(r.get("count") or 0) for r in merged_windows), 2)
         v_doors = sum(int(r.get("count") or 0) for r in merged_doors)
-        if v_area > 0:
-            openings["totals"]["window_area"] = v_area
-            openings["totals"]["window_count"] = sum(int(r.get("count") or 0) for r in merged_windows)
-        if v_doors > 0:
-            openings["totals"]["door_count"] = v_doors
-        openings["_source"] = "vector_text"
+
+        # Protect rich AI schedule totals from being wiped out by sparse vector text
+        # on scanned/raster PDFs (e.g., AI schedule read 442.5 m² across 12 marks while
+        # sparse PDF text only matched 2 stray marks = 14 m²).
+        keep_ai_windows = (
+            ai_sched_window_area > 0
+            and len(sched_windows_map) >= 2
+            and (v_area <= 0 or v_area < ai_sched_window_area * 0.45)
+        )
+        if not keep_ai_windows:
+            if merged_windows:
+                openings["windows"] = merged_windows
+            if v_area > 0:
+                openings["totals"]["window_area"] = v_area
+                openings["totals"]["window_count"] = sum(int(r.get("count") or 0) for r in merged_windows)
+
+        ai_door_total = openings["totals"].get("door_count", 0)
+        keep_ai_doors = (
+            ai_door_total > 0
+            and len(sched_doors_map) >= 2
+            and (v_doors <= 0 or v_doors < ai_door_total * 0.45)
+        )
+        if not keep_ai_doors:
+            if merged_doors:
+                openings["doors"] = merged_doors
+            if v_doors > 0:
+                openings["totals"]["door_count"] = v_doors
+
+        openings["_source"] = "ai_schedule_merged" if keep_ai_windows else "vector_text"
         openings["_needs_size_review"] = any(
-            (not r.get("width_m") or not r.get("height_m")) for r in merged_windows
+            (not r.get("width_m") or not r.get("height_m")) for r in (openings.get("windows") or [])
         )
 
     # Preserve explicit user overrides in openings.totals so confirm/reload never wipes them

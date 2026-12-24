@@ -134,7 +134,15 @@ function ProgrammeTool({
 
   // Server-verified entitlement gate + keep the 1-minute (600ms x 100) waiting bar intact
   const process = async () => {
-    if (!canProcess || isSimulating || processed) return;
+    if (isSimulating || processed) return;
+    if (!canProcess) {
+      if (handoverInvalid) {
+        setProcessError(t('Handover date must be after the start date.', 'يجب أن يكون تاريخ التسليم بعد تاريخ البدء.'));
+      } else if (missing.length > 0) {
+        setProcessError(`${t('Please fill required fields first', 'يرجى تعبئة الحقول المطلوبة أولاً')}: ${missing.join('، ')}`);
+      }
+      return;
+    }
     setProcessError('');
 
     // Pre-check server entitlement so exhausted users get blocked immediately
@@ -357,7 +365,20 @@ function ProgrammeTool({
               </p>
             </div>
           ) : (
-            <button className="btn btn-primary" disabled={!canProcess} onClick={process} style={{ marginTop: 16, padding: '12px 20px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={process}
+              style={{
+                marginTop: 16,
+                padding: '12px 20px',
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                opacity: canProcess ? 1 : 0.75,
+              }}
+            >
               <Rocket size={16} /> {t('Process — Build CPM Schedule', 'معالجة — إنشاء برنامج الأعمال')}
             </button>
           )}

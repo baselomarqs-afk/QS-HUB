@@ -38,13 +38,20 @@ def test_key_manager_503_circuit_breaker_skips_overloaded_model():
     assert m4 == second_model
 
 
-def test_render_forces_single_extraction_worker(monkeypatch):
-    """On 512MB Render hosts, extraction page concurrency must be 1 to avoid OOM restarts."""
-    from api.routers.extraction import _extraction_page_workers
+def test_render_caps_extraction_workers_and_serializes_heavy_memory(monkeypatch):
+    """On 512MB Render hosts, extraction runs at most 2 Vision I/O workers with _HEAVY_MEM_LOCK."""
+    import api.routers.extraction as ext_mod
+    from utils.key_manager import KeyManager
 
     monkeypatch.delenv("EXTRACTION_MAX_WORKERS", raising=False)
     monkeypatch.setenv("RENDER", "true")
-    assert _extraction_page_workers() == 1
+    assert hasattr(ext_mod, "_HEAVY_MEM_LOCK")
+
+    with patch("utils.key_manager.get_key_manager", return_value=KeyManager(["k1"])):
+        assert ext_mod._extraction_page_workers() == 1
+
+    with patch("utils.key_manager.get_key_manager", return_value=KeyManager([f"k{i}" for i in range(10)])):
+        assert ext_mod._extraction_page_workers() == 2
 
 
 def test_bloated_cad_vector_stream_guard_skips_get_drawings(monkeypatch):
@@ -137,3 +144,148 @@ def test_missing_cache_files_fail_explicitly_instead_of_all_zeros(monkeypatch, t
 
     with pytest.raises(ValueError, match="CACHE_EXPIRED"):
         ext_mod.execute_project_extraction(999, 1)
+
+
+def test_scanned_pdf_auto_classify_uses_on_the_fly_thumbnail_vision(tmp_path):
+    """Scanned image-only PDFs (0 embedded text, background JPG not yet written) MUST classify via AI Vision."""
+    import fitz
+    from workflow.step2_classify import _classify_single, classify_pages_hybrid
+    from utils.key_manager import KeyManager
+
+    # Empty text on structural scanned page must NEVER be locked as high-confidence 'sparse_cover'
+    first_pass = _classify_single("", "structural")
+    assert first_pass["confidence"] == "low"
+
+    # Create a real 1-page PDF on disk WITHOUT any str_page_0.jpg
+    pdf_file = tmp_path / "str_0.pdf"
+    doc = fitz.open()
+    pg = doc.new_page(width=400, height=300)
+    pg.draw_rect(fitz.Rect(20, 20, 380, 280))
+    doc.save(str(pdf_file))
+    doc.close()
+
+    pages = [{
+        "pdf": "structural",
+        "page_index": 0,
+        "page_num": 1,
+        "text_preview": "",
+        **first_pass,
+    }]
+    state_data = {"str_boundaries": [{"start": 0, "end": 0, "pdf_path": "str_0.pdf"}]}
+
+    seen_bytes = []
+
+    def _fake_ai_classify(img_input, pdf_type, hint=""):
+        seen_bytes.append(isinstance(img_input, bytes) and img_input[:2] == b"\xff\xd8")
+        return "foundations"
+
+    with patch("utils.key_manager.get_key_manager", return_value=KeyManager(["k1", "k2"])), \
+         patch("workflow.step2_classify._ai_classify", side_effect=_fake_ai_classify):
+        out = classify_pages_hybrid(pages, str(tmp_path), state_data=state_data)
+
+    assert seen_bytes == [True]
+    assert out[0]["detected_type"] == "foundations"
+    assert out[0]["method"] == "ai_vision"
+
+
+def test_multipage_window_schedule_merged_and_protected_from_sparse_vector():
+    """Windows split across 2 schedule pages must merge fully and never be overwritten by a 14 m2 vector hit."""
+    from api.routers.data_review import reconstruct_project_inputs
+
+    state = {
+        "extraction_results": {
+            "arch_p1_schedules": {
+                "_ok": True,
+                "drawing_type": "schedules",
+                "windows": [
+                    {"mark": "W1", "width_mm": 3000, "height_mm": 3000, "count": 20},  # 180 m2
+                    {"mark": "W2", "width_mm": 2500, "height_mm": 3000, "count": 15},  # 112.5 m2
+                ],
+                "doors": [{"mark": "D1", "width_mm": 1000, "height_mm": 2200, "count": 10}],
+            },
+            "arch_p2_schedules": {
+                "_ok": True,
+                "drawing_type": "schedules",
+                "windows": [
+                    {"mark": "CW1", "width_mm": 5000, "height_mm": 3000, "count": 10},  # 150 m2 -> total 442.5 m2
+                ],
+                "doors": [{"mark": "D2", "width_mm": 900, "height_mm": 2100, "count": 12}],
+            },
+        },
+        "_vector_openings": {
+            "_ok": True,
+            "windows": [{"mark": "W1", "width_m": 2.0, "height_m": 1.75, "count": 4}],  # sparse 14 m2!
+            "doors": [{"mark": "D1", "width_m": 1.0, "height_m": 2.1, "count": 3}],
+            "totals": {"window_area": 14.0, "door_count": 3},
+        },
+        "confirmed_auto_data": {},
+    }
+
+    reconstruct_project_inputs(state)
+    totals = state["confirmed_auto_data"]["openings"]["totals"]
+    assert abs(totals["window_area"] - 442.5) < 0.1
+    assert totals["door_count"] == 22
+
+
+def test_boq_formatting_slabs_staircase_arabic_excel_and_pdf(tmp_path):
+    """Verify intermediate slabs visible, staircase non-zero, solid block m2, no dup Thickness, NRM codes, Arabic Excel & PDF."""
+    import io
+    import openpyxl
+    import fitz
+    from engine.project_boq_bridge import build_boq_dataframe_from_project
+    from utils.exporter import export_boq_to_excel
+    from utils.boq_pdf_generator import create_boq_pdf
+
+    project = {
+        "structural_levels": 3,
+        "gf_area": 250.0,
+        "ext_perimeter": 68.0,
+        "longest_length": 18.0,
+        "longest_width": 14.0,
+        "plot_area": 0.0,
+        "floors": {"gf": {"area": 250.0, "ext_perimeter": 68.0}},
+        "schedules": {
+            "slab_1st": {"slab_area": 240.0, "slab_thickness_mm": 250, "beams": [{"mark": "B1", "width": 0.2, "depth": 0.6, "length": 40.0}]},
+            "slab_2nd": {"slab_area": 220.0, "slab_thickness_mm": 250, "beams": [{"mark": "B2", "width": 0.2, "depth": 0.6, "length": 35.0}]},
+            "roof_slab": {"slab_area": 180.0, "slab_thickness_mm": 250, "beams": [{"mark": "RB1", "width": 0.2, "depth": 0.6, "length": 30.0}]},
+            "column_schedule": {"columns": [{"mark": "C1", "width_m": 0.2, "length_m": 0.6, "count_gf": 16}]},
+        },
+        "solid_block_thickness": "200mm",
+        "thermal_block_thickness": "200mm",
+        "hollow_block_thickness": "100mm",
+    }
+
+    df, _meta = build_boq_dataframe_from_project(project)
+    rows = df.to_dict("records")
+    item_rows = [r for r in rows if not r.get("_is_header")]
+
+    # No duplicate "(200mm Thickness) (200mm Thickness)" anywhere
+    for r in item_rows:
+        desc = str(r.get("Description (English)", ""))
+        assert desc.count("Thickness)") <= 1, f"Duplicate thickness in {desc}"
+        code = str(r.get("#", ""))
+        assert not code.isdigit(), f"Missing NRM code (numeric fallback {code}) for {desc}"
+        assert r.get("البيان"), f"Empty Arabic البيان for {desc}"
+
+    by_desc = {r["Description (English)"]: r for r in item_rows}
+    assert by_desc["Slab Concrete (1st Floor)"]["Quantity"] > 0
+    assert by_desc["Slab Concrete (2nd Floor)"]["Quantity"] > 0
+    assert by_desc["Staircase Concrete"]["Quantity"] > 0
+    assert by_desc["Column Concrete (1st → 2nd Floor)"]["Quantity"] > 0
+    assert by_desc["Solid Block Work (Sub-Grade) (200mm Thickness)"]["Unit"] == "m²"
+
+    # Excel export must populate Column C (البيان)
+    xlsx_bytes = export_boq_to_excel(df, "Test Villa", 3)
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    arabic_cells = [ws.cell(row=r, column=3).value for r in range(5, ws.max_row + 1) if ws.cell(row=r, column=3).value]
+    assert len(arabic_cells) >= 20
+
+    # PDF export must not show "Plot Area: 0 m²" and must render cleanly
+    pdf_out = str(tmp_path / "test_boq.pdf")
+    pdf_items = [{"code": r["#"], "desc_en": r["Description (English)"], "unit": r["Unit"], "qty": r["Quantity"], "rate_aed": 0.0, "total_aed": 0.0} for r in item_rows[:10]]
+    assert create_boq_pdf("فيلا اختبار", pdf_items, pdf_out, {"plot_area": 0.0, "gf_area": 250.0, "ext_perimeter": 68.0})
+    with fitz.open(pdf_out) as pdf_doc:
+        p1_text = pdf_doc[0].get_text()
+        assert "Plot Area: Not Provided" in p1_text
+        assert "Plot Area: 0" not in p1_text

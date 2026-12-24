@@ -25,14 +25,14 @@ from workflow.workflow_state import mark_step_done
 COLUMN_TYPES  = {"upper_columns", "column_schedule"}
 COLUMN_PROMPT = """You are reading a STRUCTURAL COLUMN SCHEDULE for a UAE villa.
 
-For EACH column mark in the table (including C1, C2, C3, Cn, etc.), extract:
-- "mark": the column label (e.g. C1, C2, Cn)
-- "width_m":  the smaller plan dimension, in METRES (e.g. 20 cm = 0.20, 30 cm = 0.30, 200 mm = 0.20 — NEVER 0.02!)
-- "length_m": the larger plan dimension, in METRES (e.g. 60 cm = 0.60, 90 cm = 0.90, 600 mm = 0.60 — NEVER 0.06!)
-- "count_gf": number of columns of this mark on the Ground Floor (or "count" if the table has only one general count column)
-- "count_1f": number of columns on the First Floor
-- "count_2f": number of columns on the Second Floor
-- "count_roof": number of columns on the Roof Floor
+For EACH column mark AND any RC shear wall / lift core wall mark in the table (including C1, C2, C3, Cn, SW1, CW1, LIFT CORE, etc.), extract:
+- "mark": the column or shear wall label (e.g. C1, C2, Cn, SW1)
+- "width_m":  the smaller plan dimension / wall thickness, in METRES (e.g. 20 cm = 0.20, 30 cm = 0.30, 200 mm = 0.20 — NEVER 0.02!)
+- "length_m": the larger plan dimension / wall length, in METRES (e.g. 60 cm = 0.60, 90 cm = 0.90, 240 cm = 2.40 — NEVER 0.06!)
+- "count_gf": number of elements of this mark on the Ground Floor (or "count" if the table has only one general count column)
+- "count_1f": number of elements on the First Floor (IMPORTANT: if the table shows this column continuing through Ground & First floors, set count_1f accordingly — do NOT leave 0!)
+- "count_2f": number of elements on the Second Floor
+- "count_roof": number of elements on the Roof / Penthouse Floor (stair/lift head columns & core walls)
 
 Return ONLY this JSON (no extra text):
 {"columns": [{"mark":"C1","width_m":0.20,"length_m":0.60,"count_gf":12,"count_1f":12,"count_2f":0,"count_roof":0}],
@@ -49,11 +49,11 @@ PERFLOOR_COLUMN_TYPES = {
 }
 PERFLOOR_COLUMN_PROMPT = """You are reading a STRUCTURAL COLUMN layout + section legend for ONE level of a UAE villa.
 
-Read EVERY column type shown in the section table/legend (e.g. Cn, C1, C2, C3, C4...) and count how many times EACH mark appears on the column layout plan:
-- "mark": the column label (e.g. Cn, C1, C2, C3)
-- "width_m":  the smaller plan dimension, in METRES (WARNING: UAE structural drawings often label sections in CENTIMETRES like "20" x "60" or "20" x "90" -> 0.20 and 0.60 m, NOT 0.02 or 0.06 m!)
-- "length_m": the larger plan dimension, in METRES (e.g. 60 cm = 0.60 m, 90 cm = 0.90 m, 50 cm = 0.50 m)
-- "count": exact number of columns of this mark placed on THIS layout plan (do not count the single legend label itself)
+Read EVERY column type AND any RC shear wall / lift core wall shown in the section table/legend (e.g. Cn, C1, C2, C3, C4, SW1, CW1...) and count how many times EACH mark appears on the column layout plan:
+- "mark": the column or shear wall label (e.g. Cn, C1, C2, C3, SW1)
+- "width_m":  the smaller plan dimension / wall thickness, in METRES (WARNING: UAE structural drawings often label sections in CENTIMETRES like "20" x "60" or "20" x "90" -> 0.20 and 0.60 m, NOT 0.02 or 0.06 m!)
+- "length_m": the larger plan dimension / wall length, in METRES (e.g. 60 cm = 0.60 m, 90 cm = 0.90 m, 220 cm = 2.20 m)
+- "count": exact number of elements of this mark placed on THIS layout plan (do not count the single legend label itself)
 
 Return ONLY this JSON (no extra text):
 {"columns": [{"mark":"Cn","width_m":0.20,"length_m":0.30,"count":10},{"mark":"C1","width_m":0.20,"length_m":0.60,"count":14}],
@@ -117,23 +117,24 @@ Return ONLY this JSON:
 SCHEDULE_PROMPT = """You are reading DOOR and/or WINDOW SCHEDULES of a UAE villa.
 
 IMPORTANT RULES:
+- Extract EVERY SINGLE ROW of the window, glazing, curtain wall, louver, and door schedule tables on this sheet (W1..W30, SW1.., CW1.., V1.., P1.., D1..D30, MD1.., SD1..). DO NOT truncate or stop after the first few rows!
 - Dimensions (width, height) come FROM THE SCHEDULE TABLE — read them precisely.
-- READ THE QUANTITY COLUMN (QTY / NO. / COUNT / NOS) for EACH mark — this is the
-  authoritative TOTAL number of that door/window TYPE in the whole villa. Sum across
-  all marks to get the project total. If a mark truly has no quantity, count how many
-  times that mark appears on the plans — NEVER default the count to 1.
+- READ THE QUANTITY / TOTAL COLUMN (QTY / NO. / COUNT / NOS / TOTAL) for EACH mark — this is the
+  authoritative TOTAL number of that door/window TYPE in the whole villa. If a schedule splits counts
+  by floor (e.g. GF + 1F + Roof), SUM them into "count". NEVER default the count to 1 when a quantity
+  column is printed!
 - Return dimensions in MILLIMETRES so the system can convert them accurately.
-- STRICT RULE: This is a RESIDENTIAL VILLA. If the schedule contains commercial doors or windows labeled "SHOP", "RETAIL", "STORE", or similar commercial names, IGNORE THEM COMPLETELY. Only extract residential doors and windows.
+- STRICT RULE: This is a RESIDENTIAL VILLA. Ignore only explicitly commercial "SHOP" / "RETAIL" rows.
 
 Extract every residential row of the door schedule table:
-- "doors": [{"mark":"D1", "width_mm":900, "height_mm":2100, "count":<n from schedule>}]
+- "doors": [{"mark":"D1", "width_mm":900, "height_mm":2100, "count":<total count from schedule>}]
 
-Extract every row of the window schedule table:
-- "windows": [{"mark":"W1", "width_mm":1500, "height_mm":1500, "count":<n from schedule>}]
+Extract every row of the window / glazed panel / curtain wall schedule table:
+- "windows": [{"mark":"W1", "width_mm":1500, "height_mm":2400, "count":<total count from schedule>}]
 
 Return ONLY this JSON (no markdown, no explanation):
 {"doors":[{"mark":"D1","width_mm":900,"height_mm":2100,"count":5}],
- "windows":[{"mark":"W1","width_mm":1500,"height_mm":1500,"count":6}],
+ "windows":[{"mark":"W1","width_mm":1500,"height_mm":2400,"count":6}],
  "confidence":"high|medium|low","notes":""}"""
 
 SETTING_OUT_PROMPT = """You are reading a SETTING OUT (site layout / master plan) of a UAE villa.

@@ -126,7 +126,7 @@ export default function BoqStep({
                     <tr key={idx}>
                       <td>{item["#"]}</td>
                       <td>{item["Description (English)"]}</td>
-                      <td style={{ textAlign: 'right' }}>{item["البيان"]}</td>
+                      <td style={{ textAlign: 'right' }}>{item["البيان"] || item["الوصف"] || ""}</td>
                       <td>{item["Unit"]}</td>
                       <td style={item.has_error ? { backgroundColor: '#fee2e2' } : {}}>
                         <input

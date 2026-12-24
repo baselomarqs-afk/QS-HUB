@@ -303,17 +303,20 @@ def _columns_for_floor(project: dict, floor_key: str) -> list[dict]:
         }]
 
     out = []
+    _struct_lvls = int(project.get("structural_levels") or project.get("num_floors") or 1)
+    _has_any_1f = any(safe_int(x.get("count_1f")) > 0 for x in cols)
+    _has_any_gf = any(safe_int(x.get("count_gf")) > 0 for x in cols)
     for c in cols:
         if has_per_floor:
             n = safe_int(c.get(f"count_{floor_key}"))
             # If only count_neck was extracted (no superstructure sheets), fall back to count_neck for GF/1F
             if n == 0 and floor_key in ("gf", "1f"):
-                has_super = any(
-                    safe_int(x.get("count_gf")) > 0 or safe_int(x.get("count_1f")) > 0
-                    for x in cols
-                )
+                has_super = _has_any_gf or _has_any_1f
                 if not has_super:
                     n = safe_int(c.get("count_neck"))
+                elif floor_key == "1f" and not _has_any_1f and _has_any_gf and _struct_lvls >= 2:
+                    # Multi-story villa with GF columns extracted but no separate 1F column sheet
+                    n = safe_int(c.get("count_gf"))
         else:
             n = safe_int(c.get(f"count_{floor_key}")) or safe_int(c.get("count"))
             # A generic column schedule without explicit count_roof must NOT invent full-floor roof columns
@@ -619,9 +622,28 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
     total_area = sum((proj_floors.get(k, {}) or {}).get("area", 0.0) for k in ("gf", "1f", "2f"))
     if total_area == 0: total_area = 1.0
 
+    _scheds_all = project.get("schedules", {}) or {}
+    _col_list = (_scheds_all.get("column_schedule", {}) or {}).get("columns") or []
+    _has_1f_struct = bool(
+        _scheds_all.get("slab_1st") or _scheds_all.get("slab_1f")
+        or any(safe_int(c.get("count_1f")) > 0 for c in _col_list)
+    )
+    _has_2f_struct = bool(
+        _scheds_all.get("slab_2nd") or _scheds_all.get("slab_2f")
+        or any(safe_int(c.get("count_2f")) > 0 for c in _col_list)
+    )
+
     for fk in ("gf", "1f", "2f", "roof"):
-        if fk not in proj_floors and fk != "roof":
-            continue
+        _in_proj_floors = fk in proj_floors
+        if not _in_proj_floors and fk != "roof":
+            if fk == "1f" and (structural_levels >= 2 or _has_1f_struct):
+                pass  # Preserve 1st-floor structural context (slab_1st, beams, columns)
+            elif fk == "2f" and (structural_levels >= 3 or _has_2f_struct):
+                pass  # Preserve 2nd-floor structural context (slab_2nd, beams, columns)
+            elif fk == "gf" and (gf_area > 0 or _footprint > 0):
+                pass
+            else:
+                continue
         f = proj_floors.get(fk, {}) or {}
         w = walls.get(fk, {}) or {}
         # Roof uses the already-clamped base value (not the raw project value).
@@ -745,12 +767,12 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         floors[fk] = {
             "floor_id":         fk,
             "is_ground_floor":  bool(f.get("is_ground_floor", fk == "gf")),
-            "floor_area":       area,
+            "floor_area":       area if _in_proj_floors else 0.0,
             "slab_area":        area,
             "slab_thickness":   slab_thk,
             "floor_height":     project.get(heights.get(fk, ""), 0.0) or f.get("height") or 4.0,
-            "ext_perimeter":    f.get("ext_perimeter") or ext_perim,
-            "external_perimeter": f.get("ext_perimeter") or ext_perim,
+            "ext_perimeter":    (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0,
+            "external_perimeter": (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0,
             "int_walls_length": project.get("int_walls_length") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_length") is not None) else (w.get("internal_total_m") or f.get("int_walls_length") or 0.0),
             "int_walls_10cm": project.get("int_walls_10cm_m") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_10cm_m") is not None) else (w.get("internal_10cm_m") or 0.0),
             "int_walls_20cm": project.get("int_walls_20cm_m") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_20cm_m") is not None) else (w.get("internal_20cm_m") or 0.0),
@@ -831,6 +853,11 @@ def _route_floor(item_key: str, floors: dict) -> tuple[Optional[dict], bool]:
     if item_key in col_map:
         fk = col_map[item_key]
         return (floors[fk], False) if fk in floors else (None, True)
+
+    if item_key == "staircase_1st":
+        # Staircase is project-wide (depends on structural_levels & staircase_volume_per_level),
+        # so NEVER skip it as 0 just because 1st-floor architectural finishes weren't extracted.
+        return (floors["1f"], False) if "1f" in floors else (None, False)
 
     # Ordered from most-specific to least — _2nd before _nd, _1st before _st etc.
     routes = [
@@ -913,8 +940,11 @@ POMI_NRM_MAP = {
     "thermal_block_1f": "E.2.2",
     "thermal_block_2f": "E.2.3",
     "internal_block_gf": "E.3.1",
+    "internal_block_10_gf": "E.3.1b",
     "internal_block_1f": "E.3.2",
+    "internal_block_10_1f": "E.3.2b",
     "internal_block_2f": "E.3.3",
+    "internal_block_10_2f": "E.3.3b",
     "parapet_block_work": "E.4",
     
     # Waterproofing
@@ -1009,12 +1039,22 @@ def build_boq_dataframe_from_project(project: dict) -> tuple[pd.DataFrame, dict]
 
     def add_section(title: str):
         rows.append({
-            "#": "", "Description (English)": f"■ {title}", "الوصف": "",
+            "#": "", "Description (English)": f"■ {title}", "البيان": "", "الوصف": "",
             "Unit": "", "Quantity": "", "_is_header": True,
         })
 
+    num_floors = int(project.get("structural_levels") or project.get("num_floors") or 2)
+
     for page_type, page in DRAWING_ITEMS_MAP.items():
-        if page_type in ["slab_1st", "slab_2nd", "first_floor_plan", "second_floor_plan"]:
+        if page_type in ["first_floor_plan", "second_floor_plan"]:
+            total_qty = sum(results.get(item["key"], 0.0) or 0.0 for item in page["items"])
+            if total_qty == 0:
+                continue
+        elif page_type == "slab_1st" and num_floors < 2:
+            total_qty = sum(results.get(item["key"], 0.0) or 0.0 for item in page["items"])
+            if total_qty == 0:
+                continue
+        elif page_type == "slab_2nd" and num_floors < 3:
             total_qty = sum(results.get(item["key"], 0.0) or 0.0 for item in page["items"])
             if total_qty == 0:
                 continue
@@ -1035,13 +1075,18 @@ def build_boq_dataframe_from_project(project: dict) -> tuple[pd.DataFrame, dict]
                     t = project.get("solid_block_thickness", "200mm")
                 elif "thermal" in item["key"] or "parapet" in item["key"]:
                     t = project.get("thermal_block_thickness", "200mm")
+                elif "internal_block_10" in item["key"]:
+                    t = "100mm"
                 elif "internal" in item["key"]:
                     t = project.get("hollow_block_thickness", "100mm")
-                en_name += f" ({t} Thickness)"
-                ar_name += f" (سماكة {t})"
+                if "Thickness)" not in en_name:
+                    en_name += f" ({t} Thickness)"
+                if "(سماكة " not in ar_name:
+                    ar_name += f" (سماكة {t})"
             rows.append({
                 "#": nrm_code,
                 "Description (English)": en_name,
+                "البيان": ar_name,
                 "الوصف": ar_name,
                 "Unit": item["unit"],
                 "Quantity": round(float(qty), 2) if qty is not None else 0.0,

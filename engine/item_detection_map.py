@@ -152,7 +152,7 @@ DRAWING_ITEMS_MAP = {
                 "key":           "solid_block_work",
                 "name_en":       "Solid Block Work (Sub-Grade)",
                 "name_ar":       "بلوك مصمت تحت الأرض",
-                "unit":          "m³",
+                "unit":          "m²",
                 "formula_str":   "external_perimeter × 0.9 × 1.0",
                 "inputs_needed": ["external_perimeter"],
                 "ai_question":   "What is the external perimeter of the building (m)?",

@@ -106,6 +106,8 @@ def export_boq_to_excel(df: pd.DataFrame, project_name: str,
                 elif key == "Total":
                     # Excel formula: Quantity (Col E) * Unit Price (Col F)
                     val = f"=E{row_idx}*F{row_idx}"
+                elif key == "البيان":
+                    val = r.get("البيان") or r.get("الوصف") or ""
                 else:
                     val = r.get(key, "")
                     
@@ -117,6 +119,8 @@ def export_boq_to_excel(df: pd.DataFrame, project_name: str,
                         cell.number_format = "#,##0.00"
                     elif key == "Total":
                         cell.number_format = "#,##0.00"
+                elif c == 3:
+                    cell.alignment = RIGHT
                 elif c in (1, 4):
                     cell.alignment = CENTER
                 else:

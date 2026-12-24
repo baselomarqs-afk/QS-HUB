@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { 
   Upload, CheckCircle, Play, 
   Layers, Check, FileSpreadsheet, FileText
@@ -172,83 +172,140 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
                        confirmedData.openings?.totals?.window_area_is_estimated);
 
   const projectId = project?.id;
+  const [extractionProgress, setExtractionProgress] = useState(null);
+  const [boqRevisions, setBoqRevisions] = useState([]);
+
+  const fetchBoqRevisions = useCallback(async (pid = projectId) => {
+    if (!pid || !token) return;
+    try {
+      const res = await fetch(`${API_URL}/boq/revisions?project_id=${pid}`, {
+        headers: { 'Authorization': `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const list = await res.json();
+        setBoqRevisions(Array.isArray(list) ? list : []);
+      }
+    } catch {
+      // non-fatal
+    }
+  }, [projectId, token]);
 
   useEffect(() => {
     if (!projectId) return;
     let active = true;
     (async () => {
       try {
-        const res = await fetch(`${API_URL}/projects/active?project_id=${projectId}`, {
+        // Fetch from /api/projects/active (correct endpoint!) with fallback to saved /api/projects/{id}
+        let state = null;
+        let restoredStep = null;
+
+        const res = await fetch(`/api/projects/active?project_id=${projectId}`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
-        if (!active || !res.ok) return;
-        const text = await res.text();
-        if (!active || !text) return;
-        let data = null;
-        try { data = JSON.parse(text); } catch { return; }
-        if (data.has_active && data.state_data) {
-          const state = typeof data.state_data === 'string' ? JSON.parse(data.state_data) : data.state_data;
-          if (state.classified_pages) setClassifiedPages(state.classified_pages);
-          if (state.extraction_results) setExtractionResults(state.extraction_results);
-          if (state.sanity_warnings) setSanityWarnings(state.sanity_warnings);
-          if (state.confirmed_auto_data) {
-            setConfirmedData(prev => ({ 
-              ...prev, 
-              excavation_depth: 1.25,
-              neck_column_height: 1.0,
-              solid_block_height: 1.0,
-              staircase_volume_per_level: 5.2,
-              sog_thickness: 0.10,
-              default_col_length: 0.60,
-              default_col_width: 0.20,
-              ...state.confirmed_auto_data 
-            }));
+        if (active && res.ok) {
+          const text = await res.text();
+          if (text) {
+            try {
+              const data = JSON.parse(text);
+              if (data.has_active && data.state_data) {
+                state = typeof data.state_data === 'string' ? JSON.parse(data.state_data) : data.state_data;
+                restoredStep = Number(data.current_step || state?.current_step || 0) || null;
+              }
+            } catch { /* fallback below */ }
           }
-          if (state.boq_items) setBoqItems(state.boq_items);
-          if (state.boq_meta) setBoqMeta(state.boq_meta);
-          // Pre-fill the auto-detected roof stair-room flag for the top floor.
-          {
-            const cad = state.confirmed_auto_data || {};
-            const ftypes = cad.floor_types || state.floor_types || {};
-            const fls = cad.floors || {};
-            const nf = state.num_floors || (fls['2f'] ? 3 : (fls['1f'] ? 2 : (cad.structural_levels || 2)));
-            const topFk = nf >= 3 ? '2f' : '1f';
-            const topIsStair = ftypes[topFk] === 'stair_room';
-            const topFloor = fls[topFk] || {};
-            const extGfH = Number(state.gf_height || cad.gf_height || fls.gf?.height || 0);
-            const extF1H = Number(state.f1_height || cad.f1_height || fls['1f']?.height || 0);
-            const extF2H = Number(state.f2_height || cad.f2_height || fls['2f']?.height || 0);
-            setCalcParams(prev => ({
-              ...prev,
-              num_floors: nf,
-              gf_height: (extGfH >= 2.5 && extGfH <= 6.5) ? extGfH : prev.gf_height,
-              f1_height: (extF1H >= 2.5 && extF1H <= 6.5) ? extF1H : prev.f1_height,
-              f2_height: (extF2H >= 2.5 && extF2H <= 6.5) ? extF2H : prev.f2_height,
-              top_floor_is_stair_room: topIsStair,
-              stair_room_area: (topIsStair && topFloor.is_stair_room) ? (topFloor.area ?? '') : prev.stair_room_area,
-              stair_room_perimeter: (topIsStair && topFloor.is_stair_room) ? (topFloor.ext_perimeter ?? '') : prev.stair_room_perimeter,
-            }));
+        }
+
+        // Fallback: load directly from saved qto_projects history row when not in active table
+        if (active && !state) {
+          const resSaved = await fetch(`/api/projects/${projectId}`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+          });
+          if (active && resSaved.ok) {
+            const saved = await resSaved.json();
+            if (saved?.state_data) {
+              state = typeof saved.state_data === 'string' ? JSON.parse(saved.state_data) : saved.state_data;
+            }
+            restoredStep = Number(saved?.current_step || state?.current_step || 0) || null;
+            if (!state && saved?.boq_data) {
+              const bData = typeof saved.boq_data === 'string' ? JSON.parse(saved.boq_data) : saved.boq_data;
+              state = { boq_items: bData?.items || [] };
+            }
           }
-          if (state.num_floors) setCalcParams(prev => ({
-            ...prev,
-            num_floors: state.num_floors,
-            gf_height: state.gf_height || 4.0,
-            f1_height: state.f1_height || 4.0,
-            f2_height: state.f2_height || 4.0,
-            excavation_depth: state.excavation_depth || 1.25,
-            include_road_base: state.include_road_base !== false,
-            concrete_grade: state.concrete_grade || "C30/37",
-            solid_block_thickness: state.solid_block_thickness || "200mm",
-            thermal_block_thickness: state.thermal_block_thickness || "200mm",
-            hollow_block_thickness: state.hollow_block_thickness || "100mm"
+        }
+
+        if (!active || !state) return;
+
+        if (state.classified_pages) setClassifiedPages(state.classified_pages);
+        if (state.extraction_results) setExtractionResults(state.extraction_results);
+        if (state.sanity_warnings) setSanityWarnings(state.sanity_warnings);
+        if (state.confirmed_auto_data) {
+          setConfirmedData(prev => ({ 
+            ...prev, 
+            excavation_depth: 1.25,
+            neck_column_height: 1.0,
+            solid_block_height: 1.0,
+            staircase_volume_per_level: 5.2,
+            sog_thickness: 0.10,
+            default_col_length: 0.60,
+            default_col_width: 0.20,
+            ...state.confirmed_auto_data 
           }));
+        }
+        if (state.boq_items) setBoqItems(state.boq_items);
+        if (state.boq_meta) setBoqMeta(state.boq_meta);
+        // Pre-fill the auto-detected roof stair-room flag for the top floor.
+        {
+          const cad = state.confirmed_auto_data || {};
+          const ftypes = cad.floor_types || state.floor_types || {};
+          const fls = cad.floors || {};
+          const nf = state.num_floors || (fls['2f'] ? 3 : (fls['1f'] ? 2 : (cad.structural_levels || 2)));
+          const topFk = nf >= 3 ? '2f' : '1f';
+          const topIsStair = ftypes[topFk] === 'stair_room';
+          const topFloor = fls[topFk] || {};
+          const extGfH = Number(state.gf_height || cad.gf_height || fls.gf?.height || 0);
+          const extF1H = Number(state.f1_height || cad.f1_height || fls['1f']?.height || 0);
+          const extF2H = Number(state.f2_height || cad.f2_height || fls['2f']?.height || 0);
+          setCalcParams(prev => ({
+            ...prev,
+            num_floors: nf,
+            gf_height: (extGfH >= 2.5 && extGfH <= 6.5) ? extGfH : prev.gf_height,
+            f1_height: (extF1H >= 2.5 && extF1H <= 6.5) ? extF1H : prev.f1_height,
+            f2_height: (extF2H >= 2.5 && extF2H <= 6.5) ? extF2H : prev.f2_height,
+            top_floor_is_stair_room: topIsStair,
+            stair_room_area: (topIsStair && topFloor.is_stair_room) ? (topFloor.area ?? '') : prev.stair_room_area,
+            stair_room_perimeter: (topIsStair && topFloor.is_stair_room) ? (topFloor.ext_perimeter ?? '') : prev.stair_room_perimeter,
+          }));
+        }
+        if (state.num_floors) setCalcParams(prev => ({
+          ...prev,
+          num_floors: state.num_floors,
+          gf_height: state.gf_height || 4.0,
+          f1_height: state.f1_height || 4.0,
+          f2_height: state.f2_height || 4.0,
+          excavation_depth: state.excavation_depth || 1.25,
+          include_road_base: state.include_road_base !== false,
+          concrete_grade: state.concrete_grade || "C30/37",
+          solid_block_thickness: state.solid_block_thickness || "200mm",
+          thermal_block_thickness: state.thermal_block_thickness || "200mm",
+          hollow_block_thickness: state.hollow_block_thickness || "100mm"
+        }));
+
+        // Restore the user's actual step instead of resetting to empty Step 1!
+        const inferredStep =
+          restoredStep ||
+          (state.boq_items?.length > 0 ? 6 :
+            (state.extraction_results && Object.keys(state.extraction_results).length > 0 ? 4 :
+              (state.classified_pages?.length > 0 ? 2 : 1)));
+        setCurrentStep(inferredStep === 7 ? 8 : inferredStep);
+        if (inferredStep >= 6) {
+          fetchBoqRevisions(projectId);
         }
       } catch (err) {
         console.error(err);
       }
     })();
     return () => { active = false; };
-  }, [projectId, token]);
+  }, [projectId, token, fetchBoqRevisions]);
 
   const saveActiveState = async (step, overrideState = {}) => {
     try {
@@ -428,24 +485,6 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
       alert(err.message);
     } finally {
       setLoading(false);
-    }
-  };
-
-  const [extractionProgress, setExtractionProgress] = useState(null);
-  const [boqRevisions, setBoqRevisions] = useState([]);
-
-  const fetchBoqRevisions = async (pid = project?.id) => {
-    if (!pid || !token) return;
-    try {
-      const res = await fetch(`${API_URL}/boq/revisions?project_id=${pid}`, {
-        headers: { 'Authorization': `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const list = await res.json();
-        setBoqRevisions(Array.isArray(list) ? list : []);
-      }
-    } catch {
-      // non-fatal
     }
   };
 
@@ -630,29 +669,38 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
       }
 
       let consecutiveErrors = 0;
-      const maxWaitMs = 15 * 60 * 1000; // 15 min ceiling for very large multi-PDF sets
+      const maxWaitMs = 25 * 60 * 1000; // 25 min ceiling for very large multi-PDF sets
       const startedAt = Date.now();
+      let pollDelayMs = 4000; // Poll every 4s (prevents 429/503 flooding)
 
       while (Date.now() - startedAt < maxWaitMs) {
-        await new Promise((r) => setTimeout(r, 2000));
+        await new Promise((r) => setTimeout(r, pollDelayMs));
         try {
           const stRes = await fetch(`${API_URL}/extract/status/${jobId}`, {
             headers: { 'Authorization': `Bearer ${token}` },
           });
           if (!stRes.ok) {
+            if (stRes.status === 429 || stRes.status === 502 || stRes.status === 503) {
+              // Transient rate-limit / proxy hiccup -> gently back off and keep polling
+              pollDelayMs = Math.min(10000, pollDelayMs + 2000);
+              consecutiveErrors += 1;
+              if (consecutiveErrors < 15) continue;
+            }
             consecutiveErrors += 1;
-            if (stRes.status === 404 || consecutiveErrors >= 6) {
-              throw new Error(isArabic
-                ? 'انقطع الاتصال بمهمة الاستخراج. يرجى الضغط على إعادة الاستخراج.'
-                : 'Connection to the extraction worker was interrupted. Please click Run Extraction again.');
+            if (stRes.status === 404 || consecutiveErrors >= 10) {
+              const fatal = new Error(isArabic
+                ? 'انقطع الاتصال بمهمة الاستخراج. يرجى الضغط على إعادة الاستخراج (سيُكمل من الصفحات المحفوظة).'
+                : 'Connection to the extraction worker was interrupted. Please click Run Extraction again (already-extracted pages are checkpointed).');
+              fatal.isFatal = true;
+              throw fatal;
             }
             continue;
           }
           consecutiveErrors = 0;
+          pollDelayMs = 4000;
           const info = await stRes.json();
-          if (info.progress !== undefined) setExtractionProgress(info.progress);
-          if (info.status_text) setLoadingSubtext(info.status_text);
 
+          // Check terminal states FIRST so "Extraction failed" NEVER gets stuck inside the loading spinner!
           if (info.status === 'done' && info.result) {
             await applyExtractionComplete(info.result);
             setLoading(false);
@@ -661,15 +709,23 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
           }
           if (info.status === 'failed') {
             const rawErr = String(info.error || '');
+            let msg;
             if (rawErr.includes('CACHE_EXPIRED') || rawErr.includes('SERVER_RESTARTED')) {
-              throw new Error(isArabic
+              msg = isArabic
                 ? 'تم إعادة تشغيل السيرفر ومسح الملفات المؤقتة للمخططات. يرجى الضغط على "1. رفع المخططات" بالأعلى وإعادة رفع ملفات الـ PDF ثم تشغيل الاستخراج.'
-                : 'Temporary drawing files were cleared after a server restart. Please click "1. Upload" above to re-upload your PDF drawings and run extraction again.');
+                : 'Temporary drawing files were cleared after a server restart. Please click "1. Upload" above to re-upload your PDF drawings and run extraction again.';
+            } else {
+              msg = rawErr || (isArabic ? 'فشلت مهمة الاستخراج. يرجى المحاولة مرة أخرى.' : 'Extraction job failed. Please try again.');
             }
-            throw new Error(rawErr || (isArabic ? 'فشلت مهمة الاستخراج.' : 'Extraction job failed.'));
+            const fatal = new Error(msg);
+            fatal.isFatal = true;
+            throw fatal;
           }
+
+          if (info.progress !== undefined) setExtractionProgress(info.progress);
+          if (info.status_text) setLoadingSubtext(info.status_text);
         } catch (pollErr) {
-          if (pollErr.message && (pollErr.message.includes('interrupted') || pollErr.message.includes('انقطع') || pollErr.message.includes('failed') || pollErr.message.includes('فشلت'))) {
+          if (pollErr?.isFatal) {
             throw pollErr;
           }
           consecutiveErrors += 1;
@@ -939,8 +995,39 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
       </div>
 
       {message && (
-        <div style={{ margin: '0 30px 20px', padding: '12px 16px', backgroundColor: 'rgba(59,130,246,0.1)', color: 'var(--primary)', borderRadius: '8px', fontSize: '0.9rem' }}>
-          {message}
+        <div style={{
+          margin: '0 30px 20px',
+          padding: '14px 18px',
+          backgroundColor: message.startsWith('Error:') ? 'rgba(239,68,68,0.12)' : 'rgba(59,130,246,0.1)',
+          border: message.startsWith('Error:') ? '1px solid rgba(239,68,68,0.4)' : '1px solid rgba(59,130,246,0.25)',
+          color: message.startsWith('Error:') ? '#fca5a5' : 'var(--primary)',
+          borderRadius: '10px',
+          fontSize: '0.92rem',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '12px',
+          flexWrap: 'wrap',
+        }}>
+          <span>{message}</span>
+          {message.startsWith('Error:') && currentStep >= 2 && (
+            <button
+              type="button"
+              onClick={() => { setMessage(''); setCurrentStep(1); }}
+              style={{
+                padding: '6px 14px',
+                borderRadius: '8px',
+                border: '1px solid rgba(239,68,68,0.5)',
+                background: 'rgba(239,68,68,0.2)',
+                color: '#fff',
+                fontWeight: 600,
+                cursor: 'pointer',
+                fontSize: '0.82rem',
+              }}
+            >
+              {isArabic ? 'العودة للخطوة 1 (إعادة الرفع)' : 'Back to Step 1 (Re-upload)'}
+            </button>
+          )}
         </div>
       )}
 

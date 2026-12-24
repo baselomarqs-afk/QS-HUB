@@ -95,8 +95,10 @@ async def auto_classify(req: RunExtractionReq, current_user: dict = Depends(get_
         })
 
     # Hybrid refinement: use concurrent AI Vision on any low/medium-confidence pages
-    # (e.g. AutoCAD SHX stroke-font titles that have no selectable title text in PDF).
-    classified = classify_pages_hybrid(classified, project_cache)
+    # (including scanned/image-only PDFs and AutoCAD SHX stroke-font titles).
+    # Pass state_data so pages whose background JPG hasn't finished rendering yet
+    # can be thumbnail-rendered directly from the cached PDF on the fly!
+    classified = classify_pages_hybrid(classified, project_cache, state_data=state_data)
 
     state_data["classified_pages"] = classified
     state_data["current_step"] = 2

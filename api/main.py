@@ -291,7 +291,12 @@ def _rate_client_ip(request: Request) -> str:
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
     path = request.url.path
-    if request.method == "OPTIONS" or path in ("/api/health", "/test-health") or not path.startswith("/api/"):
+    if (
+        request.method == "OPTIONS"
+        or path in ("/api/health", "/test-health")
+        or path.startswith("/api/workflow/extract/status/")
+        or not path.startswith("/api/")
+    ):
         return await call_next(request)
 
     ip = _rate_client_ip(request)
