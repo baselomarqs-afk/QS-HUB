@@ -607,17 +607,23 @@ def _render_classify_thumbnail(project_cache: str, prefix: str, pidx: int, state
     if not pdf_path:
         return None
     try:
+        import gc
         import fitz
-        with fitz.open(pdf_path) as doc:
-            if local_idx < 0 or local_idx >= len(doc):
-                return None
-            page = doc[local_idx]
-            # 100 DPI keeps Title Block & sheet codes crisp while using only ~2-4MB RAM
-            mat = fitz.Matrix(100.0 / 72.0, 100.0 / 72.0)
-            pix = page.get_pixmap(matrix=mat, alpha=False)
-            data = pix.tobytes("jpeg", jpg_quality=78)
-            del pix
-            return data
+        from pdf_engine.pdf_loader import PDF_RENDER_LOCK
+        with PDF_RENDER_LOCK:
+            with fitz.open(pdf_path) as doc:
+                if local_idx < 0 or local_idx >= len(doc):
+                    return None
+                page = doc[local_idx]
+                # Cap longest side to 900px BEFORE rendering so A0 CAD sheets take <3MB RAM
+                # (fixed 100 DPI on A0 is 4680x3310 = 47MB per thread -> OOM on 512MB Render!).
+                max_dim = max(page.rect.width, page.rect.height)
+                scale = min(900.0 / max_dim, 1.2) if max_dim > 0 else 1.0
+                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
+                data = pix.tobytes("jpeg", jpg_quality=72)
+                del pix
+        gc.collect()
+        return data
     except Exception:
         return None
 
@@ -656,28 +662,25 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
     if not to_refine:
         return pages
 
-    render_lock = threading.Lock()
-
     def _classify_item(item):
         idx, img_path, prefix, pidx, ptype, hint = item
         img_input = img_path
         if not img_input:
-            # Check again in case background renderer just finished
             for ext in ("jpg", "jpeg", "png"):
                 cand = os.path.join(project_cache, f"{prefix}_page_{pidx}.{ext}")
                 if os.path.exists(cand):
                     img_input = cand
                     break
         if not img_input:
-            with render_lock:
-                img_input = _render_classify_thumbnail(project_cache, prefix, pidx, state_data)
+            img_input = _render_classify_thumbnail(project_cache, prefix, pidx, state_data)
         if not img_input:
             return None
         res = _ai_classify(img_input, ptype, hint)
         del img_input
         return res
 
-    workers = min(4, max(1, mgr.key_count()))
+    is_render = os.environ.get("RENDER") in ("true", "1")
+    workers = min(2 if is_render else 4, max(1, mgr.key_count()))
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futs = {ex.submit(_classify_item, item): item[0] for item in to_refine}
         for fut, idx in futs.items():

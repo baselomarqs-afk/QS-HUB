@@ -1,11 +1,17 @@
 """
 تحميل ومعالجة عدة ملفات PDF
 """
+import os
+import threading
 import fitz
 import numpy as np
 from PIL import Image
 import io
 from typing import List
+
+# Global lock shared across upload, classify, extract, and openings_counter so
+# 512MB hosts (Render) NEVER render two heavy PDF pixmaps in RAM simultaneously.
+PDF_RENDER_LOCK = threading.Lock()
 
 
 def load_pdf_pages(pdf_bytes: bytes, dpi: int = 150) -> List[np.ndarray]:
@@ -50,38 +56,41 @@ def fast_save_pdf_pages(pdf_source: bytes | str, project_id: int, prefix: str, s
         doc = fitz.open(stream=pdf_source, filetype="pdf")
     page_count = len(doc)
 
+    is_render = os.environ.get("RENDER") in ("true", "1")
+    cap_px = 1000.0 if is_render else 1200.0
+
     for page_num in range(page_count):
         try:
-            page = doc[page_num]
-            rect = page.rect
-            w, h = rect.width, rect.height
+            with PDF_RENDER_LOCK:
+                page = doc[page_num]
+                rect = page.rect
+                w, h = rect.width, rect.height
 
-            # Calculate C++ rendering scale matrix to cap max dimension at 1200px (fast, crystal clear)
-            max_dim = max(w, h)
-            if max_dim > 0:
-                scale = min(1200.0 / max_dim, 1.5)
-            else:
-                scale = 1.0
+                max_dim = max(w, h)
+                if max_dim > 0:
+                    scale = min(cap_px / max_dim, 1.4 if is_render else 1.5)
+                else:
+                    scale = 1.0
 
-            mat = fitz.Matrix(scale, scale)
-            try:
-                pix = page.get_pixmap(matrix=mat, colorspace=fitz.csRGB, alpha=False)
-            except Exception:
-                pix = page.get_pixmap(colorspace=fitz.csRGB)
+                mat = fitz.Matrix(scale, scale)
+                try:
+                    pix = page.get_pixmap(matrix=mat, colorspace=fitz.csRGB, alpha=False)
+                except Exception:
+                    pix = page.get_pixmap(colorspace=fitz.csRGB)
 
-            # High-speed native C++ JPEG encoder (quality=90, ~150KB per page)
-            jpg_bytes = pix.tobytes("jpg", jpg_quality=90)
-            pix = None  # Free PyMuPDF C memory immediately
-            page = None
+                jpg_bytes = pix.tobytes("jpg", jpg_quality=85 if is_render else 90)
+                pix = None  # Free PyMuPDF C memory immediately
+                page = None
 
             global_idx = start_idx + page_num
             filename = f"{prefix}_page_{global_idx}.jpg"
             save_raw_image_to_cache(project_id, filename, jpg_bytes, format="JPEG")
+            del jpg_bytes
         except Exception as page_err:
             print(f"[fast_save_pdf_pages] Warning: failed page {page_num}: {page_err}")
 
-        # Periodic memory cleanup to prevent cloud container OOM SIGKILL (502 Gateway error)
-        if page_num % 5 == 0:
+        # Free memory every page on 512MB Render hosts (prevents OOM SIGKILL)
+        if is_render or page_num % 3 == 0:
             gc.collect()
 
     doc.close()

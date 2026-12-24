@@ -45,7 +45,7 @@ import threading
 # Serialize RAM-heavy local ops (OpenCV + PyMuPDF vector parsing) while allowing
 # multiple pages to perform Gemini Vision HTTP I/O concurrently! Keeps peak RAM
 # well within 512MB while cutting 24-page extraction from >15 min down to ~2-4 min.
-_HEAVY_MEM_LOCK = threading.Lock()
+from pdf_engine.pdf_loader import PDF_RENDER_LOCK as _HEAVY_MEM_LOCK
 
 
 def _find_page_image(project_cache: str, pdf_type: str, page_idx: int) -> str | None:
@@ -492,10 +492,20 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
     state_data["extraction_results"] = results
     state_data["current_step"] = 4
 
+    gc.collect()
+    # Skip redundant second Vision pass inside openings_counter when Step 3 ALREADY extracted schedule sheets
+    _has_ai_schedules = any(
+        isinstance(v, dict)
+        and v.get("_ok")
+        and (v.get("drawing_type") or v.get("detected_type")) in ("schedules", "door_schedule", "window_schedule", "arch_doors", "arch_windows")
+        and (v.get("windows") or v.get("doors"))
+        for v in results.values()
+    )
     try:
         from workflow.openings_counter import extract_openings_for_project
         vec_openings = extract_openings_for_project(
             project_cache,
+            use_vision=not _has_ai_schedules,
             classified_pages=ready,
             arch_boundaries=state_data.get("arch_boundaries") or [],
         )
@@ -503,6 +513,8 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
             state_data["_vector_openings"] = vec_openings
     except Exception as _ve:
         print(f"[openings_counter] skipped: {_ve}")
+    finally:
+        gc.collect()
 
     try:
         from workflow.floor_classifier import classify_for_project

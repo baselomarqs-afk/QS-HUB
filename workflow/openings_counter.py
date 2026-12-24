@@ -319,18 +319,21 @@ _VISION_SIZE_PROMPT = (
 )
 
 
-def _page_png_bytes(doc, idx, zoom: float = 2.2, max_side: int = 2400) -> bytes:
-    import io
-    from PIL import Image
-    pix = doc[idx].get_pixmap(matrix=fitz.Matrix(zoom, zoom))
-    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-    w, h = img.size
-    if max(w, h) > max_side:
-        s = max_side / max(w, h)
-        img = img.resize((int(w * s), int(h * s)), Image.LANCZOS)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
-    return buf.getvalue()
+def _page_png_bytes(doc, idx, zoom: float = 2.2, max_side: int = 1400) -> bytes:
+    """Memory-safe page renderer: caps pixel dimensions BEFORE calling get_pixmap
+    so huge A0 CAD sheets take ~6MB instead of 390MB (prevents 512MB Render OOM)."""
+    import gc
+    from pdf_engine.pdf_loader import PDF_RENDER_LOCK
+    with PDF_RENDER_LOCK:
+        page = doc[idx]
+        rect = page.rect
+        max_dim = max(rect.width, rect.height)
+        scale = min(float(max_side) / max_dim, zoom) if max_dim > 0 else 1.0
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
+        data = pix.tobytes("jpeg", jpg_quality=85)
+        del pix
+    gc.collect()
+    return data
 
 
 def _normalize_vision_mark(raw_mark: str) -> str | None:
@@ -372,6 +375,7 @@ def read_sizes_via_vision(doc, schedule_pages) -> dict:
     out: dict = {}
     for idx in schedule_pages:
         png = _page_png_bytes(doc, idx)
+        mime = "image/jpeg" if png[:2] == b"\xff\xd8" else "image/png"
         for attempt in range(6):
             api_key, model = mgr.get_key_and_model()
             if not api_key or api_key == "NO_API_KEY_FOUND":
@@ -381,7 +385,7 @@ def read_sizes_via_vision(doc, schedule_pages) -> dict:
                 resp = client.models.generate_content(
                     model=model,
                     contents=[
-                        types.Part.from_bytes(data=png, mime_type="image/png"),
+                        types.Part.from_bytes(data=png, mime_type=mime),
                         types.Part.from_text(text=_VISION_SIZE_PROMPT),
                     ],
                 )
