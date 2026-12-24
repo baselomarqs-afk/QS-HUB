@@ -628,6 +628,24 @@ async def start_extraction_job(req: RunExtractionReq, current_user: dict = Depen
     from utils.jobs import enqueue_job
     import worker as bg_worker
 
+    # Deduplicate: if an extraction job for this project is ALREADY active in this worker,
+    # reuse its job_id instead of stacking duplicate heavy jobs on 512MB Render!
+    try:
+        df_active = safe_query(
+            "SELECT id, status FROM qto_background_jobs "
+            "WHERE user_id=%s AND project_id=%s AND job_type='project_extraction' "
+            "AND status IN ('queued', 'running') ORDER BY id DESC LIMIT 1",
+            (current_user["id"], req.project_id),
+        )
+        if not df_active.empty:
+            existing_id = int(df_active.iloc[0]["id"])
+            with bg_worker._PROGRESS_LOCK:
+                is_live = existing_id in bg_worker._ACTIVE_JOB_IDS
+            if is_live:
+                return {"job_id": existing_id, "status": str(df_active.iloc[0]["status"]), "progress": 5}
+    except Exception:
+        pass
+
     job_id = enqueue_job(
         "project_extraction",
         {"project_id": req.project_id, "user_id": current_user["id"]},

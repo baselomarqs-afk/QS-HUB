@@ -29,57 +29,74 @@ def measure_architectural_bounds(pdf_path: str, page_index: int) -> dict:
     Returns: { "longest_length_m", "longest_width_m", "external_perimeter_m" }
     """
     try:
-        doc = fitz.open(pdf_path)
-        if page_index >= len(doc):
-            return {}
-            
-        page = doc[page_index]
-        scale = detect_page_scale(page)
-        pt_to_m = (25.4 / 72.0) * scale / 1000.0
+        import gc
+        import os as _os
+        from pdf_engine.pdf_loader import PDF_RENDER_LOCK
+        max_stream = int(
+            _os.environ.get(
+                "QTO_MAX_VECTOR_STREAM_BYTES",
+                "400000" if _os.environ.get("RENDER") in ("true", "1") else "6000000",
+            )
+        )
+        with PDF_RENDER_LOCK:
+            doc = fitz.open(pdf_path)
+            if page_index >= len(doc):
+                doc.close()
+                return {}
 
-        min_x, min_y = float('inf'), float('inf')
-        max_x, max_y = float('-inf'), float('-inf')
-        found_lines = False
+            page = doc[page_index]
+            stream_bytes = 0
+            try:
+                for xref in page.get_contents() or ():
+                    st = doc.xref_stream(xref)
+                    if st:
+                        stream_bytes += len(st)
+                        if stream_bytes > max_stream:
+                            doc.close()
+                            return {}
+            except Exception:
+                pass
+            scale = detect_page_scale(page)
+            pt_to_m = (25.4 / 72.0) * scale / 1000.0
 
-        # Get the page mediabox to filter out border/title block lines
-        # Usually, the title block is within 5-10% of the page edges.
-        w, h = page.rect.width, page.rect.height
-        margin_x = w * 0.08
-        margin_y = h * 0.08
+            min_x, min_y = float('inf'), float('inf')
+            max_x, max_y = float('-inf'), float('-inf')
+            found_lines = False
 
-        for d in page.get_drawings():
-            for it in d["items"]:
-                pts = []
-                if it[0] == "l":
-                    pts = [it[1], it[2]]
-                elif it[0] == "re":
-                    r = it[1]
-                    pts = [fitz.Point(r.x0, r.y0), fitz.Point(r.x1, r.y1)]
-                elif it[0] == "c":
-                    pts = [it[1], it[2], it[3], it[4]]
+            w, h = page.rect.width, page.rect.height
+            margin_x = w * 0.08
+            margin_y = h * 0.08
 
-                for p in pts:
-                    # Ignore lines that are part of the title block (too close to edges)
-                    if p.x > margin_x and p.x < (w - margin_x) and p.y > margin_y and p.y < (h - margin_y):
-                        min_x = min(min_x, p.x)
-                        min_y = min(min_y, p.y)
-                        max_x = max(max_x, p.x)
-                        max_y = max(max_y, p.y)
-                        found_lines = True
+            for d in page.get_drawings():
+                for it in d["items"]:
+                    pts = []
+                    if it[0] == "l":
+                        pts = [it[1], it[2]]
+                    elif it[0] == "re":
+                        r = it[1]
+                        pts = [fitz.Point(r.x0, r.y0), fitz.Point(r.x1, r.y1)]
+                    elif it[0] == "c":
+                        pts = [it[1], it[2], it[3], it[4]]
 
-        # Enhanced deterministic measures (line-weight-filtered bounds + real
-        # closed-polygon area). Computed while the page is still open; any failure
-        # silently leaves the raw bounding box as the fallback.
-        filtered = None
-        poly_area = None
-        try:
-            from pdf_engine.vector_intelligence import filtered_building_bounds, polygon_area_m2
-            filtered = filtered_building_bounds(page, scale)
-            poly_area = polygon_area_m2(page, scale)
-        except Exception:
-            pass
+                    for p in pts:
+                        if p.x > margin_x and p.x < (w - margin_x) and p.y > margin_y and p.y < (h - margin_y):
+                            min_x = min(min_x, p.x)
+                            min_y = min(min_y, p.y)
+                            max_x = max(max_x, p.x)
+                            max_y = max(max_y, p.y)
+                            found_lines = True
 
-        doc.close()
+            filtered = None
+            poly_area = None
+            try:
+                from pdf_engine.vector_intelligence import filtered_building_bounds, polygon_area_m2
+                filtered = filtered_building_bounds(page, scale)
+                poly_area = polygon_area_m2(page, scale)
+            except Exception:
+                pass
+
+            doc.close()
+        gc.collect()
 
         if not found_lines:
             return {}

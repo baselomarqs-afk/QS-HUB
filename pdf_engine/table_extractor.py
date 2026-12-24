@@ -47,26 +47,49 @@ def extract_tables_as_csv(pdf_path: str, local_page_idx: int) -> str:
     if not os.path.exists(pdf_path):
         return ""
 
+    # Hard 512MB RAM guard: NEVER call page.get_drawings() or pdfplumber on dense AutoCAD
+    # pages (> 400KB raw stream on Render expands to 150-350MB Python dicts -> OOM SIGKILL!).
+    max_stream_bytes = int(
+        os.environ.get(
+            "QTO_MAX_VECTOR_STREAM_BYTES",
+            "400000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
+        )
+    )
+
     drawing_count = 0
     # 1. Fast C-native table detection via PyMuPDF (fitz)
     try:
+        import gc
         import fitz
-        with fitz.open(pdf_path) as doc:
-            if local_page_idx >= len(doc):
-                return ""
-            page = doc[local_page_idx]
-            try:
-                drawing_count = len(page.get_drawings())
-            except Exception:
-                drawing_count = 0
+        from pdf_engine.pdf_loader import PDF_RENDER_LOCK
+        with PDF_RENDER_LOCK:
+            with fitz.open(pdf_path) as doc:
+                if local_page_idx >= len(doc):
+                    return ""
+                page = doc[local_page_idx]
+                stream_bytes = 0
+                try:
+                    for xref in page.get_contents() or ():
+                        st = doc.xref_stream(xref)
+                        if st:
+                            stream_bytes += len(st)
+                            if stream_bytes > max_stream_bytes:
+                                return ""
+                except Exception:
+                    pass
+                try:
+                    drawing_count = len(page.get_drawings())
+                except Exception:
+                    drawing_count = 0
 
-            # PyMuPDF find_tables is C-backed; skip only on extreme hatch-bomb sheets
-            if hasattr(page, "find_tables") and drawing_count <= 15000:
-                tf = page.find_tables()
-                raw_tables = [t.extract() for t in (tf.tables if tf else [])]
-                csv_text = _format_tables_csv(raw_tables)
-                if csv_text:
-                    return csv_text
+                # PyMuPDF find_tables is C-backed; skip only on extreme hatch-bomb sheets
+                if hasattr(page, "find_tables") and drawing_count <= 15000:
+                    tf = page.find_tables()
+                    raw_tables = [t.extract() for t in (tf.tables if tf else [])]
+                    csv_text = _format_tables_csv(raw_tables)
+                    if csv_text:
+                        return csv_text
+        gc.collect()
     except Exception as e:
         print(f"PyMuPDF table extraction skipped: {e}")
 

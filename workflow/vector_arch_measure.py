@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 _MAX_VECTOR_STREAM_BYTES = int(
     os.environ.get(
         "QTO_MAX_VECTOR_STREAM_BYTES",
-        "1500000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
+        "400000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
     )
 )
 _MAX_RAW_SEGMENTS = 35000

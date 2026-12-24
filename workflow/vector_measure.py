@@ -71,7 +71,7 @@ def detect_page_scale(page) -> int:
 _MAX_VECTOR_STREAM_BYTES = int(
     os.environ.get(
         "QTO_MAX_VECTOR_STREAM_BYTES",
-        "2200000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
+        "400000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
     )
 )
 _MAX_SEGMENTS = 35000
