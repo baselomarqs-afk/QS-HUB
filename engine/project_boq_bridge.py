@@ -66,6 +66,7 @@ def _footings(project: dict) -> list[dict]:
             depth_val = (f.get("depth_mm") or 0) / 1000
             
         out.append({
+            "mark":     str(f.get("mark") or f.get("type") or "").strip(),
             "length_m": _norm_footing_plan_m(length_val),
             "width_m":  _norm_footing_plan_m(width_val),
             "depth_m":  _norm_footing_depth_m(depth_val),
@@ -263,6 +264,7 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float) -> tuple[list[d
             depth_val = (b.get("depth_mm") or 0) / 1000
             
         out.append({
+            "mark":     str(b.get("mark") or b.get("type") or "").strip(),
             "length_m": safe_float(total_len),
             "width_m":  _norm_struct_section_m(width_val),
             "depth_m":  _norm_struct_section_m(depth_val),
@@ -370,6 +372,7 @@ def _columns_for_floor(project: dict, floor_key: str) -> list[dict]:
         if n_int <= 0:
             continue
         out.append({
+            "mark":     str(c.get("mark") or c.get("type") or "").strip(),
             "length_m": length_f,
             "width_m":  width_f,
             "count":    n_int,
@@ -450,7 +453,12 @@ def _windows(project: dict) -> list[dict]:
             pass # Keep as is, might be narrow window
             
         c = safe_int(w.get("count") or w.get("count_in_plans") or w.get("qty") or 1)
-        out.append({"width_m": width_m, "height_m": height_m, "count": c})
+        out.append({
+            "mark": str(w.get("mark") or w.get("type") or "").strip(),
+            "width_m": width_m,
+            "height_m": height_m,
+            "count": c,
+        })
         
     # Check if total calculated area from out is zero
     total_area_from_out = sum(w["width_m"] * w["height_m"] * w["count"] for w in out)

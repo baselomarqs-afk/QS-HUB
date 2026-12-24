@@ -337,3 +337,112 @@ def test_staircase_and_beam_slab_schedule_feed_boq_quantities():
     assert abs(res["staircase_1st"] - 12.04) < 0.05
     assert abs(res["beam_concrete_roof"] - 6.45) < 0.05
     assert abs(res["beam_concrete_1st"] - 5.40) < 0.05
+
+
+def test_excel_calculation_backup_sheet_has_live_formulas_and_cross_sheet_links():
+    """Exported Excel must contain 'Calculation Backup' with live =L*W*H*No. & =SUM formulas linked from BOQ."""
+    import io
+    import openpyxl
+    from engine.project_boq_bridge import build_boq_dataframe_from_project
+    from utils.exporter import export_boq_to_excel
+
+    state_data = {
+        "num_floors": 2,
+        "gf_height": 4.0,
+        "f1_height": 4.0,
+        "excavation_depth": 1.25,
+        "include_road_base": True,
+        "concrete_grade": "C30/37",
+        "solid_block_thickness": "200mm",
+        "thermal_block_thickness": "200mm",
+        "hollow_block_thickness": "100mm",
+        "confirmed_auto_data": {
+            "longest_length": 18.0,
+            "longest_width": 14.0,
+            "plot_area": 600.0,
+            "gf_area": 240.0,
+            "ext_perimeter": 68.0,
+            "roof_perimeter": 68.0,
+            "roof_slab_area": 210.0,
+            "compound_length": 98.0,
+            "staircase_volume_per_level": 6.0,
+            "floors": {"gf": {"area": 240.0, "ext_perimeter": 68.0}},
+            "schedules": {
+                "foundation": {
+                    "footings": [
+                        {"mark": "F1", "length": 1.8, "width": 1.8, "depth": 0.5, "count": 6},
+                        {"mark": "F2", "length": 2.2, "width": 2.0, "depth": 0.6, "count": 4},
+                    ]
+                },
+                "tie_beam": {"tb_width": 0.30, "tb_depth": 0.60, "tb_total_length": 150.0},
+                "column_schedule": {
+                    "columns": [
+                        {"mark": "C1", "width_m": 0.20, "length_m": 0.60, "count_gf": 14, "count_1f": 12},
+                    ]
+                },
+                "roof_slab": {
+                    "slab_thickness_mm": 250,
+                    "beams": [{"mark": "RB1", "width": 0.20, "depth": 0.60, "length": 42.0}],
+                },
+            },
+            "openings": {
+                "doors": [{"mark": "D1", "width_mm": 1000, "height_mm": 2200, "count": 12}],
+                "windows": [
+                    {"mark": "W1", "width_mm": 2000, "height_mm": 2400, "count": 10},
+                    {"mark": "W2", "width_mm": 1500, "height_mm": 1800, "count": 8},
+                ],
+                "totals": {"door_count": 12, "window_area": 69.6},
+            },
+        },
+    }
+
+    from utils.exporter import _build_project_payload_from_meta
+    payload = _build_project_payload_from_meta(state_data)
+    df, _ = build_boq_dataframe_from_project(payload)
+
+    # Simulate one manual user edit on Step 6 (e.g. changing C.1 Excavation manually to 999.0)
+    df.loc[df["#"] == "C.1", "Quantity"] = 999.0
+
+    xlsx_bytes = export_boq_to_excel(df, "Tender Villa 101", project_meta=state_data)
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
+
+    assert "BOQ" in wb.sheetnames
+    assert "Calculation Backup" in wb.sheetnames
+    assert "Windows Schedule" in wb.sheetnames
+    assert "Doors Schedule" in wb.sheetnames
+
+    ws_boq = wb["BOQ"]
+    ws_bk = wb["Calculation Backup"]
+    ws_win = wb["Windows Schedule"]
+
+    # Check live formulas on Calculation Backup sheet
+    bk_formulas = [
+        ws_bk.cell(row=row, column=7).value
+        for row in range(5, ws_bk.max_row + 1)
+        if isinstance(ws_bk.cell(row=row, column=7).value, str) and ws_bk.cell(row=row, column=7).value.startswith("=")
+    ]
+    assert len(bk_formulas) >= 25
+    assert any("SUM(" in f for f in bk_formulas)
+    assert any("*D" in f or "*E" in f for f in bk_formulas)
+
+    # Check BOQ cross-sheet links for unmodified items AND manual-edit preservation for C.1
+    boq_by_code = {}
+    for row in range(5, ws_boq.max_row):
+        code = str(ws_boq.cell(row=row, column=1).value or "").strip()
+        if code:
+            boq_by_code[code] = ws_boq.cell(row=row, column=5).value
+
+    assert str(boq_by_code["D.3"]).startswith("='Calculation Backup'!G")
+    assert str(boq_by_code["D.1"]).startswith("='Calculation Backup'!G")
+    assert str(boq_by_code["D.5"]).startswith("='Calculation Backup'!G")
+    assert str(boq_by_code["D.7.1"]).startswith("='Calculation Backup'!G")
+    assert str(boq_by_code["D.8.3"]).startswith("='Calculation Backup'!G")
+    assert str(boq_by_code["D.10"]).startswith("='Calculation Backup'!G")
+    assert str(boq_by_code["H.2"]).startswith("='Calculation Backup'!G")
+    # Manually edited C.1 must preserve 999.0 instead of being overwritten by link
+    assert boq_by_code["C.1"] == 999.0
+
+    # Check Windows Schedule live formulas
+    assert ws_win["F4"].value == "=ROUND(C4*D4*E4,2)"
+    assert str(ws_win["E6"].value).startswith("=SUM(")
+    assert str(ws_win["F6"].value).startswith("=ROUND(SUM(")
