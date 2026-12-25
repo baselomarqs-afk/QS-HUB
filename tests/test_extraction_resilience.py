@@ -1133,12 +1133,13 @@ def test_retest5_p0_400_no_cooldown_and_partial_failure_never_marks_done(monkeyp
     )
 
     # 3 out of 4 pages fail (75% >= 40%) -> MUST raise EXTRACTION_INCOMPLETE!
-    def _fake_extract(img, dtype, **kwargs):
+    def _fake_extract(img, dtype, *args, **kwargs):
         if dtype == "ground_floor_plan":
             return {"_ok": True, "drawing_type": dtype, "total_floor_area": 200.0}
         return {"_ok": False, "_error": "Vision call failed after 18 attempts", "drawing_type": dtype}
 
-    monkeypatch.setattr("workflow.step3_extract.extract_page", _fake_extract)
+    monkeypatch.setattr(ext_mod, "extract_page", _fake_extract)
+    monkeypatch.setattr(ext_mod, "_extraction_page_workers", lambda: 1)
     with pytest.raises(ValueError, match="EXTRACTION_INCOMPLETE"):
         ext_mod.execute_project_extraction(777, 1)
 
