@@ -569,3 +569,117 @@ def test_ten_project_benchmark_guards_sanity_walls_windows_height_plot_parapet_b
     )
     assert beams[0]["count"] == 5
     assert beams[0]["length_m"] == 4.2
+
+
+def test_worker_stale_job_watchdog_and_dedicated_classify_executor(monkeypatch):
+    """P0 #1: Classification uses a dedicated executor and stale running jobs (>300s) auto-fail with JOB_STALLED."""
+    import time
+    import worker
+
+    assert worker._CLASSIFY_EXECUTOR is not worker._EXECUTOR
+
+    fake_job = {
+        "id": 999001,
+        "user_id": 7,
+        "job_type": "project_classification",
+        "status": "running",
+        "result": None,
+        "error": None,
+    }
+    failed_calls = []
+
+    monkeypatch.setattr(worker, "get_job", lambda jid: fake_job if jid == 999001 else None)
+    monkeypatch.setattr(worker, "mark_job_failed", lambda jid, err: failed_calls.append((jid, err)))
+
+    with worker._PROGRESS_LOCK:
+        worker._ACTIVE_JOB_IDS.add(999001)
+        worker._LIVE_PROGRESS[999001] = {
+            "progress": 15,
+            "status_text": "Analyzing 30 pages with AI Vision...",
+            "job_type": "project_classification",
+            "updated_at": time.monotonic() - 360.0,  # stalled 6 minutes (> 300s limit)
+        }
+
+    status = worker.get_job_status(999001, user_id=7)
+    assert status["status"] == "failed"
+    assert "JOB_STALLED" in (status["error"] or "")
+    assert 999001 not in worker._ACTIVE_JOB_IDS
+    assert 999001 not in worker._LIVE_PROGRESS
+    assert len(failed_calls) == 1 and failed_calls[0][0] == 999001
+
+
+def test_render_skips_heavy_arch_vector_oom(monkeypatch):
+    """P0 #2: On 512MB Render hosts, extract_arch_vectors skips heavy get_drawings() immediately."""
+    from workflow import vector_arch_measure
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.delenv("QTO_ENABLE_ARCH_VECTORS_ON_RENDER", raising=False)
+
+    # Should return {} immediately without even opening the non-existent PDF path
+    res = vector_arch_measure.extract_arch_vectors("nonexistent_heavy_plan.pdf", 0, "ground_floor_plan")
+    assert res == {}
+
+
+def test_cv_extractor_markup_url_includes_project_id(tmp_path):
+    """P1 #3: CV takeoff markup URL must include /{project_id}/ so /cache/{pid}/... never 404s."""
+    import cv2
+    import numpy as np
+    from engine.advanced_cv_extractor import process_floor_plan_image
+
+    proj_dir = tmp_path / "proj_abc123"
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    img_path = proj_dir / "arch_page_4.jpg"
+    img = np.full((300, 400, 3), 255, dtype=np.uint8)
+    cv2.rectangle(img, (40, 40), (360, 260), (0, 0, 0), 6)
+    cv2.imwrite(str(img_path), img)
+
+    out = process_floor_plan_image(str(img_path))
+    assert out["markup_url"] == "/cache/proj_abc123/arch_page_4_markup.jpg"
+    assert (proj_dir / "arch_page_4_markup.jpg").exists()
+
+
+def test_p1_edge_cases_window_clamp_small_sqft_and_ai_blockwork_split():
+    """P1 #4 & #5: 7.77m clamp works for count<=3, small sq.ft plot converts, AI 20cm-only splits 75/25."""
+    from api.routers.data_review import reconstruct_project_inputs
+
+    state = {
+        "num_floors": 2,
+        "extraction_results": {
+            "arch_p1_ground_floor_plan": {
+                "_ok": True,
+                "drawing_type": "ground_floor_plan",
+                "total_floor_area": 220.0,
+                "ext_perimeter": 64.0,
+                "int_walls_10cm_m": 0.0,
+                "int_walls_20cm_m": 100.0,  # AI returned 20cm only, 10cm = 0
+            },
+            "arch_p2_setting_out": {
+                "_ok": True,
+                "drawing_type": "setting_out",
+                "plot_area": 3000.0,  # 3000 sq.ft (< 4500 old threshold!) on 220m² GF -> ~278.7 m²
+            },
+            "arch_p3_schedules": {
+                "_ok": True,
+                "drawing_type": "schedules",
+                "windows": [
+                    {"mark": "W1", "width_mm": 2000, "height_mm": 7770, "count": 2},  # count <= 3 MUST clamp to 2.8m!
+                    {"mark": "CW1", "width_mm": 2000, "height_mm": 5500, "count": 1},  # explicit curtain wall <= 6m stays 5.5m
+                ],
+                "doors": [{"mark": "D1", "width_mm": 1000, "height_mm": 2200, "count": 10}],
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state)
+    cad = state["confirmed_auto_data"]
+
+    # 20cm-only AI walls must split 75% / 25%
+    assert cad["walls"]["gf"]["internal_20cm_m"] == 75.0
+    assert cad["walls"]["gf"]["internal_10cm_m"] == 25.0
+
+    # 3000 sq.ft converted to ~278.71 m²
+    assert 275.0 <= cad["plot_area"] <= 282.0
+
+    # W1 (count=2, 7.77m) clamped to 2.8m => 2*2.0*2.8 = 11.2 m²; CW1 (5.5m) stays => 2.0*5.5 = 11.0 m² -> total 22.2 m²
+    assert 21.5 <= cad["openings"]["totals"]["window_area"] <= 23.0
+

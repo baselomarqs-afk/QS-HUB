@@ -262,8 +262,17 @@ export default function VerifyStep({
                   Object.values(extractionResults).filter(res => res.markup_url).map((res, idx) => {
                     let imgUrl = res.markup_url;
                     if (imgUrl.includes('\\') || imgUrl.includes('C:')) {
-                      const parts = imgUrl.split(/[\\/]/);
-                      imgUrl = '/cache/' + parts[parts.length - 1];
+                      const parts = imgUrl.split(/[\\/]/).filter(Boolean);
+                      const lastTwo = parts.slice(-2);
+                      imgUrl = lastTwo.length === 2 && /^\d+$/.test(lastTwo[0])
+                        ? `/cache/${lastTwo[0]}/${lastTwo[1]}`
+                        : `/cache/${parts[parts.length - 1]}`;
+                    } else if (imgUrl.startsWith('/cache/') && imgUrl.split('/').filter(Boolean).length === 2 && res.image_url) {
+                      // Heal legacy /cache/arch_page_X_markup.jpg URLs using the page's /cache/{projectId}/... prefix
+                      const pParts = String(res.image_url).split('/').filter(Boolean);
+                      if (pParts.length >= 3 && pParts[0] === 'cache') {
+                        imgUrl = `/cache/${pParts[1]}/${imgUrl.split('/').pop()}`;
+                      }
                     }
                     return (
                       <div key={idx} style={{ border: '2px solid #333', borderRadius: '8px', padding: '10px', background: '#222' }}>

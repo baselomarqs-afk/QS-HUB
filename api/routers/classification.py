@@ -163,7 +163,7 @@ async def start_auto_classify(req: RunExtractionReq, current_user: dict = Depend
     )
     if not job_id:
         raise HTTPException(status_code=500, detail="Failed to queue classification job.")
-    bg_worker.submit_background_job(job_id)
+    bg_worker.submit_background_job(job_id, job_type="project_classification")
     return {"job_id": job_id, "status": "queued", "progress": 2}
 
 

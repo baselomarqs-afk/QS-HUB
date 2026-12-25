@@ -25,18 +25,27 @@ try:
             kwargs['http_options'] = {}
             
         http_opts = kwargs['http_options']
+        no_sdk_retry = types.HttpRetryOptions(attempts=1) if hasattr(types, "HttpRetryOptions") else None
         if isinstance(http_opts, dict):
-            timeout_val = http_opts.get('timeout', 90.0)
-            http_opts['httpx_client'] = httpx.Client(timeout=timeout_val, http2=False)
-            http_opts['httpx_async_client'] = httpx.AsyncClient(timeout=timeout_val, http2=False)
+            timeout_val = float(http_opts.get('timeout', 45.0))
+            t_cfg = httpx.Timeout(connect=10.0, read=timeout_val, write=15.0, pool=10.0)
+            http_opts['httpx_client'] = httpx.Client(timeout=t_cfg, http2=False)
+            http_opts['httpx_async_client'] = httpx.AsyncClient(timeout=t_cfg, http2=False)
             
             clean_opts = {k: v for k, v in http_opts.items() if k != 'timeout'}
+            # Disable google-genai SDK hidden exponential-backoff retries (up to 19 min on 503!).
+            # Our KeyManager immediately rotates across 20 keys & 6 models instead.
+            if no_sdk_retry is not None and 'retry_options' not in clean_opts:
+                clean_opts['retry_options'] = no_sdk_retry
             kwargs['http_options'] = types.HttpOptions(**clean_opts)
         elif isinstance(http_opts, types.HttpOptions):
+            t_cfg = httpx.Timeout(connect=10.0, read=45.0, write=15.0, pool=10.0)
             if not http_opts.httpx_client:
-                http_opts.httpx_client = httpx.Client(timeout=60.0, http2=False)
+                http_opts.httpx_client = httpx.Client(timeout=t_cfg, http2=False)
             if not http_opts.httpx_async_client:
-                http_opts.httpx_async_client = httpx.AsyncClient(timeout=60.0, http2=False)
+                http_opts.httpx_async_client = httpx.AsyncClient(timeout=t_cfg, http2=False)
+            if no_sdk_retry is not None and getattr(http_opts, 'retry_options', None) is None:
+                http_opts.retry_options = no_sdk_retry
                 
         _orig_init(self, *args, **kwargs)
 

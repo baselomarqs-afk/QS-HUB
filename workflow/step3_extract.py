@@ -75,10 +75,11 @@ row. Do NOT return an empty footings list.
 Extract (ALL dimensions in METRES):
 - "longest_length": building footprint overall longest length (m)
 - "longest_width":  building footprint overall width (m)
+- "excavation_depth": foundation excavation depth below natural ground level in METRES ONLY if explicitly printed on a section/note (e.g. 1.50, 2.00, 2.50), else null
 - "footings": one object per footing TYPE (F1, F2, CF1 …):
     {"mark":"F1","width":<m>,"length":<m>,"depth":<m>,"count":<how many>}
 Return ONLY this JSON:
-{"longest_length":null,"longest_width":null,
+{"longest_length":null,"longest_width":null,"excavation_depth":null,
  "footings":[{"mark":"F1","width":1.5,"length":1.5,"depth":0.5,"count":4}],
  "confidence":"high|medium|low","notes":""}"""
 

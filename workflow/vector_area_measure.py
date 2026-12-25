@@ -35,7 +35,7 @@ def measure_architectural_bounds(pdf_path: str, page_index: int) -> dict:
         max_stream = int(
             _os.environ.get(
                 "QTO_MAX_VECTOR_STREAM_BYTES",
-                "400000" if _os.environ.get("RENDER") in ("true", "1") else "6000000",
+                "150000" if _os.environ.get("RENDER") in ("true", "1") else "6000000",
             )
         )
         with PDF_RENDER_LOCK:

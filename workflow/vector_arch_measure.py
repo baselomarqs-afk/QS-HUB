@@ -14,10 +14,10 @@ sys.path.insert(0, os.path.dirname(__file__))
 _MAX_VECTOR_STREAM_BYTES = int(
     os.environ.get(
         "QTO_MAX_VECTOR_STREAM_BYTES",
-        "400000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
+        "150000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
     )
 )
-_MAX_RAW_SEGMENTS = 35000
+_MAX_RAW_SEGMENTS = 6000 if os.environ.get("RENDER") in ("true", "1") else 35000
 
 
 def _page_stream_bytes(doc, page) -> int:
@@ -66,6 +66,14 @@ def extract_arch_vectors(pdf_path: str, page_index: int, scale_ratio: int = None
     Extracts mathematical lengths of walls by finding PARALLEL LINE PAIRS spaced by wall thickness.
     Extracts the external perimeter using the Bounding Box of major architectural lines.
     """
+    # On 512MB Render Free hosts, FlateDecode-compressed architectural CAD pages (< 400KB)
+    # expand into 150,000+ Python dicts + O(N²) parallel-line pairs and OOM-kill the container
+    # (e.g. Train 8 at 16/17). Skip arch vector parsing on Render unless explicitly enabled;
+    # AI Vision + OpenCV handle floor areas, rooms, and perimeters cleanly under 240MB RAM.
+    if os.environ.get("RENDER") in ("true", "1") and os.environ.get("QTO_ENABLE_ARCH_VECTORS_ON_RENDER") != "1":
+        print(f"  [Vector Engine] Render 512MB RAM guard active on arch page {page_index}; using AI Vision + OpenCV.")
+        return {}
+
     doc = fitz.open(pdf_path)
     if page_index >= len(doc):
         doc.close()

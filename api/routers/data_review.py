@@ -215,12 +215,15 @@ def reconstruct_project_inputs(state_data: dict):
             height = float(w.get("height_m") or w.get("height") or (float(w.get("height_mm") or 0)/1000) or 1.0)
             if width > 25: width /= 1000.0
             if height > 25: height /= 1000.0
-            # Physical guard: residential villas NEVER have 4+ windows of 7.77m height (F.F.L. tag misread)
-            if height > 4.2 and qty > 3:
-                height = 2.8
-                w["height_m"] = 2.8
+            # Physical guard: clamp hallucinated elevation tags (e.g. 7.77m F.F.L.) even when count <= 3!
+            # Only explicit stairwell/curtain-wall panels (CW/P/ST) with count <= 2 may exceed 4.2m (up to 6.0m).
+            mk_u = str(w.get("mark") or w.get("type") or "").strip().upper()
+            is_curtain_panel = mk_u.startswith(("CW", "P", "ST", "CURTAIN", "STAIR")) and qty <= 2
+            if height > 4.2:
+                height = min(height, 6.0) if is_curtain_panel else 2.8
+                w["height_m"] = height
                 if "height_mm" in w:
-                    w["height_mm"] = 2800
+                    w["height_mm"] = int(round(height * 1000))
             ai_sched_window_area += (qty * width * height)
         openings["totals"]["window_area"] = round(ai_sched_window_area, 2)
 
@@ -283,11 +286,13 @@ def reconstruct_project_inputs(state_data: dict):
             if (not r.get("width_m") or not r.get("height_m")) and r.get("mark") in ai_win_sizes:
                 r["width_m"], r["height_m"] = ai_win_sizes[r["mark"]]
                 r["size_source"] = "ai_schedule"
-            # Guard against F.F.L. level tags (e.g. 7.77m) being read as window heights on multi-count marks
+            # Guard against F.F.L. level tags (e.g. 7.77m) being read as window heights (even for count <= 3!)
             _rh = _norm_open_m(r.get("height_m"))
             _rc = int(r.get("count") or 0)
-            if _rh > 4.2 and _rc > 3:
-                r["height_m"] = 2.8
+            _rmk = str(r.get("mark") or "").strip().upper()
+            _is_cp = _rmk.startswith(("CW", "P", "ST", "CURTAIN", "STAIR")) and _rc <= 2
+            if _rh > 4.2:
+                r["height_m"] = min(_rh, 6.0) if _is_cp else 2.8
                 r["size_source"] = "clamped_elevation_tag"
             merged_windows.append(r)
 
@@ -507,6 +512,18 @@ def reconstruct_project_inputs(state_data: dict):
             val_10 = float(page.get("int_walls_10cm_m") or 0.0)
             val_20 = float(page.get("int_walls_20cm_m") or 0.0)
             
+            # If AI put ALL internal walls into 20cm and left 10cm = 0, split realistically (75% 20cm / 25% 10cm)
+            if val_10 == 0 and val_20 > 0:
+                tot_ai = val_20
+                val_20 = round(tot_ai * 0.75, 2)
+                val_10 = round(tot_ai * 0.25, 2)
+                if fk and not confirmed.get("walls_user_verified"):
+                    w_fk = walls.setdefault(fk, {"internal_total_m": 0.0, "internal_10cm_m": 0.0, "internal_20cm_m": 0.0})
+                    if float(w_fk.get("internal_10cm_m") or 0.0) == 0.0:
+                        w_fk["internal_20cm_m"] = val_20
+                        w_fk["internal_10cm_m"] = val_10
+                        w_fk["internal_total_m"] = round(tot_ai, 2)
+
             # If AI did not split 10cm vs 20cm, split measured total internal walls realistically
             # (75% main 20cm walls + 25% 10cm wet/closet partitions) so 10cm blockwork is never 0!
             if val_10 == 0 and val_20 == 0:
@@ -521,15 +538,14 @@ def reconstruct_project_inputs(state_data: dict):
                             w_fk["internal_10cm_m"] = val_10
                             w_fk["internal_total_m"] = round(tot_iw, 2)
                 
-            # GEOMETRIC FALLBACK: If internal walls failed completely, estimate using empirical UAE
-            # villa partition density (~0.42 m per m² of floor area, NOT 1.5 m/m² which inflated
-            # 20cm blockwork +187%-256%!), split 70% (20cm) / 30% (10cm).
+            # GEOMETRIC FALLBACK: If internal walls failed completely, estimate using calibrated
+            # modern UAE villa partition density (~0.30 m per m² of floor area: 0.20m 20cm + 0.10m 10cm).
             if val_10 == 0 and val_20 == 0:
                 area = float(page.get("total_floor_area") or page.get("floor_area") or confirmed.get("gf_area") or 0.0)
                 if area > 0:
-                    est_total = area * 0.42
-                    val_20 = round(est_total * 0.70, 2)
-                    val_10 = round(est_total * 0.30, 2)
+                    est_total = area * 0.30
+                    val_20 = round(area * 0.20, 2)
+                    val_10 = round(area * 0.10, 2)
                     _wall_any_fallback = True
                     if fk and not confirmed.get("walls_user_verified"):
                         w_fk = walls.setdefault(fk, {"internal_total_m": 0.0, "internal_10cm_m": 0.0, "internal_20cm_m": 0.0})
@@ -556,7 +572,7 @@ def reconstruct_project_inputs(state_data: dict):
     # values from wherever they exist instead of leaving them as 0.
     _ANY_PAGE_FIELDS = (
         "longest_length", "longest_width", "total_villa_height", "plot_area",
-        "gf_area", "ext_perimeter", "gf_height", "f1_height", "f2_height", "parapet_height"
+        "gf_area", "ext_perimeter", "gf_height", "f1_height", "f2_height", "parapet_height", "excavation_depth"
     )
     # Map: some pages use different key names for the same concept
     _FIELD_ALIASES = {
@@ -625,11 +641,11 @@ def reconstruct_project_inputs(state_data: dict):
         if "gf" in confirmed["floors"] and not confirmed["floors"]["gf"].get("ext_perimeter"):
             confirmed["floors"]["gf"]["ext_perimeter"] = float(confirmed["ext_perimeter"])
 
-    # Physical guard for Plot Area: UAE site plans often print SQ.FT (e.g. 6,458 sq.ft = 600 m²).
-    # If plot_area > 4500 and exceeds 12× gf_area (and was not manually verified), convert sq.ft → m².
+    # Physical guard for Plot Area: UAE site plans often print SQ.FT (e.g. 3,000-10,000 sq.ft = 280-930 m²).
+    # Trigger whenever plot_area > 2200 and exceeds 9× gf_area (impossible in m² for a villa, exact signature of sq.ft!).
     _pa = float(confirmed.get("plot_area") or 0.0)
     _ga_ref = float(confirmed.get("gf_area") or 0.0)
-    if _pa > 4500.0 and _ga_ref > 0 and (_pa / _ga_ref) > 12.0 and sources.get("plot_area") != "User Verified":
+    if _pa > 2200.0 and _ga_ref > 0 and (_pa / _ga_ref) > 9.0 and sources.get("plot_area") != "User Verified":
         confirmed["plot_area"] = round(_pa / 10.7639, 2)
         sources["plot_area"] = "AI OCR (Converted sq.ft → m²)"
 

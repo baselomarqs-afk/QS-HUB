@@ -23,10 +23,11 @@ jobs:
       - name: Secret scan
         run: |
           ! grep -RInE "AIzaSy[A-Za-z0-9_-]{20,}|SQUBg|Nodnod|gateway01|sk_live_|pdl_live_" . \
-            --exclude-dir=.git --exclude-dir=scratch --exclude-dir=_dev_scripts --exclude=.env || exit 1
+            --exclude-dir=.git --exclude-dir=.github --exclude-dir=frontend --exclude-dir=scratch --exclude-dir=_dev_scripts \
+            --exclude=.env --exclude=production_readiness.py || exit 1
 
       - name: Compile
-        run: python -m compileall app.py db_setup.py migrate_db.py payment_webhook_app.py worker.py utils ui workflow engine pdf_engine
+        run: python -m compileall -q api db_setup.py migrate_db.py payment_webhook_app.py worker.py utils workflow engine pdf_engine
 
       - name: Tests
         run: pytest

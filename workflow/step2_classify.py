@@ -546,13 +546,16 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
         if text_hint:
             prompt += f"\nText excerpt on page: {text_hint[:400]}"
 
-        for attempt in range(8):
+        t_deadline = time.monotonic() + 45.0
+        for attempt in range(6):
+            if time.monotonic() > t_deadline:
+                return None
             api_key, current_model = mgr.get_key_and_model()
             if not api_key or api_key == "NO_API_KEY_FOUND":
                 return None
 
             try:
-                client = genai.Client(api_key=api_key, http_options={"timeout": 30.0})
+                client = genai.Client(api_key=api_key, http_options={"timeout": 22.0})
                 resp = client.models.generate_content(
                     model=current_model,
                     contents=[types.Part.from_bytes(data=img, mime_type=mime_type), prompt],
@@ -687,15 +690,19 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
         return res
 
     is_render = os.environ.get("RENDER") in ("true", "1")
+    import concurrent.futures as _cf
     workers = min(2 if is_render else 4, max(1, mgr.key_count()))
     done_cnt = 0
     total_refine = len(to_refine)
     from pdf_engine.pdf_loader import release_memory
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = {ex.submit(_classify_item, item): item[0] for item in to_refine}
-        for fut, idx in futs.items():
+    job_timeout_s = max(180.0, min(300.0, total_refine * 12.0))
+    ex = ThreadPoolExecutor(max_workers=workers)
+    futs = {ex.submit(_classify_item, item): item[0] for item in to_refine}
+    try:
+        for fut in _cf.as_completed(futs, timeout=job_timeout_s):
+            idx = futs[fut]
             try:
-                ai_type = fut.result()
+                ai_type = fut.result(timeout=1.0)
                 if ai_type is not None:
                     pages[idx]["detected_type"] = ai_type
                     pages[idx]["auto_detected_type"] = ai_type
@@ -711,5 +718,15 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
                     progress_cb(pct, f"Classifying drawing {done_cnt}/{total_refine} via AI Vision...")
                 except Exception:
                     pass
+    except _cf.TimeoutError:
+        for f in futs:
+            f.cancel()
+        if progress_cb:
+            try:
+                progress_cb(95, f"Classification finished ({done_cnt}/{total_refine} pages analyzed).")
+            except Exception:
+                pass
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
     release_memory()
     return pages

@@ -52,7 +52,7 @@ def extract_tables_as_csv(pdf_path: str, local_page_idx: int) -> str:
     max_stream_bytes = int(
         os.environ.get(
             "QTO_MAX_VECTOR_STREAM_BYTES",
-            "400000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
+            "150000" if os.environ.get("RENDER") in ("true", "1") else "6000000",
         )
     )
 

@@ -143,10 +143,10 @@ def test_reconstruct_idempotent_and_preserves_user_edits():
     reconstruct_project_inputs(state_data)
     first_10 = state_data["confirmed_auto_data"]["int_walls_10cm_m"]
     first_20 = state_data["confirmed_auto_data"]["int_walls_20cm_m"]
-    # 25.0 from GF + round(180 * 0.42 * 0.30, 2) = 22.68 fallback from 1F -> 47.68 total
-    assert first_10 == 47.68
-    # 45.0 from GF + round(180 * 0.42 * 0.70, 2) = 52.92 fallback from 1F -> 97.92 total
-    assert first_20 == 97.92
+    # 25.0 from GF + round(180 * 0.10, 2) = 18.0 fallback from 1F -> 43.0 total
+    assert first_10 == 43.0
+    # 45.0 from GF + round(180 * 0.20, 2) = 36.0 fallback from 1F -> 81.0 total
+    assert first_20 == 81.0
     assert state_data["confirmed_auto_data"]["sources"]["int_walls_20cm_m"] == "Geometric Fallback"
     assert state_data["confirmed_auto_data"]["openings"]["totals"]["door_count"] == 10
     assert state_data["confirmed_auto_data"]["openings"]["totals"]["window_area"] == 18.0

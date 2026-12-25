@@ -32,6 +32,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelna
 _IS_RENDER = os.environ.get("RENDER") in ("true", "1")
 _WORKER_POOL_SIZE = int(os.environ.get("QTO_BG_WORKERS", "1" if _IS_RENDER else "2"))
 _EXECUTOR = ThreadPoolExecutor(max_workers=max(1, _WORKER_POOL_SIZE), thread_name_prefix="qto-worker")
+# Dedicated lightweight executor for AI Vision classification so a slow classify never
+# starves extraction (and vice versa), while PDF_RENDER_LOCK still serializes RAM spikes.
+_CLASSIFY_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qto-classify")
 _PROGRESS_LOCK = threading.Lock()
 _LIVE_PROGRESS: dict[int, dict] = {}
 _ACTIVE_JOB_IDS: set[int] = set()
@@ -326,18 +329,25 @@ def _run_job_by_id(job_id: int) -> None:
                 _LIVE_PROGRESS[job_id] = {
                     "progress": int(progress),
                     "status_text": str(status_text),
+                    "updated_at": time.monotonic(),
+                    "job_type": job.get("job_type", ""),
                 }
             try:
                 update_job_progress(job_id, int(progress), str(status_text))
             except Exception:
                 pass
 
-        _on_progress(5, "Starting background extraction worker...")
+        _on_progress(5, "Starting background worker...")
         try:
             result = process_job(job, progress_cb=_on_progress)
             mark_job_done(job_id, result)
             with _PROGRESS_LOCK:
-                _LIVE_PROGRESS[job_id] = {"progress": 100, "status_text": "Completed"}
+                _LIVE_PROGRESS[job_id] = {
+                    "progress": 100,
+                    "status_text": "Completed",
+                    "updated_at": time.monotonic(),
+                    "job_type": job.get("job_type", ""),
+                }
         except Exception as exc:
             _log.exception("Background job #%d failed", job_id)
             err_msg = str(exc) or traceback.format_exc()
@@ -350,12 +360,18 @@ def _run_job_by_id(job_id: int) -> None:
         gc.collect()
 
 
-def submit_background_job(job_id: int) -> None:
-    """Dispatch an already-enqueued job to the worker thread pool immediately."""
+def submit_background_job(job_id: int, job_type: str = "project_extraction") -> None:
+    """Dispatch an already-enqueued job to the appropriate worker thread pool immediately."""
     with _PROGRESS_LOCK:
         _ACTIVE_JOB_IDS.add(int(job_id))
-        _LIVE_PROGRESS[job_id] = {"progress": 2, "status_text": "Queued for extraction worker..."}
-    _EXECUTOR.submit(_run_job_by_id, int(job_id))
+        _LIVE_PROGRESS[job_id] = {
+            "progress": 2,
+            "status_text": "Queued for classification worker..." if job_type == "project_classification" else "Queued for extraction worker...",
+            "updated_at": time.monotonic(),
+            "job_type": job_type,
+        }
+    target_pool = _CLASSIFY_EXECUTOR if job_type == "project_classification" else _EXECUTOR
+    target_pool.submit(_run_job_by_id, int(job_id))
 
 
 def get_job_status(job_id: int, user_id: int, role: str = "user") -> dict | None:
@@ -415,6 +431,29 @@ def get_job_status(job_id: int, user_id: int, role: str = "user") -> dict | None
             "result": None,
             "error": err_msg,
         }
+
+    # Stale-job watchdog: if a live job makes zero progress beyond its stall budget
+    # (5 min for classification, 8 min for extraction), mark it failed and release the slot!
+    if status in ("queued", "running") and live and live.get("updated_at"):
+        jtype = str(job.get("job_type") or live.get("job_type") or "")
+        stall_limit = 300.0 if jtype == "project_classification" else 480.0
+        if (time.monotonic() - float(live["updated_at"])) > stall_limit:
+            err_msg = (
+                "JOB_STALLED: Background task timed out without progress. "
+                "Please retry (already-saved progress is preserved)."
+            )
+            mark_job_failed(int(job_id), err_msg)
+            with _PROGRESS_LOCK:
+                _ACTIVE_JOB_IDS.discard(int(job_id))
+                _LIVE_PROGRESS.pop(int(job_id), None)
+            return {
+                "job_id": int(job_id),
+                "status": "failed",
+                "progress": 0,
+                "status_text": "Job timed out",
+                "result": None,
+                "error": err_msg,
+            }
 
     # Queued or running
     prog = live["progress"] if live else (parsed_res.get("progress", 5) if isinstance(parsed_res, dict) else 5)

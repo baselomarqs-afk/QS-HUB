@@ -84,6 +84,8 @@ def process_floor_plan_image(img_path):
         cv2.imwrite(markup_path, img_color, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
         
         markup_filename = os.path.basename(markup_path)
+        parent_dir = os.path.basename(os.path.dirname(markup_path))
+        markup_url = f"/cache/{parent_dir}/{markup_filename}" if parent_dir and parent_dir != "_qto_cache" else f"/cache/{markup_filename}"
         
         total_internal_px = 0  # To prevent NameError crash
 
@@ -95,7 +97,7 @@ def process_floor_plan_image(img_path):
             "cv_door_count": door_count,
             "cv_window_count": window_count,
             "wall_internal_px": total_internal_px,
-            "markup_url": f"/cache/{markup_filename}"
+            "markup_url": markup_url
         }
 
     except Exception as e:
