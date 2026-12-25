@@ -23,6 +23,7 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
   // File Upload State
   const [strFiles, setStrFiles] = useState([]);
   const [archFiles, setArchFiles] = useState([]);
+  const [dxfFiles, setDxfFiles] = useState([]);
   
   // Classification State
   const [classifiedPages, setClassifiedPages] = useState([]);
@@ -90,8 +91,8 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
     let bgColor = '#eff6ff';
     let confidence = '85%';
     
-    if (source.includes('Verified')) {
-      badgeColor = '#10b981'; // green for user verified
+    if (source.includes('Verified') || source.includes('DXF')) {
+      badgeColor = '#10b981'; // green for user verified or exact DXF CAD layers
       bgColor = '#ecfdf5';
       confidence = '100%';
     } else if (source.includes('CV')) {
@@ -130,6 +131,11 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
       updated[fieldName] = value;
       if (!updated.sources) updated.sources = {};
       updated.sources[fieldName] = "User Verified";
+      if (updated.field_warnings && updated.field_warnings[fieldName]) {
+        const nextWarn = { ...updated.field_warnings };
+        delete nextWarn[fieldName];
+        updated.field_warnings = nextWarn;
+      }
       if (fieldName === 'compound_length') {
         updated.compound_length_is_estimated = false;
       }
@@ -149,6 +155,11 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
       };
       updated.openings.totals[subField] = value;
       updated.sources[subField] = "User Verified";
+      if (prev.field_warnings && prev.field_warnings[subField]) {
+        const nextWarn = { ...prev.field_warnings };
+        delete nextWarn[subField];
+        updated.field_warnings = nextWarn;
+      }
       
       if (subField === 'door_count') {
         const parsedDoors = parseInt(value) || 0;
@@ -384,7 +395,11 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
         hasArch = true;
         archFiles.forEach(f => formData.append('arch_files', f));
       }
-      
+
+      if (dxfFiles.length > 0) {
+        dxfFiles.forEach(f => formData.append('dxf_files', f));
+      }
+
       if (hasStr || hasArch) {
         setLoadingSubtext(isArabic ? 'جاري رفع المخططات (الإنشائية والمعمارية)...' : 'Uploading Drawings (Structural & Architectural)...');
         await safeJsonFetch(`${API_URL}/upload`, {
@@ -1090,6 +1105,8 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
             setStrFiles={setStrFiles}
             archFiles={archFiles}
             setArchFiles={setArchFiles}
+            dxfFiles={dxfFiles}
+            setDxfFiles={setDxfFiles}
             loading={loading}
             handleUpload={handleUpload}
             isArabic={isArabic}

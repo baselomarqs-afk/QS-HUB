@@ -503,9 +503,9 @@ def _calc_generic_floor_item(item_key: str, inputs: Dict) -> float:
         "int_plaster_":    int_plaster,                                      # max(thermal + 2×internal_block, paint + wall_tiles)
         "dry_ceiling_":    dry,                                              # = dry_floor
         "wet_ceiling_":    wa,                                               # = wet_floor
-        "balcony_wp_":     ba,                               # balcony area
-        # Wet WP: spec says "upper floors only (not GF) + balcony"
-        "wet_wp_":         (0.0 if is_gf else wa) + ba,
+        "balcony_wp_":     ba,                               # balcony area (F.7.2)
+        # Wet WP (F.6.1 / F.6.2): upper floors wet rooms ONLY (balcony WP is billed separately in F.7.2)
+        "wet_wp_":         0.0 if is_gf else wa,
     }
     for prefix, val in mapping.items():
         if item_key.startswith(prefix):

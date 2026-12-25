@@ -51,7 +51,7 @@ def test_render_caps_extraction_workers_and_serializes_heavy_memory(monkeypatch)
         assert ext_mod._extraction_page_workers() == 1
 
     with patch("utils.key_manager.get_key_manager", return_value=KeyManager([f"k{i}" for i in range(10)])):
-        assert ext_mod._extraction_page_workers() == 2
+        assert ext_mod._extraction_page_workers() == 1
 
 
 def test_bloated_cad_vector_stream_guard_skips_get_drawings(monkeypatch):
@@ -682,4 +682,248 @@ def test_p1_edge_cases_window_clamp_small_sqft_and_ai_blockwork_split():
 
     # W1 (count=2, 7.77m) clamped to 2.8m => 2*2.0*2.8 = 11.2 m²; CW1 (5.5m) stays => 2.0*5.5 = 11.0 m² -> total 22.2 m²
     assert 21.5 <= cad["openings"]["totals"]["window_area"] <= 23.0
+
+
+def test_zero_get_drawings_calls_and_streaming_vector_memory_budget(tmp_path):
+    """Fixes #1 & #7: Production code never calls page.get_drawings(), and true streaming parser
+    handles a dense 25,000-line AutoCAD hatch PDF under 15MB peak Python RAM."""
+    import ast
+    import pathlib
+    import tracemalloc
+    import fitz
+    from workflow.pdf_stream_vectors import extract_page_segments_streaming
+
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    offenders = []
+    for folder in ("api", "engine", "pdf_engine", "utils", "workflow"):
+        for py in (repo_root / folder).rglob("*.py"):
+            tree = ast.parse(py.read_text(encoding="utf-8", errors="ignore"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get_drawings":
+                    offenders.append(f"{py.relative_to(repo_root)}:{node.lineno}")
+    assert offenders == [], f"Found forbidden page.get_drawings() calls: {offenders}"
+
+    # Build a dense synthetic CAD hatch-bomb PDF (> 200KB uncompressed stream -> forces TRUE streaming path!)
+    pdf_path = tmp_path / "dense_hatch_plan.pdf"
+    doc = fitz.open()
+    pg = doc.new_page(width=1190, height=842)
+    # 12,000 tiny 2pt hatch lines (> 250KB raw stream!) + 4 real long wall segments (300pt each)
+    cmds = ["0.5 w"]
+    for i in range(12000):
+        x = 50 + (i % 400) * 2.5
+        y = 50 + (i // 400) * 15
+        cmds.append(f"{x:.1f} {y:.1f} m {x+1.5:.1f} {y+1.5:.1f} l S")
+    cmds.extend([
+        "1.5 w",
+        "100 100 m 400 100 l S",
+        "100 106 m 400 106 l S",
+        "100 200 m 400 200 l S",
+        "100 206 m 400 206 l S",
+    ])
+    stream_bytes = ("\n".join(cmds)).encode("ascii")
+    assert len(stream_bytes) > 160000  # forces true chunk-by-chunk streaming path (> 150KB cap)
+    xref = doc.get_new_xref()
+    doc.update_object(xref, "<<>>")
+    doc.update_stream(xref, stream_bytes)
+    pg.set_contents(xref)
+    doc.save(str(pdf_path))
+    doc.close()
+
+    tracemalloc.start()
+    with fitz.open(str(pdf_path)) as rdoc:
+        segs = extract_page_segments_streaming(rdoc, rdoc[0], min_len_pt=10.0, max_segments=2000)
+    _cur, peak_bytes = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    # All 12,000 tiny 2pt hatch lines discarded on the fly; only the 4 real 300pt walls kept!
+    assert len(segs) == 4
+    assert peak_bytes < 15 * 1024 * 1024, f"Streaming parser peak RAM too high: {peak_bytes / 1e6:.2f}MB"
+
+
+def test_key_manager_zero_quota_permanently_disables_dead_model():
+    """Fix #2: Gemini 429 quota_limit_value: 0 immediately disables (key, model) and bans model after 2 keys."""
+    from utils.key_manager import KeyManager, is_zero_quota_error
+
+    err = "429 RESOURCE_EXHAUSTED: quota_limit_value: 0 (limit: 0) for gemini-3.6-flash"
+    assert is_zero_quota_error(err) is True
+    assert is_zero_quota_error("429 Too Many Requests: RPM burst") is False
+
+    mgr = KeyManager(["key_a", "key_b", "key_c"])
+    mgr.mark_zero_quota("key_a", "gemini-3.6-flash")
+    assert mgr._usage[("key_a", "gemini-3.6-flash")]["permanent"] is True
+    assert mgr._usage[("key_c", "gemini-3.6-flash")]["permanent"] is False
+
+    mgr.mark_zero_quota("key_b", "gemini-3.6-flash")
+    # After 2 distinct keys hit limit: 0, the entire model is permanently disabled for the day
+    assert mgr._usage[("key_c", "gemini-3.6-flash")]["permanent"] is True
+
+
+def test_garbled_cad_text_routes_to_vision_classification():
+    """Fix #3: Garbled CAD font encodings (Train 4/9) route to low-confidence Vision, not high-confidence unknown."""
+    from workflow.step2_classify import _classify_single, _is_garbled_text
+
+    garbled = "\ufffd\ufffd\x01\x02###@@@$$$%%%^^^&&&***((()))\ufffd\ufffd" * 300  # > 7000 chars of CID garbage
+    assert _is_garbled_text(garbled) is True
+    cls = _classify_single(garbled, "structural")
+    assert cls["detected_type"] == "unknown"
+    assert cls["confidence"] == "low"
+    assert cls.get("needs_vision") is True
+
+
+def test_fixes_4_5_6_8_9_floors_gf_area_doors_roof_cols_balcony_and_warnings():
+    """Fixes #4, #5, #6, #8, #9: No false 1F stair-room, no gf_area>bbox cascade, door 7.97m clamp,
+    AD1 preserved, SW1 zero-size warning, roof columns & 1F balcony WP non-zero, and yellow field_warnings."""
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.project_boq_bridge import compute_all_quantities
+
+    state = {
+        "num_floors": 2,
+        "floor_types": {"gf": "full", "1f": "stair_room"},  # False auto-detect on 1F (Train 3/4 bug!)
+        "extraction_results": {
+            "str_p1_foundations": {
+                "_ok": True,
+                "drawing_type": "foundations",
+                "longest_length": 14.8,
+                "longest_width": 14.15,  # bbox = 209.42 m²
+                "footings": [{"mark": "F1", "width": 2.0, "length": 2.0, "depth": 0.5, "count": 12}],
+            },
+            "str_p2_roof_slab": {
+                "_ok": True,
+                "drawing_type": "roof_slab",
+                "slab_area": 126.0,
+                "slab_thickness": 0.25,
+                "beams": [{"mark": "RB1", "width": 0.2, "depth": 0.6, "length": 25.0, "count": 1}],
+                "roof_columns": [{"mark": "C1", "width_m": 0.2, "length_m": 0.6, "count": 4}],
+            },
+            "arch_p1_gf": {
+                "_ok": True,
+                "drawing_type": "ground_floor_plan",
+                "total_floor_area": 1001.58,  # Train 9 misread! (gf_area / bbox = 4.78)
+                "ext_perimeter": 58.0,
+                "wet_area": 18.0,
+                "wet_perimeter": 0.0,  # missing wet_perimeter -> must derive consistently!
+                "int_walls_10cm_m": 20.0,
+                "int_walls_20cm_m": 40.0,
+            },
+            "arch_p2_1f": {
+                "_ok": True,
+                "drawing_type": "first_floor_plan",
+                "total_floor_area": 178.0,
+                "ext_perimeter": 56.0,
+                "wet_area": 22.0,
+                "wet_perimeter": 0.0,
+                "balcony_area": 14.5,
+                "rooms": [{"name": "Master Bedroom", "length_m": 5.0, "width_m": 4.0}, {"name": "Bath 1", "length_m": 3.0, "width_m": 2.5}],
+                "int_walls_10cm_m": 18.0,
+                "int_walls_20cm_m": 35.0,
+            },
+            "arch_p3_schedules": {
+                "_ok": True,
+                "drawing_type": "schedules",
+                "doors": [
+                    {"mark": "D1", "width_mm": 1000, "height_mm": 2200, "count": 8},
+                    {"mark": "AD1", "width_mm": 1920, "height_mm": 7970, "count": 2},  # AD1 + bogus 7.97m height!
+                ],
+                "windows": [
+                    {"mark": "W1", "width_mm": 2000, "height_mm": 2200, "count": 6},
+                    {"mark": "SW1", "width_mm": 0, "height_mm": 0, "count": 2},  # Zero size (Train 9 bug!)
+                ],
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+
+    reconstruct_project_inputs(state)
+    cad = state["confirmed_auto_data"]
+
+    # Fix #4: 1F MUST NOT be falsely treated as stair_room!
+    assert cad["floors"]["1f"]["is_stair_room"] is False
+    assert cad["floors"]["1f"]["area"] == 178.0
+    assert cad["floors"]["1f"]["wet_perimeter"] > 0.0
+
+    # Fix #5: gf_area 1001.58 cross-checked against 209.42 bbox -> healed to 178.0, roof=126 preserved!
+    assert cad["gf_area"] == 178.0
+    assert cad["roof_slab_area"] == 126.0
+    assert "gf_area" in cad["field_warnings"]
+
+    # Fix #6: AD1 included (8+2=10 doors), 7.97m door height clamped to 2.4m, SW1 zero-size flagged!
+    assert cad["openings"]["totals"]["door_count"] == 10
+    ad1 = next(d for d in cad["openings"]["doors"] if d["mark"] == "AD1")
+    assert ad1["height_m"] == 2.4
+    assert "SW1" in cad["openings"]["_zero_size_marks"]
+    assert "window_area" in cad["field_warnings"]
+
+    # Fix #9: Missing excavation depth uses 1.25 default AND flags yellow warning
+    assert cad["excavation_depth"] == 1.25
+    assert "excavation_depth" in cad["field_warnings"]
+
+    # Fix #4 & #8: BOQ computes non-zero Roof Column Concrete (D.7.3), 1F Balcony WP (F.7.2),
+    # and 1F Wet WP == 1F Wet Flooring (no double-counting balcony & no hardcoded 15m²!)
+    proj = {
+        "structural_levels": 2,
+        "gf_area": cad["gf_area"],
+        "longest_length": cad["longest_length"],
+        "longest_width": cad["longest_width"],
+        "ext_perimeter": cad["ext_perimeter"],
+        "roof_slab_area": cad["roof_slab_area"],
+        "floors": cad["floors"],
+        "walls": cad["walls"],
+        "schedules": cad["schedules"],
+        "openings": cad["openings"],
+    }
+    res, _ = compute_all_quantities(proj)
+    assert res["col_roof"] > 0.0
+    assert res["balcony_wp_1f"] == 14.5
+    assert res["wet_wp_1f"] == 22.0
+    assert res["wet_floor_1f"] == 22.0
+    assert res["wall_tiles_1f"] > 0.0
+    assert res["internal_block_1f"] > 0.0
+
+
+def test_dxf_streaming_extractor_and_exact_layer_override(tmp_path):
+    """Fix #7 bonus: Streaming DXF parser measures AutoCAD layers in mm -> m (<5MB RAM) and overrides fallbacks."""
+    from workflow.dxf_extractor import extract_dxf_quantities
+    from api.routers.data_review import reconstruct_project_inputs
+
+    dxf_path = tmp_path / "villa.dxf"
+    # 2 parallel lines of 10,000 mm (10m) on A-WALL -> centerline 10m;
+    # 2 parallel lines of 6,000 mm (6m) on A-WALL-100 -> centerline 6m;
+    # 1 closed 25,000 x 30,000 mm LWPOLYLINE on PLOT_BOUNDARY -> 110m compound wall
+    dxf_content = "\n".join([
+        "0", "SECTION", "2", "HEADER",
+        "9", "$INSUNITS", "70", "4",
+        "0", "ENDSEC",
+        "0", "SECTION", "2", "ENTITIES",
+        "0", "LINE", "8", "A-WALL", "10", "0", "20", "0", "11", "10000", "21", "0",
+        "0", "LINE", "8", "A-WALL", "10", "0", "20", "200", "11", "10000", "21", "200",
+        "0", "LINE", "8", "A-WALL-100", "10", "0", "20", "0", "11", "6000", "21", "0",
+        "0", "LINE", "8", "A-WALL-100", "10", "0", "20", "100", "11", "6000", "21", "100",
+        "0", "LWPOLYLINE", "8", "PLOT_BOUNDARY", "70", "1",
+        "10", "0", "20", "0", "10", "25000", "20", "0", "10", "25000", "20", "30000", "10", "0", "20", "30000",
+        "0", "ENDSEC",
+        "0", "EOF",
+    ])
+    dxf_path.write_text(dxf_content, encoding="utf-8")
+
+    parsed = extract_dxf_quantities(str(dxf_path))
+    assert parsed["_ok"] is True
+    assert parsed["walls_20cm_m"] == 10.0
+    assert parsed["walls_10cm_m"] == 6.0
+    assert parsed["compound_length_m"] == 110.0
+
+    state = {
+        "dxf_takeoff": parsed,
+        "extraction_results": {
+            "arch_p1_gf": {"_ok": True, "drawing_type": "ground_floor_plan", "total_floor_area": 200.0, "ext_perimeter": 60.0},
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state)
+    cad = state["confirmed_auto_data"]
+    assert cad["int_walls_20cm_m"] == 10.0
+    assert cad["int_walls_10cm_m"] == 6.0
+    assert cad["compound_length"] == 110.0
+    assert cad["sources"]["compound_length"] == "DXF CAD Layer (Exact)"
+    assert "compound_length" not in cad["field_warnings"]
+
 

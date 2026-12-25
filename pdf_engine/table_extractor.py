@@ -78,7 +78,8 @@ def extract_tables_as_csv(pdf_path: str, local_page_idx: int) -> str:
                 except Exception:
                     pass
                 try:
-                    drawing_count = len(page.get_drawings())
+                    from workflow.pdf_stream_vectors import stream_segment_count
+                    drawing_count = stream_segment_count(doc, page, limit=15001)
                 except Exception:
                     drawing_count = 0
 

@@ -53,10 +53,11 @@ try:
 except Exception:
     pass
 
-# النماذج التي سيتم التدوير بينها مع كل مفتاح (مرتبة حسب أعلى دقة واستجابة أولاً، مع إبقاء 3.6-flash كاحتياطي أخير)
+# النماذج التي سيتم التدوير بينها مع كل مفتاح (مرتبة حسب أعلى دقة واستجابة وتوفر حصة أولاً)
 ROTATION_MODELS = [
     "gemini-2.5-flash",
     "gemini-3-flash-preview",
+    "gemini-2.5-flash-lite",
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
@@ -66,6 +67,7 @@ ROTATION_MODELS = [
 # ── حدود النماذج المختلفة (RPD) ──────────────────────────────────────────────
 MODEL_DAILY_LIMITS = {
     "gemini-2.5-flash":           1500,
+    "gemini-2.5-flash-lite":      1500,
     "gemini-3-flash-preview":     1500,
     "gemini-3.5-flash":           1500,
     "gemini-3.5-flash-lite":      1500,
@@ -73,6 +75,27 @@ MODEL_DAILY_LIMITS = {
     "gemini-3.6-flash":           1500,
     "default":                    1500,
 }
+
+
+def is_zero_quota_error(err_text: str) -> bool:
+    """Detect Gemini 429 RESOURCE_EXHAUSTED responses whose tier quota limit is literally 0
+    (e.g. 'limit: 0' or 'quota_limit_value: 0'), which retrying will never fix."""
+    low = (err_text or "").lower()
+    if not any(tok in low for tok in ("429", "resource_exhausted", "quota")):
+        return False
+    return any(
+        marker in low
+        for marker in (
+            "limit: 0",
+            "limit=0",
+            '"limit": 0',
+            "quota_limit_value: 0",
+            "quota_limit_value': '0'",
+            'quota_limit_value": "0"',
+            "quota_limit_value\": 0",
+            "quota_limit_value': 0",
+        )
+    )
 
 class KeyManager:
     """
@@ -97,6 +120,7 @@ class KeyManager:
         self._usage: dict = {}
         self._model_503_streak: dict[str, int] = {}
         self._model_cooldown_until: dict[str, float] = {}
+        self._model_zero_quota_keys: dict[str, set] = {}
         for k, m in self._combinations:
             self._usage[(k, m)] = {"count": 0, "date": date.today(), "exhausted": False, "exhausted_at": 0, "permanent": False}
 
@@ -136,6 +160,26 @@ class KeyManager:
             if combo in self._usage:
                 self._usage[combo]["exhausted"] = True
                 self._usage[combo]["exhausted_at"] = time.time()
+
+    def mark_zero_quota(self, key: str, model: str):
+        """Permanently disable a (key, model) combo for the day when Gemini reports
+        quota_limit_value=0 / limit: 0; if >=2 distinct keys hit zero quota on the
+        same model, disable the entire model for the day so retries never stall."""
+        with self._lock:
+            now = time.time()
+            combo = (key, model)
+            if combo in self._usage:
+                self._usage[combo]["exhausted"] = True
+                self._usage[combo]["exhausted_at"] = now
+                self._usage[combo]["permanent"] = True
+            seen = self._model_zero_quota_keys.setdefault(model, set())
+            seen.add(key)
+            if len(seen) >= 2:
+                for c, u in self._usage.items():
+                    if c[1] == model:
+                        u["exhausted"] = True
+                        u["exhausted_at"] = now
+                        u["permanent"] = True
 
     def mark_model_unavailable(self, model: str):
         """استدعِ هذا عند استقبال 404 لنموذج غير متاح — يعطّل النموذج لبقية اليوم."""

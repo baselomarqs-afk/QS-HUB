@@ -56,26 +56,42 @@ def _plan_pages(doc):
 
 
 def classify_floor_types(pdf_path: str) -> dict:
-    """{fk: {'type': 'full'|'stair_room', 'living': int, 'wet': int, 'page': n}}."""
+    """{fk: {'type': 'full'|'stair_room', 'living': int, 'wet': int, 'page': n}}.
+
+    Safety rules (prevents false stair-room detection on Train 3 & Train 4):
+    - NEVER classify 'gf' or '1f' as stair_room from text heuristics alone; 1F is a main
+      living floor on G+1/G+2 villas.
+    - NEVER classify a page with sparse/garbled/scanned text (< 80 chars) as stair_room.
+    - Only 'roof' (or '2f' when readable text explicitly indicates a stair-room/roof block
+      with ZERO living rooms and ZERO wet rooms) may auto-classify as 'stair_room'.
+    """
     try:
         doc = fitz.open(pdf_path)
     except Exception:
         return {}
     out = {}
-    for fk, idx in _plan_pages(doc).items():
-        u = doc[idx].get_text("text").upper()
-        living = sum(u.count(k) for k in _LIVING)
-        wet = sum(u.count(k) for k in _WET)
-        # Ground floor is always a full floor. Upper floors with no living rooms
-        # AND no wet rooms are stair-room / roof levels.
-        if fk == "gf":
-            ftype = "full"
-        else:
-            # A full living floor names several rooms; a roof stair-room level
-            # names essentially none (allow 1 stray label) and has no wet rooms.
-            ftype = "stair_room" if (living <= 1 and wet == 0) else "full"
-        out[fk] = {"type": ftype, "living": living, "wet": wet, "page": idx + 1}
-    doc.close()
+    try:
+        for fk, idx in _plan_pages(doc).items():
+            raw_t = doc[idx].get_text("text") or ""
+            u = raw_t.upper()
+            living = sum(u.count(k) for k in _LIVING)
+            wet = sum(u.count(k) for k in _WET)
+            has_stair_or_roof_kw = any(k in u for k in ("STAIR", "ROOF", "PARAPET", "UPPER ROOF", "PENTHOUSE"))
+            if fk in ("gf", "1f"):
+                ftype = "full"
+            elif len(u.strip()) < 80:
+                # Scanned or garbled text layer -> never guess stair_room
+                ftype = "full"
+            else:
+                ftype = "stair_room" if (living == 0 and wet == 0 and has_stair_or_roof_kw) else "full"
+            out[fk] = {"type": ftype, "living": living, "wet": wet, "page": idx + 1}
+    finally:
+        doc.close()
+        try:
+            from pdf_engine.pdf_loader import release_memory
+            release_memory()
+        except Exception:
+            pass
     return out
 
 

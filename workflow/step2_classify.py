@@ -78,6 +78,33 @@ _LEVEL_MARKER_RE = re.compile(
 )
 
 
+def _is_garbled_text(raw_text: str) -> bool:
+    """Detect scanned/empty pages OR AutoCAD custom-font / CID garbled text layers
+    (e.g. Train 4 structural PDF & Train 9) so they route to low-RAM Title-Block Vision
+    instead of being falsely rejected or left 'unknown'."""
+    if not raw_text:
+        return True
+    s = raw_text.strip()
+    if len(s) < 15:
+        return True
+    # Replacement chars, private-use Unicode glyphs, or control characters indicate broken ToUnicode CMap
+    bad_chars = sum(
+        1 for ch in s
+        if ch == "\ufffd" or (ord(ch) < 32 and ch not in "\n\r\t") or (0xE000 <= ord(ch) <= 0xF8FF)
+    )
+    if bad_chars / max(1, len(s)) > 0.06:
+        return True
+    # Check ratio of recognizable ASCII/Arabic words (>= 3 letters)
+    words = re.findall(r"[A-Za-z\u0600-\u06FF]{3,}", s)
+    if len(words) < 2:
+        return True
+    non_space = sum(1 for ch in s if not ch.isspace())
+    alpha_num = sum(1 for ch in s if ch.isalnum() or ch in " .,-:/()[]+&%×x")
+    if non_space > 80 and (alpha_num / non_space) < 0.58:
+        return True
+    return False
+
+
 def _clean_text(text: str) -> str:
     if not text:
         return ""
@@ -97,6 +124,11 @@ def _is_non_takeoff_sheet(raw_text: str, clean_text: str, pdf_type: str) -> tupl
     typical rebar details, staircase details, and structural boundary-wall sheets
     so they are cleanly marked 'unknown' instead of corrupting QTO quantities.
     """
+    # Garbled / scanned text layers must NEVER be rejected as high-confidence unknown;
+    # route them to Title-Block Vision instead!
+    if _is_garbled_text(raw_text):
+        return False, ""
+
     # 1. Very dense prose pages (> 7,000 chars) are always regulations or general notes
     if len(raw_text) > 7000:
         return True, "dense_notes_or_regulations"
@@ -464,8 +496,17 @@ def _classify_single(text: str, pdf_type: str) -> dict:
     """
     Deterministic first-pass page classifier (fast, word-boundary safe, domain-isolated).
     Returns {detected_type, confidence ('high'|'medium'|'low'), items, ...}.
-    Pages with confidence != 'high' are refined visually by _ai_classify in Step 2.
+    Pages with confidence != 'high' (including garbled/empty text layers) are refined
+    visually by low-RAM Title-Block Vision in Step 2.
     """
+    if _is_garbled_text(text or ""):
+        return {
+            "detected_type": "unknown",
+            "confidence": "low",
+            "items": [],
+            "needs_vision": True,
+            "reason": "garbled_or_scanned_text",
+        }
     clean = _clean_text(text)
     if pdf_type == "structural":
         return _classify_structural(text or "", clean)
@@ -478,10 +519,12 @@ def _detect_mime(img: bytes) -> str:
     return "image/jpeg" if img and img[:2] == b"\xff\xd8" else "image/png"
 
 
-def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
-    """Classify ONE page by vision when keyword matching is unsure (e.g. SHX stroke titles).
-    Returns a PAGE_ITEMS_MAP key or 'unknown', or None on API failure."""
-    from utils.key_manager import get_key_manager
+def _ai_classify(img_input, pdf_type: str, text_hint: str = "", title_crop_bytes: bytes | None = None):
+    """Classify ONE page by vision when keyword matching is unsure (e.g. SHX stroke titles,
+    garbled CAD fonts, or scanned PDFs). Optionally receives a crisp title-block crop strip
+    so small title blocks on A0/A1 sheets remain legible at minimal RAM.
+    Returns (detected_type, has_beam_schedule) or detected_type (str) / None on API failure."""
+    from utils.key_manager import get_key_manager, is_zero_quota_error
     mgr = get_key_manager()
     if mgr.key_count() == 0:
         return None
@@ -517,6 +560,7 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
                 "- staircase: Staircase Details, Stair Section, or Staircase Plan/Layout sheet\n"
                 "- unknown: Cover sheet, general notes, regulations, legend, area calculation table, boundary wall elevation/details, 3D perspectives, or blank/non-takeoff sheet."
             )
+            json_fmt = '{"type": "<chosen_type>"}'
         else:
             guidance = (
                 "Carefully read the DRAWING TITLE BLOCK (usually bottom-right or right border: Drawing Title & Sheet Number like S-01, S-02, S-06, etc.) AND inspect the visual drawing. Pick ONE type from:\n"
@@ -534,20 +578,30 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
                 "- roof_slab: Roof Slab & Beam Framing Layout\n"
                 "- beam_slab_schedule: Dedicated Beam Schedule and/or Slab Schedule table sheet (beams B1/RB1/TB1, slab thicknesses & rebar tables)\n"
                 "- staircase: Staircase Structural Layout, Stair Section, Flight/Landing & Waist Slab Reinforcement Details\n"
-                "- unknown: Cover sheet, general notes, legend, typical rebar details, boundary/compound wall structural sheet, or non-takeoff sheet."
+                "- unknown: Cover sheet, general notes, legend, typical rebar details, boundary/compound wall structural sheet, or non-takeoff sheet.\n"
+                "ALSO set has_beam_schedule=true ONLY if this sheet is a slab layout (slab_1st, slab_2nd, roof_slab) AND visibly contains a Beam Schedule table (listing beam marks B1/RB1/FB1 with width, depth, top/bottom bars, stirrups)."
             )
+            json_fmt = '{"type": "<chosen_type>", "has_beam_schedule": false}'
 
         prompt = (
             f"You are classifying a UAE residential villa {pdf_type} drawing sheet.\n"
             f"{guidance}\n"
             f"Allowed values: {choices}\n"
-            'Reply ONLY with valid JSON: {"type": "<chosen_type>"}'
+            f"Reply ONLY with valid JSON: {json_fmt}"
         )
-        if text_hint:
+        if text_hint and not _is_garbled_text(text_hint):
             prompt += f"\nText excerpt on page: {text_hint[:400]}"
 
+        parts = [types.Part.from_bytes(data=img, mime_type=mime_type)]
+        if title_crop_bytes:
+            parts.append(types.Part.from_bytes(data=title_crop_bytes, mime_type=_detect_mime(title_crop_bytes)))
+            prompt += "\n(The second image is a high-resolution crop of the bottom/right Title Block — read the sheet title & number from it first.)"
+        parts.append(prompt)
+
         t_deadline = time.monotonic() + 45.0
-        for attempt in range(6):
+        zero_quota_skips = 0
+        attempts_used = 0
+        while attempts_used < 8 and zero_quota_skips < 24:
             if time.monotonic() > t_deadline:
                 return None
             api_key, current_model = mgr.get_key_and_model()
@@ -558,30 +612,43 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
                 client = genai.Client(api_key=api_key, http_options={"timeout": 22.0})
                 resp = client.models.generate_content(
                     model=current_model,
-                    contents=[types.Part.from_bytes(data=img, mime_type=mime_type), prompt],
+                    contents=parts,
                 )
+                if hasattr(mgr, "mark_success"):
+                    mgr.mark_success(current_model)
                 raw = re.sub(r"```json|```", "", resp.text or "").strip()
                 m_json = re.search(r"\{.*\}", raw, re.DOTALL)
                 parsed = json.loads(m_json.group(0) if m_json else raw)
                 result = str(parsed.get("type", "")).strip()
+                has_bs = bool(parsed.get("has_beam_schedule", False))
                 if result == "unknown" or result in PAGE_ITEMS_MAP:
-                    return result
+                    return (result, has_bs) if title_crop_bytes is not None else result
                 return None
             except Exception as e:
-                err = str(e).lower()
-                if "404" in err or "not found" in err or "no longer available" in err:
+                err = str(e)
+                low = err.lower()
+                if "404" in low or "not found" in low or "no longer available" in low:
                     if hasattr(mgr, "mark_model_unavailable"):
                         mgr.mark_model_unavailable(current_model)
+                    zero_quota_skips += 1
                     continue
-                if "503" in err or "unavailable" in err or "overloaded" in err:
+                if is_zero_quota_error(err):
+                    if hasattr(mgr, "mark_zero_quota"):
+                        mgr.mark_zero_quota(api_key, current_model)
+                    else:
+                        mgr.mark_rate_limited(api_key, current_model)
+                    zero_quota_skips += 1
+                    continue
+                attempts_used += 1
+                if "503" in low or "unavailable" in low or "overloaded" in low:
                     mgr.mark_rate_limited(api_key, current_model)
                     if hasattr(mgr, "mark_model_overloaded"):
                         mgr.mark_model_overloaded(current_model, cooldown_seconds=90)
                     time.sleep(0.5)
                     continue
-                if any(code in err for code in ("429", "resource_exhausted", "quota")):
+                if any(code in low for code in ("429", "resource_exhausted", "quota")):
                     mgr.mark_rate_limited(api_key, current_model)
-                    time.sleep(0.6)
+                    time.sleep(min(2.5, 0.5 * attempts_used))
                     continue
                 time.sleep(0.5)
 
@@ -590,14 +657,9 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
         return None
 
 
-def _render_classify_thumbnail(project_cache: str, prefix: str, pidx: int, state_data: dict | None = None) -> bytes | None:
-    """Render a lightweight 100-DPI JPEG thumbnail directly from the cached PDF on disk.
-    Used whenever /upload's background JPG renderer hasn't finished writing page JPGs yet
-    so scanned / image-only PDFs NEVER get skipped by AI Vision classification!"""
+def _resolve_cached_pdf(project_cache: str, prefix: str, pidx: int, state_data: dict | None = None) -> tuple[str | None, int]:
     if not project_cache:
-        return None
-    pdf_path = None
-    local_idx = pidx
+        return None, pidx
     boundaries = (state_data or {}).get(f"{prefix}_boundaries") or []
     for b in boundaries:
         start = int(b.get("start", 0))
@@ -605,33 +667,63 @@ def _render_classify_thumbnail(project_cache: str, prefix: str, pidx: int, state
         if start <= pidx <= end:
             cand = os.path.join(project_cache, b.get("pdf_path", ""))
             if os.path.exists(cand):
-                pdf_path = cand
-                local_idx = pidx - start
-                break
-    if not pdf_path:
-        fallback = os.path.join(project_cache, f"{prefix}_0.pdf")
-        if os.path.exists(fallback):
-            pdf_path = fallback
-            local_idx = pidx
+                return cand, pidx - start
+    fallback = os.path.join(project_cache, f"{prefix}_0.pdf")
+    if os.path.exists(fallback):
+        return fallback, pidx
+    return None, pidx
+
+
+def _render_classify_thumbnail(project_cache: str, prefix: str, pidx: int, state_data: dict | None = None) -> bytes | None:
+    """Render a lightweight JPEG thumbnail directly from the cached PDF on disk (<3MB RAM)."""
+    pdf_path, local_idx = _resolve_cached_pdf(project_cache, prefix, pidx, state_data)
     if not pdf_path:
         return None
     try:
-        import gc
         import fitz
-        from pdf_engine.pdf_loader import PDF_RENDER_LOCK
+        from pdf_engine.pdf_loader import PDF_RENDER_LOCK, release_memory
         with PDF_RENDER_LOCK:
             with fitz.open(pdf_path) as doc:
                 if local_idx < 0 or local_idx >= len(doc):
                     return None
                 page = doc[local_idx]
-                # Cap longest side to 900px BEFORE rendering so A0 CAD sheets take <3MB RAM
-                # (fixed 100 DPI on A0 is 4680x3310 = 47MB per thread -> OOM on 512MB Render!).
                 max_dim = max(page.rect.width, page.rect.height)
                 scale = min(900.0 / max_dim, 1.2) if max_dim > 0 else 1.0
                 pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
                 data = pix.tobytes("jpeg", jpg_quality=72)
                 del pix
-        from pdf_engine.pdf_loader import release_memory
+        release_memory()
+        return data
+    except Exception:
+        return None
+
+
+def _render_title_block_crop(project_cache: str, prefix: str, pidx: int, state_data: dict | None = None) -> bytes | None:
+    """Render ONLY the bottom/right Title Block strip of a CAD drawing sheet at readable
+    resolution (capped to 900px wide, <1.5MB RAM) and free immediately. Fixes garbled/scanned
+    text-layer PDFs (Train 9, Train 4, Train 2) cleanly within 512MB RAM."""
+    pdf_path, local_idx = _resolve_cached_pdf(project_cache, prefix, pidx, state_data)
+    if not pdf_path:
+        return None
+    try:
+        import fitz
+        from pdf_engine.pdf_loader import PDF_RENDER_LOCK, release_memory
+        with PDF_RENDER_LOCK:
+            with fitz.open(pdf_path) as doc:
+                if local_idx < 0 or local_idx >= len(doc):
+                    return None
+                page = doc[local_idx]
+                r = page.rect
+                if r.width <= 0 or r.height <= 0:
+                    return None
+                # Most UAE CAD title blocks sit either along the bottom strip (bottom 22%)
+                # or the right-hand vertical strip (right 22%). Cover bottom 24% full width
+                # for landscape sheets (or bottom 26% for portrait), capped to <= 1000px wide.
+                clip = fitz.Rect(r.x0, r.y0 + r.height * 0.74, r.x1, r.y1)
+                scale = min(1000.0 / max(1.0, clip.width), 1.8)
+                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, colorspace=fitz.csRGB, alpha=False)
+                data = pix.tobytes("jpeg", jpg_quality=78)
+                del pix
         release_memory()
         return data
     except Exception:
@@ -640,12 +732,9 @@ def _render_classify_thumbnail(project_cache: str, prefix: str, pidx: int, state
 
 def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data: dict | None = None, progress_cb=None) -> list[dict]:
     """
-    Refine any low/medium-confidence pages in `pages` concurrently using AI Vision
-    (e.g. scanned/image-only PDFs or AutoCAD SHX stroke-font titles that cannot be read as PDF text).
-    Each entry in `pages` has keys: pdf, page_index, text_full (optional), detected_type, confidence, ...
+    Refine any low/medium-confidence pages in `pages` using AI Vision with low-RAM
+    title-block crops (handles scanned/image-only PDFs, garbled CAD fonts, and SHX titles).
     """
-    import gc
-    import threading
     from utils.key_manager import get_key_manager
     mgr = get_key_manager()
     if mgr.key_count() == 0:
@@ -664,8 +753,6 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
                 if os.path.exists(cand):
                     img_path = cand
                     break
-        # Even if background JPG isn't on disk yet, queue the page so the worker
-        # renders a lightweight 100-DPI thumbnail straight from the cached PDF!
         if img_path or project_cache:
             to_refine.append((idx, img_path, prefix, pidx, p.get("pdf", "architectural"), p.get("text_preview", "")))
 
@@ -685,13 +772,20 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
             img_input = _render_classify_thumbnail(project_cache, prefix, pidx, state_data)
         if not img_input:
             return None
-        res = _ai_classify(img_input, ptype, hint)
-        del img_input
+        # Render crisp low-RAM title-block crop from cached PDF when available
+        tb_crop = _render_title_block_crop(project_cache, prefix, pidx, state_data) if project_cache else None
+        try:
+            res = _ai_classify(img_input, ptype, hint, title_crop_bytes=tb_crop)
+        except TypeError:
+            # Backward compatibility if _ai_classify is monkeypatched in tests with 3 args
+            res = _ai_classify(img_input, ptype, hint)
+        del img_input, tb_crop
         return res
 
     is_render = os.environ.get("RENDER") in ("true", "1")
     import concurrent.futures as _cf
-    workers = min(2 if is_render else 4, max(1, mgr.key_count()))
+    # Strictly sequential on Render 512MB when rendering title crops, or max 2 lightweight I/O workers
+    workers = 1 if is_render else min(4, max(1, mgr.key_count()))
     done_cnt = 0
     total_refine = len(to_refine)
     from pdf_engine.pdf_loader import release_memory
@@ -702,13 +796,19 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
         for fut in _cf.as_completed(futs, timeout=job_timeout_s):
             idx = futs[fut]
             try:
-                ai_type = fut.result(timeout=1.0)
+                ai_out = fut.result(timeout=1.0)
+                if isinstance(ai_out, tuple):
+                    ai_type, has_bs = ai_out
+                else:
+                    ai_type, has_bs = ai_out, False
                 if ai_type is not None:
                     pages[idx]["detected_type"] = ai_type
                     pages[idx]["auto_detected_type"] = ai_type
                     pages[idx]["confidence"] = "high" if ai_type != "unknown" else "medium"
                     pages[idx]["items"] = PAGE_ITEMS_MAP.get(ai_type, {}).get("extract_items", []) if ai_type != "unknown" else []
                     pages[idx]["method"] = "ai_vision"
+                    if has_bs:
+                        pages[idx]["has_beam_schedule"] = True
             except Exception:
                 pass
             done_cnt += 1

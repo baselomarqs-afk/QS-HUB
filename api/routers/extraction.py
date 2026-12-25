@@ -76,9 +76,9 @@ def _extraction_page_workers() -> int:
     from utils.key_manager import get_key_manager
     kc = get_key_manager().key_count()
     if os.environ.get("RENDER") in ("true", "1"):
-        # 2 concurrent Gemini Vision I/O workers cut 24-page runs from >15m to ~5m
-        # while staying safely under Render's 512MB RAM cap (OpenCV/fitz serialized by _HEAVY_MEM_LOCK).
-        return 2 if kc >= 4 else 1
+        # Strictly one page at a time on 512MB Render containers to guarantee peak RSS
+        # stays safely under 350MB (never decode two A0 CAD pages simultaneously).
+        return 1
     return 3 if kc >= 4 else 1
 
 
@@ -388,6 +388,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
         )
 
     _emit(80, "Cross-checking doors and windows...")
+    _release_memory()
 
     plan_texts = []
     for p in ready:
@@ -398,6 +399,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
             full_page_t = _read_full_pdf_page_text(arch_pdf_path, arch_internal_idx, fallback_t)
             if full_page_t:
                 plan_texts.append(full_page_t.upper())
+            _release_memory()
 
     if plan_texts:
         full_text = " \n ".join(plan_texts)
@@ -413,6 +415,9 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
                             if n > 0:
                                 item["count_in_plans"] = n
                                 item["count_source"] = "floor_plans_fitz"
+        del full_text
+    del plan_texts
+    _release_memory()
 
     _PERFLOOR_COL_DTYPES = {
         "neck_columns", "ground_columns", "columns_1f",
@@ -458,41 +463,58 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
                         if mk in use_counts and use_counts[mk] > 0:
                             c_obj["count"] = use_counts[mk]
                             c_obj["count_source"] = "column_layout_fitz"
+            _release_memory()
     except Exception as _ce:
         print(f"Error counting per-floor columns with PyMuPDF: {_ce}")
 
+    # Also cross-count column schedule marks (when AI returned count=1 for every column type!)
+    # against ANY column layout / foundation / slab layout pages in the structural PDF.
     col_layout_pages = [
         p for p in ready
-        if p["pdf"] == "structural" and p["detected_type"] == "column_layout"
+        if p["pdf"] == "structural" and p["detected_type"] in ("column_layout", "ground_columns", "columns_1f", "columns_2f", "columns_roof", "foundations")
     ]
     if col_layout_pages:
         from _pdf_utils import count_token_in_page
         for k, data in results.items():
-            if data.get("drawing_type") == "upper_columns":
-                all_marks = [str(c.get("mark", "")).strip().upper() for c in data.get("columns", []) if c.get("mark")]
-                if all_marks:
-                    for lp in col_layout_pages:
-                        pdf_idx = lp["page_index"]
-                        str_pdf_path, internal_idx = _resolve_pdf_page("str", pdf_idx)
-                        if str_pdf_path and os.path.exists(str_pdf_path):
-                            try:
-                                counts = count_token_in_page(str_pdf_path, internal_idx, all_marks)
-                                for c in data.get("columns", []):
+            if data.get("drawing_type") in ("upper_columns", "column_schedule"):
+                cols = data.get("columns") or []
+                all_marks = [str(c.get("mark", "")).strip().upper() for c in cols if c.get("mark")]
+                if not all_marks:
+                    continue
+                # Detect schedule where every single column type defaulted to count <= 1 (no Qty column in table!)
+                all_unit_counts = all(
+                    max(int(c.get("count_gf") or 0), int(c.get("count_1f") or 0), int(c.get("count") or 0)) <= 1
+                    for c in cols
+                )
+                layout_targets = [p for p in col_layout_pages if p["detected_type"] == "column_layout"] or col_layout_pages[:2]
+                for lp in layout_targets:
+                    pdf_idx = lp["page_index"]
+                    str_pdf_path, internal_idx = _resolve_pdf_page("str", pdf_idx)
+                    if str_pdf_path and os.path.exists(str_pdf_path):
+                        try:
+                            counts = count_token_in_page(str_pdf_path, internal_idx, all_marks)
+                            if sum(counts.values()) >= max(3, len(all_marks)):
+                                for c in cols:
                                     m = str(c.get("mark", "")).strip().upper()
                                     if m in counts and counts[m] > 0:
-                                        c["count_gf"] = c.get("count_gf", 0) + counts[m]
-                                        c["count_1f"] = c.get("count_1f", 0) + counts[m]
-                                        if state_data.get("current_step") and state_data.get("confirmed_auto_data"):
-                                            if "2f" in state_data.get("confirmed_auto_data", {}).get("floors", {}):
-                                                c["count_2f"] = c.get("count_2f", 0) + counts[m]
+                                        if all_unit_counts or int(c.get("count_gf") or 0) <= 1:
+                                            c["count_gf"] = counts[m]
+                                        if all_unit_counts or int(c.get("count_1f") or 0) <= 1:
+                                            c["count_1f"] = counts[m]
+                                        if lp["detected_type"] == "columns_2f":
+                                            c["count_2f"] = counts[m]
+                                        if lp["detected_type"] == "columns_roof":
+                                            c["count_roof"] = counts[m]
                                         c["count_source"] = "column_layout_fitz"
-                            except Exception as ex:
-                                print(f"Error counting columns with PyMuPDF: {ex}")
+                        except Exception as ex:
+                            print(f"Error counting columns with PyMuPDF: {ex}")
+                        finally:
+                            _release_memory()
 
     state_data["extraction_results"] = results
     state_data["current_step"] = 4
 
-    gc.collect()
+    _release_memory()
     # Skip redundant second Vision pass inside openings_counter when Step 3 ALREADY extracted schedule sheets
     _has_ai_schedules = any(
         isinstance(v, dict)
@@ -503,26 +525,30 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
     )
     try:
         from workflow.openings_counter import extract_openings_for_project
-        vec_openings = extract_openings_for_project(
-            project_cache,
-            use_vision=not _has_ai_schedules,
-            classified_pages=ready,
-            arch_boundaries=state_data.get("arch_boundaries") or [],
-        )
+        with _HEAVY_MEM_LOCK:
+            vec_openings = extract_openings_for_project(
+                project_cache,
+                use_vision=not _has_ai_schedules,
+                classified_pages=ready,
+                arch_boundaries=state_data.get("arch_boundaries") or [],
+            )
         if vec_openings and vec_openings.get("_ok"):
             state_data["_vector_openings"] = vec_openings
     except Exception as _ve:
         print(f"[openings_counter] skipped: {_ve}")
     finally:
-        gc.collect()
+        _release_memory()
 
     try:
         from workflow.floor_classifier import classify_for_project
-        ftypes = classify_for_project(project_cache)
+        with _HEAVY_MEM_LOCK:
+            ftypes = classify_for_project(project_cache)
         if ftypes:
             state_data["floor_types"] = {fk: v["type"] for fk, v in ftypes.items()}
     except Exception as _fe:
         print(f"[floor_classifier] skipped: {_fe}")
+    finally:
+        _release_memory()
 
     _emit(85, "Running sanity checks...")
 

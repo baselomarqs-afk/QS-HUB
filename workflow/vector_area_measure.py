@@ -67,24 +67,17 @@ def measure_architectural_bounds(pdf_path: str, page_index: int) -> dict:
             margin_x = w * 0.08
             margin_y = h * 0.08
 
-            for d in page.get_drawings():
-                for it in d["items"]:
-                    pts = []
-                    if it[0] == "l":
-                        pts = [it[1], it[2]]
-                    elif it[0] == "re":
-                        r = it[1]
-                        pts = [fitz.Point(r.x0, r.y0), fitz.Point(r.x1, r.y1)]
-                    elif it[0] == "c":
-                        pts = [it[1], it[2], it[3], it[4]]
-
-                    for p in pts:
-                        if p.x > margin_x and p.x < (w - margin_x) and p.y > margin_y and p.y < (h - margin_y):
-                            min_x = min(min_x, p.x)
-                            min_y = min(min_y, p.y)
-                            max_x = max(max_x, p.x)
-                            max_y = max(max_y, p.y)
-                            found_lines = True
+            from workflow.pdf_stream_vectors import extract_page_segments_streaming
+            segs = extract_page_segments_streaming(doc, page, min_len_pt=4.0)
+            for x1, y1, x2, y2, _wt in segs:
+                for px, py in ((x1, y1), (x2, y2)):
+                    if margin_x < px < (w - margin_x) and margin_y < py < (h - margin_y):
+                        min_x = min(min_x, px)
+                        min_y = min(min_y, py)
+                        max_x = max(max_x, px)
+                        max_y = max(max_y, py)
+                        found_lines = True
+            del segs
 
             filtered = None
             poly_area = None

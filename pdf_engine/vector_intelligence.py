@@ -68,29 +68,18 @@ def _pt_to_m(scale_ratio: float) -> float:
 
 
 def _iter_segments(page):
-    """Yield (x1, y1, x2, y2, length_pt, width) for every straight edge, incl.
-    rectangle sides. `width` is the stroke line-weight (0 if unknown)."""
-    if _is_bloated_vector_page(page):
+    """Yield (x1, y1, x2, y2, length_pt, width) via true streaming PDF parser
+    (NEVER calls page.get_drawings(); safe within 512MB Render RAM)."""
+    from workflow.pdf_stream_vectors import extract_page_segments_streaming
+    doc = getattr(page, "parent", None)
+    if doc is None:
         return
-    emitted = 0
-    for d in page.get_drawings():
-        width = float(d.get("width") or 0) or 0.0
-        for it in d.get("items", []):
-            try:
-                if it[0] == "l":
-                    p1, p2 = it[1], it[2]
-                    yield (p1.x, p1.y, p2.x, p2.y, math.hypot(p2.x - p1.x, p2.y - p1.y), width)
-                    emitted += 1
-                elif it[0] == "re":
-                    r = it[1]
-                    corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]
-                    for a, b in zip(corners, corners[1:] + corners[:1]):
-                        yield (a[0], a[1], b[0], b[1], math.hypot(b[0] - a[0], b[1] - a[1]), width)
-                        emitted += 1
-            except Exception:
-                continue
-            if emitted >= _MAX_SEGMENTS:
-                return
+    segs = extract_page_segments_streaming(doc, page, min_len_pt=4.0, max_segments=_MAX_SEGMENTS)
+    try:
+        for x1, y1, x2, y2, width in segs:
+            yield (x1, y1, x2, y2, math.hypot(x2 - x1, y2 - y1), width)
+    finally:
+        del segs
 
 
 def _dimension_tokens(page):
@@ -248,8 +237,8 @@ def _shoelace(points) -> float:
 
 
 def polygon_area_m2(page, scale_ratio: int) -> Optional[float]:
-    """Largest plausible CLOSED polygon area (m²) via shoelace — a real footprint
-    instead of a bounding box. Returns None if nothing convincing is found."""
+    """Largest plausible CLOSED rectangle area (m²) via compact streaming/cdrawings —
+    NEVER calls page.get_drawings()."""
     if fitz is None or _is_bloated_vector_page(page):
         return None
     try:
@@ -257,24 +246,22 @@ def polygon_area_m2(page, scale_ratio: int) -> Optional[float]:
         w, h = page.rect.width, page.rect.height
         mx, my = w * 0.06, h * 0.06
         best = 0.0
-        for d in page.get_drawings():
-            for it in d.get("items", []):
-                pts = []
-                try:
-                    if it[0] == "re":
+        if hasattr(page, "get_cdrawings"):
+            cdraws = page.get_cdrawings()
+            try:
+                for d in cdraws:
+                    for it in d.get("items", []):
+                        if it[0] != "re":
+                            continue
                         r = it[1]
                         pts = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]
-                    elif it[0] == "l":
-                        continue  # single lines can't form an area alone
-                except Exception:
-                    continue
-                if len(pts) < 3:
-                    continue
-                if not all(mx < px < w - mx and my < py < h - my for px, py in pts):
-                    continue
-                a = _shoelace(pts) * pt_to_m * pt_to_m
-                if a > best:
-                    best = a
+                        if not all(mx < px < w - mx and my < py < h - my for px, py in pts):
+                            continue
+                        a = _shoelace(pts) * pt_to_m * pt_to_m
+                        if a > best:
+                            best = a
+            finally:
+                del cdraws
         # villa footprint sanity window
         if 30.0 <= best <= 2000.0:
             return round(best, 2)

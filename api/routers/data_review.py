@@ -105,6 +105,27 @@ def reconstruct_project_inputs(state_data: dict):
             existing = (schedules.get(dtype) or {}).get("beams") or []
             if (dtype not in schedules) or (new_beams and len(new_beams) >= len(existing)):
                 schedules[dtype] = {"beams": new_beams, "slab_thickness_mm": ((page.get("slab_thickness") or 0.2) * 1000)}
+            # Fix #8: Ingest roof-level columns shown on roof_slab framing plans into column_schedule.count_roof
+            if dtype == "roof_slab" and page.get("roof_columns"):
+                merged_map = {}
+                for ec in ((schedules.get("column_schedule") or {}).get("columns") or []):
+                    emk = str(ec.get("mark") or "").strip().upper()
+                    if emk:
+                        merged_map[emk] = dict(ec)
+                for rc in (page.get("roof_columns") or []):
+                    mk = str(rc.get("mark") or "").strip().upper()
+                    cnt_r = int(rc.get("count") or rc.get("count_roof") or 0)
+                    if not mk or cnt_r <= 0:
+                        continue
+                    cur = merged_map.get(mk, {"mark": mk})
+                    for dk in ("width_m", "length_m", "width", "length", "width_mm", "depth_mm"):
+                        if rc.get(dk) and not cur.get(dk):
+                            cur[dk] = rc[dk]
+                    if not cur.get("count_roof"):
+                        cur["count_roof"] = cnt_r
+                    merged_map[mk] = cur
+                if merged_map:
+                    schedules["column_schedule"] = {"columns": list(merged_map.values())}
         elif dtype == "beam_slab_schedule":
             new_beams = page.get("beams") or []
             existing_bs = (schedules.get("beam_slab_schedule") or {}).get("beams") or []
@@ -198,34 +219,77 @@ def reconstruct_project_inputs(state_data: dict):
     if sched_windows_map or extra_windows:
         openings["windows"] = list(sched_windows_map.values()) + extra_windows
 
-    # Calculate totals from the authoritative merged schedule arrays if they exist
+    # Canonical normalizer for opening dimensions (metres) & counts so UI table rows and BOQ totals NEVER disagree!
+    def _norm_open_m(v) -> float:
+        try:
+            f = float(v or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        if f > 25.0:
+            return round(f / 1000.0, 4)
+        return round(f, 4)
+
+    def _extract_dim_m(item: dict, m_keys: tuple, mm_keys: tuple) -> float:
+        for k in m_keys:
+            if item.get(k) not in (None, ""):
+                val = _norm_open_m(item.get(k))
+                if val > 0:
+                    return val
+        for k in mm_keys:
+            if item.get(k) not in (None, ""):
+                try:
+                    raw = float(item.get(k) or 0)
+                    if raw > 0:
+                        return round(raw / 1000.0, 4) if raw > 25.0 else round(raw, 4)
+                except (TypeError, ValueError):
+                    pass
+        return 0.0
+
+    def _normalize_opening_row(item: dict, is_window: bool) -> dict:
+        r = dict(item)
+        qty = int(r.get("count_in_plans") or r.get("count") or r.get("qty") or r.get("quantity") or 1)
+        w_m = _extract_dim_m(r, ("width_m", "width"), ("width_mm",))
+        h_m = _extract_dim_m(r, ("height_m", "height"), ("height_mm",))
+        mk_u = str(r.get("mark") or r.get("type") or "").strip().upper()
+        if is_window:
+            # Guard against F.F.L. level tags (e.g. 7.77m) even for count <= 3
+            is_curtain_panel = mk_u.startswith(("CW", "P", "ST", "CURTAIN", "STAIR")) and qty <= 2
+            if h_m > 4.2:
+                h_m = min(h_m, 6.0) if is_curtain_panel else 2.8
+                r["size_source"] = "clamped_elevation_tag"
+                r["_clamped"] = True
+        else:
+            # Fix #6: Physical guard against bogus door heights (e.g. Train 10 1.92 x 7.97 m door!)
+            if h_m > 4.2:
+                h_m = 2.4
+                r["size_source"] = "clamped_elevation_tag"
+                r["_clamped"] = True
+            if w_m > 5.0:
+                w_m = 2.0
+                r["_clamped"] = True
+        r["count"] = qty
+        r["width_m"] = round(w_m, 2)
+        r["height_m"] = round(h_m, 2)
+        if "height_mm" in r and h_m > 0:
+            r["height_mm"] = int(round(h_m * 1000))
+        if "width_mm" in r and w_m > 0:
+            r["width_mm"] = int(round(w_m * 1000))
+        return r
+
+    # Calculate totals from the authoritative normalized schedule arrays (UI table == totals == BOQ!)
     if openings.get("doors"):
-        for d in openings["doors"]:
-            mark = str(d.get("mark") or d.get("type") or "").strip().upper()
-            if mark.startswith("A"):
-                continue
-            qty = int(d.get("count_in_plans") or d.get("count") or d.get("qty") or d.get("quantity") or 1)
-            openings["totals"]["door_count"] += qty
-            
+        norm_doors = [_normalize_opening_row(d, is_window=False) for d in openings["doors"]]
+        openings["doors"] = norm_doors
+        openings["totals"]["door_count"] = sum(int(d["count"]) for d in norm_doors)
+
     ai_sched_window_area = 0.0
     if openings.get("windows"):
-        for w in openings["windows"]:
-            qty = int(w.get("count_in_plans") or w.get("count") or w.get("qty") or w.get("quantity") or 1)
-            width = float(w.get("width_m") or w.get("width") or (float(w.get("width_mm") or 0)/1000) or 1.0)
-            height = float(w.get("height_m") or w.get("height") or (float(w.get("height_mm") or 0)/1000) or 1.0)
-            if width > 25: width /= 1000.0
-            if height > 25: height /= 1000.0
-            # Physical guard: clamp hallucinated elevation tags (e.g. 7.77m F.F.L.) even when count <= 3!
-            # Only explicit stairwell/curtain-wall panels (CW/P/ST) with count <= 2 may exceed 4.2m (up to 6.0m).
-            mk_u = str(w.get("mark") or w.get("type") or "").strip().upper()
-            is_curtain_panel = mk_u.startswith(("CW", "P", "ST", "CURTAIN", "STAIR")) and qty <= 2
-            if height > 4.2:
-                height = min(height, 6.0) if is_curtain_panel else 2.8
-                w["height_m"] = height
-                if "height_mm" in w:
-                    w["height_mm"] = int(round(height * 1000))
-            ai_sched_window_area += (qty * width * height)
+        norm_wins = [_normalize_opening_row(w, is_window=True) for w in openings["windows"]]
+        openings["windows"] = norm_wins
+        for w in norm_wins:
+            ai_sched_window_area += int(w["count"]) * float(w["width_m"]) * float(w["height_m"])
         openings["totals"]["window_area"] = round(ai_sched_window_area, 2)
+        openings["totals"]["window_count"] = sum(int(w["count"]) for w in norm_wins)
 
     # Second pass: Fallback to floor plan estimates if authoritative arrays are missing
     for page_key, page in ext_res.items():
@@ -246,38 +310,21 @@ def reconstruct_project_inputs(state_data: dict):
                     except: pass
                 
     # ── Deterministic vector take-off OVERRIDE (merged with AI schedule sizes) ─
-    # openings_counter reads real opening marks straight off confirmed floor plans
-    # (100% deterministic counts) and reads schedule dimensions via text + Vision.
-    # If any mark still lacks a size in `vec`, fill its width/height from the AI
-    # schedule extraction in `openings` so we combine exact counts with full sizes.
-    def _norm_open_m(v) -> float:
-        try:
-            f = float(v or 0.0)
-        except (TypeError, ValueError):
-            return 0.0
-        if f > 25.0:
-            return round(f / 1000.0, 4)
-        return round(f, 4)
-
     vec = state_data.get("_vector_openings")
     if vec and vec.get("_ok"):
         ai_win_sizes = {}
         for aw in (openings.get("windows") or []):
             mk = str(aw.get("mark") or "").strip().upper().replace("-", "").replace(" ", "")
-            w_m = float(aw.get("width_m") or aw.get("width") or (float(aw.get("width_mm") or 0) / 1000.0) or 0)
-            h_m = float(aw.get("height_m") or aw.get("height") or (float(aw.get("height_mm") or 0) / 1000.0) or 0)
-            if w_m > 20: w_m /= 1000.0
-            if h_m > 20: h_m /= 1000.0
+            w_m = float(aw.get("width_m") or 0)
+            h_m = float(aw.get("height_m") or 0)
             if mk and 0.2 <= w_m <= 12.0 and 0.2 <= h_m <= 12.0:
                 ai_win_sizes[mk] = (round(w_m, 2), round(h_m, 2))
         ai_door_sizes = {}
         for ad in (openings.get("doors") or []):
             mk = str(ad.get("mark") or "").strip().upper().replace("-", "").replace(" ", "")
-            w_m = float(ad.get("width_m") or ad.get("width") or (float(ad.get("width_mm") or 0) / 1000.0) or 0)
-            h_m = float(ad.get("height_m") or ad.get("height") or (float(ad.get("height_mm") or 0) / 1000.0) or 0)
-            if w_m > 20: w_m /= 1000.0
-            if h_m > 20: h_m /= 1000.0
-            if mk and 0.2 <= w_m <= 12.0 and 0.2 <= h_m <= 12.0:
+            w_m = float(ad.get("width_m") or 0)
+            h_m = float(ad.get("height_m") or 0)
+            if mk and 0.2 <= w_m <= 5.0 and 0.2 <= h_m <= 4.2:
                 ai_door_sizes[mk] = (round(w_m, 2), round(h_m, 2))
 
         merged_windows = []
@@ -286,15 +333,7 @@ def reconstruct_project_inputs(state_data: dict):
             if (not r.get("width_m") or not r.get("height_m")) and r.get("mark") in ai_win_sizes:
                 r["width_m"], r["height_m"] = ai_win_sizes[r["mark"]]
                 r["size_source"] = "ai_schedule"
-            # Guard against F.F.L. level tags (e.g. 7.77m) being read as window heights (even for count <= 3!)
-            _rh = _norm_open_m(r.get("height_m"))
-            _rc = int(r.get("count") or 0)
-            _rmk = str(r.get("mark") or "").strip().upper()
-            _is_cp = _rmk.startswith(("CW", "P", "ST", "CURTAIN", "STAIR")) and _rc <= 2
-            if _rh > 4.2:
-                r["height_m"] = min(_rh, 6.0) if _is_cp else 2.8
-                r["size_source"] = "clamped_elevation_tag"
-            merged_windows.append(r)
+            merged_windows.append(_normalize_opening_row(r, is_window=True))
 
         merged_doors = []
         for rec in (vec.get("doors") or []):
@@ -302,10 +341,10 @@ def reconstruct_project_inputs(state_data: dict):
             if (not r.get("width_m") or not r.get("height_m")) and r.get("mark") in ai_door_sizes:
                 r["width_m"], r["height_m"] = ai_door_sizes[r["mark"]]
                 r["size_source"] = "ai_schedule"
-            merged_doors.append(r)
+            merged_doors.append(_normalize_opening_row(r, is_window=False))
 
-        v_area = round(sum(_norm_open_m(r.get("width_m")) * _norm_open_m(r.get("height_m")) * int(r.get("count") or 0) for r in merged_windows), 2)
-        v_doors = sum(int(r.get("count") or 0) for r in merged_doors)
+        v_area = round(sum(float(r["width_m"]) * float(r["height_m"]) * int(r["count"]) for r in merged_windows), 2)
+        v_doors = sum(int(r["count"]) for r in merged_doors)
 
         # Protect rich AI schedule totals from BOTH sparse vector under-counts (scanned PDFs)
         # AND vector double-counting across duplicated/legend sheets (e.g. doors 2× in Project 11).
@@ -319,11 +358,15 @@ def reconstruct_project_inputs(state_data: dict):
                 openings["windows"] = merged_windows
             if v_area > 0:
                 openings["totals"]["window_area"] = v_area
-                openings["totals"]["window_count"] = sum(int(r.get("count") or 0) for r in merged_windows)
+                openings["totals"]["window_count"] = sum(int(r["count"]) for r in merged_windows)
 
         ai_door_total = openings["totals"].get("door_count", 0)
+        # Fix #6: If AI schedule defaulted every door mark to count=1 (no Qty column in table!)
+        # while vector plan counting found real counts >= ai_door_total, ALWAYS prefer real vector counts!
+        _ai_doors_all_ones = bool(openings.get("doors")) and all(int(d.get("count") or 0) <= 1 for d in openings["doors"])
         keep_ai_doors = (
-            ai_door_total > 0
+            not _ai_doors_all_ones
+            and ai_door_total > 0
             and len(sched_doors_map) >= 2
             and (v_doors <= 0 or v_doors < ai_door_total * 0.45 or v_doors > ai_door_total * 1.65)
         )
@@ -334,9 +377,24 @@ def reconstruct_project_inputs(state_data: dict):
                 openings["totals"]["door_count"] = v_doors
 
         openings["_source"] = "ai_schedule_merged" if keep_ai_windows else "vector_text"
-        openings["_needs_size_review"] = any(
-            (not r.get("width_m") or not r.get("height_m")) for r in (openings.get("windows") or [])
+
+    # Re-sync totals strictly to the final table rows (so UI box and table can NEVER disagree)
+    if openings.get("doors"):
+        openings["totals"]["door_count"] = sum(int(d.get("count") or 0) for d in openings["doors"])
+    if openings.get("windows"):
+        openings["totals"]["window_area"] = round(
+            sum(float(w.get("width_m") or 0) * float(w.get("height_m") or 0) * int(w.get("count") or 0) for w in openings["windows"]),
+            2,
         )
+        openings["totals"]["window_count"] = sum(int(w.get("count") or 0) for w in openings["windows"])
+    _zero_win_marks = [
+        str(w.get("mark") or "W?") for w in (openings.get("windows") or [])
+        if float(w.get("width_m") or 0) <= 0 or float(w.get("height_m") or 0) <= 0
+    ]
+    openings["_zero_size_marks"] = _zero_win_marks
+    openings["_needs_size_review"] = bool(_zero_win_marks) or any(
+        bool(r.get("_clamped")) for r in (openings.get("windows") or []) + (openings.get("doors") or [])
+    )
 
     # Preserve explicit user overrides in openings.totals so confirm/reload never wipes them
     door_user_edited = (
@@ -406,31 +464,61 @@ def reconstruct_project_inputs(state_data: dict):
     confirmed["floors"] = floors
     confirmed["walls"] = walls
 
-    # ── Roof stair-room correction ────────────────────────────────────────────
-    # A floor detected as a roof stair-room (no rooms, no wet areas) is NOT a
-    # full floor: its block/plaster/flooring must come from the small stair room,
-    # not the building footprint. We override its area/perimeter (user-editable)
-    # and zero its internal walls. This fixes the "2F plaster = 1473 m²" class of
-    # error generically for any G/G+1/G+2 villa.
+    # ── Roof stair-room correction (Fix #4) ───────────────────────────────────
+    # NEVER auto-enable stair_room on 1F of a G+1/G+2 villa or on any floor whose
+    # extracted rooms include bedrooms/bathrooms/living/kitchen OR area >= 45% of GF!
     import math as _math
     _sources = confirmed.get("sources") or {}
-    floor_types = (state_data.get("floor_types") or {})
-    # user override (set in the review/calc UI) wins over auto values
+    floor_types = dict(state_data.get("floor_types") or {})
     user_choice = confirmed.get("top_floor_is_stair_room")
     top_finishes_floor = "2f" if "2f" in floors else ("1f" if "1f" in floors else None)
     gf_area_ref = float((floors.get("gf") or {}).get("area") or confirmed.get("gf_area") or 0.0)
+
+    # Check AI-extracted room names per floor to prevent false stair-room detection
+    _living_or_wet_kw = (
+        "bed", "majlis", "living", "dining", "kitchen", "bath", "toilet", "wc", "w.c",
+        "ensuite", "laundry", "dressing", "master", "guest", "family", "hall",
+    )
+    _floor_has_living_rooms = {}
+    for _pk, _pg in ext_res.items():
+        if not isinstance(_pg, dict) or not _pg.get("_ok"):
+            continue
+        _dt = _pg.get("drawing_type") or _pg.get("detected_type")
+        _fk_p = floor_map.get(_dt)
+        if _fk_p and _pg.get("rooms"):
+            if any(
+                any(kw in str(rm.get("name", "")).lower() for kw in _living_or_wet_kw)
+                for rm in (_pg.get("rooms") or [])
+            ):
+                _floor_has_living_rooms[_fk_p] = True
+
     for fk in ("1f", "2f"):
         if fk not in floors:
             continue
-        is_stair = (floor_types.get(fk) == "stair_room")
+        f = floors[fk]
+        extracted_area = float(f.get("area") or 0.0)
+        # Auto-detect ONLY allowed on 2F (never 1F!), and ONLY when no living/wet rooms exist and area < 45% of GF
+        auto_is_stair = (
+            fk == "2f"
+            and floor_types.get(fk) == "stair_room"
+            and not _floor_has_living_rooms.get(fk)
+            and float(f.get("wet_area") or 0.0) <= 0.0
+            and (gf_area_ref <= 0 or extracted_area <= 0 or extracted_area < gf_area_ref * 0.45)
+        )
+        if fk == "1f" and floor_types.get("1f") == "stair_room":
+            floor_types["1f"] = "full"
+        is_stair = auto_is_stair
         if user_choice is not None and fk == top_finishes_floor:
             is_stair = bool(user_choice)
         if not is_stair:
+            f["is_stair_room"] = False
+            # Consistency invariant (Fix #4): if wet_area > 0 but wet_perimeter == 0, derive wet_perimeter
+            # so Wall Tiles & Wet Flooring NEVER contradict Wet WP!
+            _wa = float(f.get("wet_area") or 0.0)
+            if _wa > 0 and float(f.get("wet_perimeter") or 0.0) <= 0.0:
+                f["wet_perimeter"] = round(4.0 * _math.sqrt(_wa), 2)
+            floors[fk] = f
             continue
-        f = floors[fk]
-        extracted_area = float(f.get("area") or 0.0)
-        # default stair-room footprint: keep the extracted area only if it is
-        # already plausibly small, else fall back to a typical stair room.
         default_area = min(max(gf_area_ref * 0.12, 14.0), 35.0) if gf_area_ref else 20.0
         stair_area = float(confirmed.get("stair_room_area") or 0.0)
         if stair_area <= 0:
@@ -442,10 +530,16 @@ def reconstruct_project_inputs(state_data: dict):
         f["ext_perimeter"] = round(stair_perim, 2)
         f["wet_area"] = 0.0
         f["wet_perimeter"] = 0.0
+        f["balcony_area"] = 0.0
         f["is_stair_room"] = True
         floors[fk] = f
         walls[fk] = {"internal_total_m": 0.0, "internal_10cm_m": 0.0, "internal_20cm_m": 0.0}
         _sources[f"floor_{fk}_type"] = f"Roof stair-room ({stair_area:.0f} m²) — verify"
+    # Ensure GF wet_perimeter consistency too
+    if "gf" in floors:
+        _gwa = float(floors["gf"].get("wet_area") or 0.0)
+        if _gwa > 0 and float(floors["gf"].get("wet_perimeter") or 0.0) <= 0.0:
+            floors["gf"]["wet_perimeter"] = round(4.0 * _math.sqrt(_gwa), 2)
     confirmed["floors"] = floors
     confirmed["walls"] = walls
     confirmed["floor_types"] = floor_types
@@ -480,10 +574,11 @@ def reconstruct_project_inputs(state_data: dict):
                 sources["roof_perimeter"] = "AI OCR"
                 
             if not confirmed.get("roof_slab_area") or confirmed.get("roof_slab_area") == 0.0:
-                area = page.get("slab_area") or page.get("total_floor_area") or 0.0
-                # If area is suspiciously small (e.g. just the stairhead), reject it to trigger fallback
-                gf_area = confirmed.get("gf_area") or 0.0
-                if gf_area > 0 and area > 0 and area < (gf_area * 0.3):
+                area = float(page.get("slab_area") or page.get("total_floor_area") or 0.0)
+                # Reject tiny stairhead-only roof areas (< 45 m² AND < 30% of sane GF area),
+                # but NEVER discard a real roof slab (e.g. 126 m²) because of a misread gf_area!
+                gf_area = float(confirmed.get("gf_area") or 0.0)
+                if 0 < area < 45.0 and gf_area > 0 and area < (gf_area * 0.3):
                     area = 0.0
                     
                 if area > 0:
@@ -617,15 +712,42 @@ def reconstruct_project_inputs(state_data: dict):
 
     _ll = float(confirmed.get("longest_length") or 0)
     _lw = float(confirmed.get("longest_width") or 0)
-    
+    _bbox = (_ll * _lw) if (_ll > 0 and _lw > 0) else 0.0
+    field_warnings: dict[str, str] = {}
+
+    # Fix #5: Stop catastrophic gf_area misread (e.g. plot area / total BUA read as GF area,
+    # like 1001.58 m² vs 209 m² footprint on Train 9) from cascading into 1F/Roof slabs!
+    _cur_gf = float(confirmed.get("gf_area") or 0)
+    if _bbox > 0 and _cur_gf > (_bbox * 1.15) and sources.get("gf_area") != "User Verified":
+        # Cross-check against valid extracted upper-floor/roof slab areas inside [0.40..1.15 * bbox]
+        _cands = []
+        for _fk_c in ("1f", "2f"):
+            _ca = float((confirmed.get("floors") or {}).get(_fk_c, {}).get("area") or 0)
+            if 0.40 * _bbox <= _ca <= 1.15 * _bbox:
+                _cands.append(_ca)
+        _rs_c = float(confirmed.get("roof_slab_area") or 0)
+        if 0.40 * _bbox <= _rs_c <= 1.15 * _bbox:
+            _cands.append(_rs_c)
+        _healed_gf = round(_cands[0], 2) if _cands else round(_bbox * 0.85, 2)
+        confirmed["gf_area"] = _healed_gf
+        if "gf" in confirmed.get("floors", {}):
+            confirmed["floors"]["gf"]["area"] = _healed_gf
+        sources["gf_area"] = "Cross-Checked vs Footprint (Verify)"
+        field_warnings["gf_area"] = (
+            f"Raw GF area ({_cur_gf:.1f} m²) exceeded {_ll:.1f}×{_lw:.1f} m footprint ({_bbox:.0f} m²) — "
+            f"cross-checked to {_healed_gf:.1f} m²; please verify."
+        )
+
     # gf_area fallback from foundation dimensions
     if (not confirmed.get("gf_area") or float(confirmed.get("gf_area") or 0) < 30) and _ll and _lw:
         confirmed["gf_area"] = round(_ll * _lw * 0.75, 2)
         sources["gf_area"] = "Geometry L×W×0.75"
+        field_warnings["gf_area"] = "Not found in drawings — estimated from footprint L×W×0.75; please verify."
     if (not confirmed.get("ext_perimeter") or float(confirmed.get("ext_perimeter") or 0) < 10) and _ll and _lw:
         confirmed["ext_perimeter"] = round(2 * (_ll + _lw), 2)
         if "ext_perimeter" not in sources or sources["ext_perimeter"] == "AI OCR":
             sources["ext_perimeter"] = "Geometry 2(L+W)"
+            field_warnings["ext_perimeter"] = "Not found in drawings — estimated as 2(L+W); please verify."
 
     # ── HEAL MISSING FLOOR MAPPING ──
     # If ground_floor_plan extraction completely failed, floors["gf"] will be missing,
@@ -895,6 +1017,58 @@ def reconstruct_project_inputs(state_data: dict):
             confirmed["schedules"] = _scheds
             sources["roof_beams"] = "Estimated (copied from floor below — verify)"
 
+    # ── Fix #7: Optional DXF CAD exact layer-based takeoff override ───────────
+    dxf_data = state_data.get("dxf_takeoff") or {}
+    if dxf_data.get("_ok"):
+        if float(dxf_data.get("walls_20cm_m") or 0) > 0 and not confirmed.get("walls_user_verified"):
+            confirmed["int_walls_20cm_m"] = float(dxf_data["walls_20cm_m"])
+            sources["int_walls_20cm_m"] = "DXF CAD Layer (Exact)"
+            if "gf" in (confirmed.get("walls") or {}):
+                confirmed["walls"]["gf"]["internal_20cm_m"] = float(dxf_data["walls_20cm_m"])
+        if float(dxf_data.get("walls_10cm_m") or 0) > 0 and not confirmed.get("walls_user_verified"):
+            confirmed["int_walls_10cm_m"] = float(dxf_data["walls_10cm_m"])
+            sources["int_walls_10cm_m"] = "DXF CAD Layer (Exact)"
+            if "gf" in (confirmed.get("walls") or {}):
+                confirmed["walls"]["gf"]["internal_10cm_m"] = float(dxf_data["walls_10cm_m"])
+        if float(dxf_data.get("ext_perimeter_m") or 0) > 15.0 and sources.get("ext_perimeter") != "User Verified":
+            confirmed["ext_perimeter"] = float(dxf_data["ext_perimeter_m"])
+            sources["ext_perimeter"] = "DXF CAD Layer (Exact)"
+        if float(dxf_data.get("tb_total_length_m") or 0) > 15.0:
+            confirmed.setdefault("schedules", {}).setdefault("tie_beam", {})["tb_total_length"] = float(dxf_data["tb_total_length_m"])
+            sources["tb_total_length"] = "DXF CAD Layer (Exact)"
+        if float(dxf_data.get("compound_length_m") or 0) > 20.0 and sources.get("compound_length") != "User Verified":
+            confirmed["compound_length"] = float(dxf_data["compound_length_m"])
+            confirmed["compound_length_is_estimated"] = False
+            sources["compound_length"] = "DXF CAD Layer (Exact)"
+
+    # ── Fix #9: Transparency Policy — populate field_warnings for Confirm Step ──
+    if sources.get("excavation_depth") == "Eng. Standard (Default)":
+        field_warnings["excavation_depth"] = "Not found in drawings — default 1.25 m used; please verify."
+    if sources.get("int_walls_20cm_m") == "Geometric Fallback":
+        field_warnings["int_walls_20cm_m"] = "Not measured directly from drawing (scanned/unreadable walls) — please verify."
+        field_warnings["int_walls_10cm_m"] = "Not measured directly from drawing — please verify."
+    if confirmed.get("compound_length_is_estimated"):
+        field_warnings["compound_length"] = "Not found in drawings — estimated from plot area; please verify."
+    if (confirmed.get("openings") or {}).get("totals", {}).get("door_count_is_estimated"):
+        field_warnings["door_count"] = "Door schedule missing/incomplete — estimated; please verify."
+    if (confirmed.get("openings") or {}).get("totals", {}).get("window_area_is_estimated"):
+        field_warnings["window_area"] = "Window schedule missing/incomplete — estimated; please verify."
+    elif (confirmed.get("openings") or {}).get("_zero_size_marks"):
+        zmarks = ", ".join((confirmed.get("openings") or {}).get("_zero_size_marks")[:6])
+        field_warnings["window_area"] = f"Zero dimension in schedule ({zmarks}) — please verify."
+    if sources.get("column_schedule") == "Geometric Fallback":
+        field_warnings["column_schedule"] = "Column schedule not found — estimated from GF area; please verify in Schedules Editor."
+    else:
+        _c_rows = ((confirmed.get("schedules") or {}).get("column_schedule") or {}).get("columns") or []
+        if len(_c_rows) >= 2 and all(
+            max(int(c.get("count_gf") or 0), int(c.get("count_1f") or 0), int(c.get("count") or 0)) <= 1
+            for c in _c_rows
+        ) and float(confirmed.get("gf_area") or 0) >= 120:
+            field_warnings["column_schedule"] = "Every column type shows count = 1 (Qty column may be missing in schedule) — please verify in Schedules Editor."
+    if not float((confirmed.get("schedules") or {}).get("tie_beam", {}).get("tb_total_length") or 0):
+        field_warnings["tb_total_length"] = "Tie-beam total length not directly measured from layout — will estimate from perimeter; please verify."
+
+    confirmed["field_warnings"] = field_warnings
     confirmed["sources"] = sources
     state_data["confirmed_auto_data"] = confirmed
 

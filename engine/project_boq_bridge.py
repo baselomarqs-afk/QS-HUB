@@ -575,7 +575,24 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
     # scale both sides back to ~1.25*A keeping the detected aspect ratio. The
     # ground-floor area is the reliable anchor. General for every villa.
     _LL, _LW = base["longest_length"], base["longest_width"]
-    if gf_area > 0 and _LL > 0 and _LW > 0 and (_LL * _LW) > gf_area * 1.4:
+    _bbox_area = (_LL * _LW) if (_LL > 0 and _LW > 0) else 0.0
+    _gf_area_suspect = bool(_bbox_area > 0 and gf_area > _bbox_area * 1.15)
+    if _gf_area_suspect:
+        # Fix #5: Never let a misread gf_area (e.g. plot area or total BUA read as GF area,
+        # like 1001.58 m² vs 209 m² footprint on Train 9) overwrite valid 1F/Roof slab areas!
+        _valid_other_areas = [
+            safe_float((project.get("floors") or {}).get(k, {}).get("area"))
+            for k in ("1f", "2f")
+            if 0.40 * _bbox_area <= safe_float((project.get("floors") or {}).get(k, {}).get("area")) <= 1.15 * _bbox_area
+        ]
+        _healed_gf = round(_valid_other_areas[0], 2) if _valid_other_areas else round(_bbox_area * 0.85, 2)
+        estimates.append(
+            f"Ground floor area looked over-read ({round(gf_area)} m2 vs {round(_LL,1)}x{round(_LW,1)} m "
+            f"= {round(_bbox_area)} m2 footprint) - cross-checked to {_healed_gf} m2; please verify."
+        )
+        gf_area = _healed_gf
+        base["gf_area"] = gf_area
+    elif gf_area > 0 and _LL > 0 and _LW > 0 and (_LL * _LW) > gf_area * 1.4:
         _sc = (gf_area * 1.25 / (_LL * _LW)) ** 0.5
         base["longest_length"] = round(_LL * _sc, 2)
         base["longest_width"]  = round(_LW * _sc, 2)

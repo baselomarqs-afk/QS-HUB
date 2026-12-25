@@ -68,8 +68,9 @@ def execute_project_classification(project_id: int, user_id: int, progress_cb=No
 
     classified = []
     _beam_sched_re = _re.compile(
-        r"\b(?:SCHEDULE\s+(?:OF|FOR)\s+(?:SIMPLE\s+AND\s+CONT\w*\s+)?BEAMS?|BEAMS?\s+SCHEDULE|BEAM\s*(?:&|AND|/)\s*SLAB\s+SCHEDULE)\b",
-        _re.IGNORECASE,
+        r"\b(?:SCHEDULE\s+(?:OF|FOR)\s+(?:SIMPLE\s+AND\s+CONT\w*\s+)?BEAMS?|BEAMS?\s+SCHEDULE|"
+        r"BEAM\s*(?:&|AND|/)\s*SLAB\s+SCHEDULE|BEAM\s+MARK|TOP\s+BARS?\b.*?\bSTIRRUPS?)\b",
+        _re.IGNORECASE | _re.DOTALL,
     )
 
     for i, txt in enumerate(str_texts):
@@ -84,19 +85,6 @@ def execute_project_classification(project_id: int, user_id: int, progress_cb=No
             **cls_info,
         }
         classified.append(entry)
-        # Auto-add companion beam_slab_schedule entry when a slab layout ALSO prints a Beam Schedule table
-        if cls_info.get("detected_type") in ("slab_1st", "slab_2nd", "roof_slab") and _beam_sched_re.search(txt or ""):
-            classified.append({
-                "pdf": "structural",
-                "page_index": i,
-                "page_num": i + 1,
-                "text_preview": txt[:100].replace("\n", " "),
-                "image_url": f"/cache/{project_id}/str_page_{i}.jpg",
-                "detected_type": "beam_slab_schedule",
-                "auto_detected_type": "beam_slab_schedule",
-                "confidence": "high",
-                "items": PAGE_ITEMS_MAP.get("beam_slab_schedule", {}).get("extract_items", []),
-            })
 
     for i, txt in enumerate(arch_texts):
         cls_info = _classify_single(txt, "architectural")
@@ -112,6 +100,36 @@ def execute_project_classification(project_id: int, user_id: int, progress_cb=No
 
     _emit(15, f"Analyzing {len(classified)} pages with AI Vision...")
     classified = classify_pages_hybrid(classified, project_cache, state_data=state_data, progress_cb=progress_cb)
+
+    # Auto-attach companion `beam_slab_schedule` row AFTER both text & Vision classification
+    # whenever a slab sheet ALSO contains a beam schedule table (fixes Train 3 P4-P7 & Train 9 P6-P7).
+    existing_bs_pages = {
+        p.get("page_index") for p in classified
+        if p.get("pdf") == "structural" and p.get("detected_type") == "beam_slab_schedule"
+    }
+    enriched = []
+    for p in classified:
+        enriched.append(p)
+        if p.get("pdf") == "structural" and p.get("detected_type") in ("slab_1st", "slab_2nd", "roof_slab"):
+            pidx = int(p.get("page_index", -1))
+            if pidx in existing_bs_pages:
+                continue
+            raw_txt = str_texts[pidx] if 0 <= pidx < len(str_texts) else ""
+            has_table = bool(p.get("has_beam_schedule")) or bool(_beam_sched_re.search(raw_txt or ""))
+            if has_table:
+                existing_bs_pages.add(pidx)
+                enriched.append({
+                    "pdf": "structural",
+                    "page_index": pidx,
+                    "page_num": pidx + 1,
+                    "text_preview": p.get("text_preview", ""),
+                    "image_url": p.get("image_url", f"/cache/{project_id}/str_page_{pidx}.jpg"),
+                    "detected_type": "beam_slab_schedule",
+                    "auto_detected_type": "beam_slab_schedule",
+                    "confidence": "high",
+                    "items": PAGE_ITEMS_MAP.get("beam_slab_schedule", {}).get("extract_items", []),
+                })
+    classified = enriched
 
     state_data["classified_pages"] = classified
     state_data["current_step"] = 2

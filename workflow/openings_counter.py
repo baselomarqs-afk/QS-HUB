@@ -570,6 +570,11 @@ def extract_openings_for_project(
             plan_pages_override=plan_by_pdf.get(bname) or None,
             schedule_pages_override=sched_by_pdf.get(bname) or None,
         )
+        try:
+            from pdf_engine.pdf_loader import release_memory
+            release_memory()
+        except Exception:
+            pass
         if not r or not r.get("_ok"):
             continue
         pages_used.append({bname: r.get("_pages")})

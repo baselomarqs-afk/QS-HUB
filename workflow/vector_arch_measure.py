@@ -35,7 +35,12 @@ def _pt_to_m(scale_ratio: int) -> float:
     return (25.4 / 72.0) * scale_ratio / 1000.0
 
 def detect_page_scale(page) -> int:
-    txt = page.get_text("text")
+    try:
+        txt = page.get_text("text")
+    except Exception:
+        return 100
+    if not isinstance(txt, str):
+        return 100
     ratios = [int(m) for m in re.findall(r"1\s*[:/]\s*(\d{2,3})", txt)]
     if not ratios: return 100
     if 100 in ratios: return 100
@@ -65,58 +70,44 @@ def extract_arch_vectors(pdf_path: str, page_index: int, scale_ratio: int = None
     """
     Extracts mathematical lengths of walls by finding PARALLEL LINE PAIRS spaced by wall thickness.
     Extracts the external perimeter using the Bounding Box of major architectural lines.
+    Uses TRUE streaming PDF Content Stream parsing (`extract_page_segments_streaming`) —
+    NEVER calls `page.get_drawings()`, keeping peak RAM <20MB per page on Render 512MB.
     """
-    # On 512MB Render Free hosts, FlateDecode-compressed architectural CAD pages (< 400KB)
-    # expand into 150,000+ Python dicts + O(N²) parallel-line pairs and OOM-kill the container
-    # (e.g. Train 8 at 16/17). Skip arch vector parsing on Render unless explicitly enabled;
-    # AI Vision + OpenCV handle floor areas, rooms, and perimeters cleanly under 240MB RAM.
-    if os.environ.get("RENDER") in ("true", "1") and os.environ.get("QTO_ENABLE_ARCH_VECTORS_ON_RENDER") != "1":
-        print(f"  [Vector Engine] Render 512MB RAM guard active on arch page {page_index}; using AI Vision + OpenCV.")
+    if not pdf_path:
         return {}
+    from workflow.pdf_stream_vectors import extract_page_segments_streaming
 
-    doc = fitz.open(pdf_path)
-    if page_index >= len(doc):
+    try:
+        doc = fitz.open(pdf_path)
+    except Exception:
+        return {}
+    if page_index < 0 or page_index >= len(doc):
         doc.close()
         return {}
     page = doc[page_index]
-    stream_sz = _page_stream_bytes(doc, page)
-    if stream_sz > _MAX_VECTOR_STREAM_BYTES:
-        print(
-            f"  [Vector Engine] Skipping dense CAD vector parse on page {page_index} "
-            f"({stream_sz / 1_000_000:.2f}MB stream > {_MAX_VECTOR_STREAM_BYTES / 1_000_000:.2f}MB RAM guard; using AI Vision + OpenCV)."
-        )
-        doc.close()
-        return {}
 
-    ratio = scale_ratio or detect_page_scale(page)
+    ratio = scale_ratio
+    if not ratio:
+        try:
+            from pdf_engine.vector_intelligence import best_page_scale
+            cal_scale, _src = best_page_scale(page, detect_page_scale(page))
+            ratio = int(cal_scale) if cal_scale else detect_page_scale(page)
+        except Exception:
+            ratio = detect_page_scale(page)
     pt_to_m = _pt_to_m(ratio)
 
-    # Collect every straight edge together with its stroke line-weight. Walls are
-    # drawn heavier than furniture / fixtures / hatching / dimension lines, so the
-    # weight lets us keep wall geometry and drop the rest — which is what used to
-    # inflate the wall length several-fold.
-    raw = []  # (x1, y1, x2, y2, width)
-    drawings = page.get_drawings()
-    for d in drawings:
-        wt = float(d.get("width") or 0) or 0.0
-        for it in d["items"]:
-            if it[0] == "l":
-                raw.append((it[1].x, it[1].y, it[2].x, it[2].y, wt))
-            elif it[0] == "re":
-                r = it[1]
-                raw.extend([
-                    (r.x0, r.y0, r.x1, r.y0, wt),
-                    (r.x1, r.y0, r.x1, r.y1, wt),
-                    (r.x1, r.y1, r.x0, r.y1, wt),
-                    (r.x0, r.y1, r.x0, r.y0, wt),
-                ])
-            if len(raw) >= _MAX_RAW_SEGMENTS:
-                break
-        if len(raw) >= _MAX_RAW_SEGMENTS:
-            break
-    del drawings
+    # Discard tiny hatch/furniture micro-segments (< 0.25 m) directly while streaming
+    min_len_pt = max(5.0, 0.25 / max(pt_to_m, 1e-6))
+    raw = extract_page_segments_streaming(doc, page, min_len_pt=min_len_pt, max_segments=_MAX_RAW_SEGMENTS)
     doc.close()
     gc.collect()
+    try:
+        from pdf_engine.pdf_loader import release_memory
+        release_memory()
+    except Exception:
+        pass
+    if not raw:
+        return {}
 
     # Line-weight filter: keep only the heavier (wall-weight) lines — but ONLY
     # when there is a clear weight distinction AND enough lines survive, otherwise
@@ -208,6 +199,68 @@ def extract_arch_vectors(pdf_path: str, page_index: int, scale_ratio: int = None
         "scale_used": f"1:{ratio}",
         "confidence": "high_if_vector"
     }
+
+
+def extract_setting_out_compound_length(pdf_path: str, page_index: int, scale_ratio: int = None) -> dict:
+    """Measure plot boundary / compound wall perimeter from a Setting Out / Site Plan
+    using our TRUE streaming PDF content-stream parser (<20MB peak RAM)."""
+    if not pdf_path:
+        return {}
+    from workflow.pdf_stream_vectors import extract_page_segments_streaming
+
+    try:
+        doc = fitz.open(pdf_path)
+    except Exception:
+        return {}
+    if page_index < 0 or page_index >= len(doc):
+        doc.close()
+        return {}
+    page = doc[page_index]
+    w_pt, h_pt = float(page.rect.width or 0), float(page.rect.height or 0)
+    ratio = scale_ratio
+    if not ratio:
+        try:
+            from pdf_engine.vector_intelligence import best_page_scale
+            cal_scale, _src = best_page_scale(page, detect_page_scale(page))
+            ratio = int(cal_scale) if cal_scale else detect_page_scale(page)
+        except Exception:
+            ratio = detect_page_scale(page)
+    pt_to_m = _pt_to_m(ratio)
+    # Only keep long boundary-scale lines (>= 2.5m) inside drawing area (exclude outer title border)
+    min_pt = max(10.0, 2.5 / max(pt_to_m, 1e-6))
+    segs = extract_page_segments_streaming(doc, page, min_len_pt=min_pt, max_segments=4000)
+    doc.close()
+    gc.collect()
+    try:
+        from pdf_engine.pdf_loader import release_memory
+        release_memory()
+    except Exception:
+        pass
+    if not segs or w_pt <= 0 or h_pt <= 0:
+        return {}
+
+    mx, my = w_pt * 0.06, h_pt * 0.06
+    xs, ys = [], []
+    for x1, y1, x2, y2, _wt in segs:
+        if mx < x1 < (w_pt - mx) and my < y1 < (h_pt - my) and mx < x2 < (w_pt - mx) and my < y2 < (h_pt - my):
+            L_m = math.hypot(x2 - x1, y2 - y1) * pt_to_m
+            if 5.0 <= L_m <= 80.0:
+                xs.extend([x1, x2])
+                ys.extend([y1, y2])
+    if len(xs) < 4:
+        return {}
+    span_w_m = (max(xs) - min(xs)) * pt_to_m
+    span_h_m = (max(ys) - min(ys)) * pt_to_m
+    perim_m = 2.0 * (span_w_m + span_h_m)
+    area_m2 = span_w_m * span_h_m
+    # Sanity window for UAE residential villa plots (compound wall 50m..260m, plot 180..3500 m²)
+    if 50.0 <= perim_m <= 260.0 and 180.0 <= area_m2 <= 3500.0:
+        return {
+            "compound_length_m": round(perim_m, 2),
+            "plot_area_m2": round(area_m2, 2),
+            "scale_used": f"1:{ratio}",
+        }
+    return {}
 
 if __name__ == "__main__":
     import sys

@@ -95,28 +95,19 @@ def _is_bloated_vector_page(page) -> bool:
 
 
 def _segments(page, pt_to_m: float) -> list[tuple]:
-    """All straight segments as (mx, my, length_m), filtered to plausible beams."""
-    if _is_bloated_vector_page(page):
+    """All straight segments as (mx, my, length_m), filtered to plausible beams via streaming parser."""
+    from workflow.pdf_stream_vectors import extract_page_segments_streaming
+    doc = getattr(page, "parent", None)
+    if doc is None:
         return []
+    min_pt = max(3.0, _MIN_BEAM_M / max(pt_to_m, 1e-6))
+    raw = extract_page_segments_streaming(doc, page, min_len_pt=min_pt, max_segments=_MAX_SEGMENTS)
     out = []
-    for d in page.get_drawings():
-        for it in d["items"]:
-            if it[0] == "l":
-                p1, p2 = it[1], it[2]
-                L = math.hypot(p2.x - p1.x, p2.y - p1.y) * pt_to_m
-                if _MIN_BEAM_M <= L <= _MAX_BEAM_M:
-                    out.append(((p1.x + p2.x) / 2, (p1.y + p2.y) / 2, L))
-            elif it[0] == "re":
-                r = it[1]
-                for a, b in (((r.x0, r.y0), (r.x1, r.y0)),
-                             ((r.x1, r.y0), (r.x1, r.y1)),
-                             ((r.x1, r.y1), (r.x0, r.y1)),
-                             ((r.x0, r.y1), (r.x0, r.y0))):
-                    L = math.hypot(b[0] - a[0], b[1] - a[1]) * pt_to_m
-                    if _MIN_BEAM_M <= L <= _MAX_BEAM_M:
-                        out.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, L))
-            if len(out) >= _MAX_SEGMENTS:
-                return out
+    for x1, y1, x2, y2, _w in raw:
+        L = math.hypot(x2 - x1, y2 - y1) * pt_to_m
+        if _MIN_BEAM_M <= L <= _MAX_BEAM_M:
+            out.append(((x1 + x2) / 2.0, (y1 + y2) / 2.0, L))
+    del raw
     return out
 
 
@@ -206,33 +197,22 @@ def measure_tie_beams(pdf_path: str, page_index: int,
         doc.close()
         return {}
     page  = doc[page_index]
-    if _is_bloated_vector_page(page):
-        doc.close()
-        return {}
     ratio = scale_ratio or detect_page_scale(page)
     pt_to_m = _pt_to_m(ratio)
 
-    # raw segments in POINTS (need geometry, keep > 3pt)
-    raw = []
-    for d in page.get_drawings():
-        for it in d["items"]:
-            if it[0] == "l":
-                p1, p2 = it[1], it[2]
-                if math.hypot(p2.x - p1.x, p2.y - p1.y) > 3:
-                    raw.append((p1.x, p1.y, p2.x, p2.y))
-            elif it[0] == "re":
-                r = it[1]
-                for a, b in (((r.x0, r.y0), (r.x1, r.y0)), ((r.x1, r.y0), (r.x1, r.y1)),
-                             ((r.x1, r.y1), (r.x0, r.y1)), ((r.x0, r.y1), (r.x0, r.y0))):
-                    if math.hypot(b[0] - a[0], b[1] - a[1]) > 3:
-                        raw.append((a[0], a[1], b[0], b[1]))
-            if len(raw) >= _MAX_SEGMENTS:
-                break
-        if len(raw) >= _MAX_SEGMENTS:
-            break
+    # True streaming PDF vector extraction (NEVER calls page.get_drawings(); <20MB peak RAM)
+    from workflow.pdf_stream_vectors import extract_page_segments_streaming
+    stream_segs = extract_page_segments_streaming(doc, page, min_len_pt=4.0, max_segments=_MAX_SEGMENTS)
+    raw = [(x1, y1, x2, y2) for (x1, y1, x2, y2, _w) in stream_segs]
+    del stream_segs
 
     occ = _mark_occurrences(page, _TB_MARK_RE)   # {mark: [(cx,cy)…]}
     doc.close()
+    try:
+        from pdf_engine.pdf_loader import release_memory
+        release_memory()
+    except Exception:
+        pass
 
     labels = [(cx, cy, mk) for mk, pts in occ.items() for cx, cy in pts]
 

@@ -24,6 +24,7 @@ async def upload_drawings(
     project_id: int = Form(...),
     str_files: List[UploadFile] = File([]),
     arch_files: List[UploadFile] = File([]),
+    dxf_files: List[UploadFile] = File([]),
     current_user: dict = Depends(get_current_user)
 ):
     try:
@@ -180,6 +181,43 @@ async def upload_drawings(
             state_data["arch_page_count"] = arch_count
             state_data["arch_texts"] = arch_texts
             state_data["arch_boundaries"] = arch_boundaries
+
+        # Optional DXF CAD upload for exact layer-based linear takeoff (<5MB RAM streaming)
+        if dxf_files:
+            from workflow.dxf_extractor import extract_dxf_quantities
+            dxf_merged = {
+                "_ok": False,
+                "files": [],
+                "walls_20cm_m": 0.0,
+                "walls_10cm_m": 0.0,
+                "ext_perimeter_m": 0.0,
+                "tb_total_length_m": 0.0,
+                "compound_length_m": 0.0,
+                "layers_m": {},
+            }
+            for idx_d, df_obj in enumerate(dxf_files):
+                if not df_obj.filename:
+                    continue
+                if not df_obj.filename.lower().endswith(".dxf"):
+                    raise HTTPException(status_code=400, detail=f"Optional CAD files must be .dxf (got '{df_obj.filename}').")
+                dxf_cap = min(50 * 1024 * 1024, MAX_UPLOAD_BYTES)
+                dxf_bytes = df_obj.file.read(dxf_cap + 1)
+                if len(dxf_bytes) > dxf_cap:
+                    raise HTTPException(status_code=413, detail="DXF file exceeds 50 MB limit.")
+                dxf_path = os.path.join(project_cache, f"dxf_{idx_d}.dxf")
+                with open(dxf_path, "wb") as out_f:
+                    out_f.write(dxf_bytes)
+                del dxf_bytes
+                gc.collect()
+                parsed_dxf = extract_dxf_quantities(dxf_path)
+                if parsed_dxf.get("_ok"):
+                    dxf_merged["_ok"] = True
+                    dxf_merged["files"].append(df_obj.filename)
+                    for k_num in ("walls_20cm_m", "walls_10cm_m", "ext_perimeter_m", "tb_total_length_m", "compound_length_m"):
+                        dxf_merged[k_num] = round(dxf_merged[k_num] + float(parsed_dxf.get(k_num) or 0.0), 2)
+                    dxf_merged["layers_m"].update(parsed_dxf.get("layers_m") or {})
+            if dxf_merged["_ok"]:
+                state_data["dxf_takeoff"] = dxf_merged
 
         # Save initial state back to database
         from utils.db import upsert_active_state

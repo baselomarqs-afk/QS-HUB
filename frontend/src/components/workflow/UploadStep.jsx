@@ -5,6 +5,8 @@ export default function UploadStep({
   setStrFiles,
   archFiles,
   setArchFiles,
+  dxfFiles = [],
+  setDxfFiles = () => {},
   loading,
   handleUpload,
   isArabic
@@ -67,6 +69,30 @@ export default function UploadStep({
               </div>
             )}
           </div>
+        </div>
+
+        {/* Optional CAD DXF Upload for Exact Layer-Based Takeoff */}
+        <div style={{ border: '1.5px dashed rgba(16, 185, 129, 0.45)', borderRadius: '12px', padding: '18px 24px', backgroundColor: 'rgba(16, 185, 129, 0.05)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+            <div>
+              <h4 style={{ fontSize: '0.9rem', fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
+                {isArabic ? 'ملفات أوتوكاد DXF (اختياري — لحصر الطبقات بدقة 100%)' : 'Optional CAD DXF Files (Exact Layer-Based Takeoff)'}
+              </h4>
+              <p style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', margin: '4px 0 0 0' }}>
+                {isArabic
+                  ? 'إذا كان لديك ملفات .dxf أصلية للفيلا، أرفقها هنا لقياس الجدران والميد والسور مباشرة من طبقات الأوتوكاد.'
+                  : 'Have AutoCAD .dxf drawings? Attach them alongside your PDFs for exact layer measurement of walls, tie beams & compound wall.'}
+              </p>
+            </div>
+            <input type="file" multiple accept=".dxf" onChange={(e) => setDxfFiles(Array.from(e.target.files || []))} />
+          </div>
+          {dxfFiles && dxfFiles.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
+              {dxfFiles.map((f, i) => (
+                <span key={i} style={{ fontSize: '0.78rem', color: '#10b981', fontWeight: 600 }}>✓ {f.name}</span>
+              ))}
+            </div>
+          )}
         </div>
 
         <button type="submit" className="btn btn-primary" style={{ width: '100%', padding: '12px' }} disabled={loading || (strFiles.length === 0 && archFiles.length === 0)}>

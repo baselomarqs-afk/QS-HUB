@@ -245,6 +245,49 @@ export default function VerifyStep({
   const [markupImage, setMarkupImage] = React.useState(null);
   const [showTableEditor, setShowTableEditor] = React.useState(false);
 
+  // Fix #6: Canonical row dimension & count helpers so Confirm table & total boxes NEVER disagree
+  const _rowDimM = (row, mKey, altKey, mmKey) => {
+    const raw = row?.[mKey] ?? row?.[altKey];
+    if (raw !== undefined && raw !== null && raw !== '' && Number(raw) > 0) {
+      const v = Number(raw);
+      return v > 25 ? v / 1000 : v;
+    }
+    const mm = Number(row?.[mmKey] ?? 0);
+    return mm > 0 ? (mm > 25 ? mm / 1000 : mm) : 0;
+  };
+  const _rowCount = (row) => Number(row?.count ?? row?.count_in_plans ?? row?.qty ?? 0);
+
+  const doorRows = confirmedData?.openings?.doors || [];
+  const winRows = confirmedData?.openings?.windows || [];
+  const tableDoorTotal = doorRows.reduce((s, d) => s + _rowCount(d), 0);
+  const tableWindowArea = Number(
+    winRows.reduce((s, w) => s + _rowDimM(w, 'width_m', 'width', 'width_mm') * _rowDimM(w, 'height_m', 'height', 'height_mm') * _rowCount(w), 0).toFixed(2)
+  );
+  const displayDoorTotal = (
+    confirmedData?.openings?.totals?.user_edited_door_count || doorRows.length === 0
+      ? (confirmedData?.openings?.totals?.door_count ?? '')
+      : tableDoorTotal
+  );
+  const displayWindowArea = (
+    confirmedData?.openings?.totals?.user_edited_window_area || winRows.length === 0
+      ? (confirmedData?.openings?.totals?.window_area ?? '')
+      : tableWindowArea
+  );
+
+  // Fix #9: Transparency policy — yellow highlight helper for fields missing/estimated from drawings
+  const fieldWarnings = confirmedData?.field_warnings || {};
+  const fieldWarnEntries = Object.entries(fieldWarnings).filter(([, msg]) => Boolean(msg));
+  const warnStyle = (fieldKey, extraFlag = false) =>
+    (fieldWarnings[fieldKey] || extraFlag)
+      ? { borderColor: '#f59e0b', backgroundColor: 'rgba(245, 158, 11, 0.12)' }
+      : {};
+  const renderFieldWarnHint = (fieldKey) =>
+    fieldWarnings[fieldKey] ? (
+      <div style={{ fontSize: '0.73rem', color: '#d97706', marginTop: '4px', lineHeight: 1.35 }}>
+        ⚠ {fieldWarnings[fieldKey]}
+      </div>
+    ) : null;
+
   if (currentStep === 4) {
     return (
       <div className="glass-panel" style={{ padding: '30px', maxWidth: '900px', margin: '0 auto', position: 'relative' }}>
@@ -332,6 +375,23 @@ export default function VerifyStep({
         )}
 
 
+        {fieldWarnEntries.length > 0 && (
+          <div style={{ backgroundColor: 'rgba(245, 158, 11, 0.12)', borderLeft: '4px solid #f59e0b', padding: '14px 16px', marginBottom: '18px', borderRadius: '6px' }}>
+            <h4 style={{ color: '#d97706', fontSize: '0.95rem', fontWeight: 700, margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              🟡 {isArabic
+                ? `حقول غير موجودة بوضوح في المخططات (${fieldWarnEntries.length}) — يرجى التحقق السريع`
+                : `Not Found Clearly in Drawings (${fieldWarnEntries.length} fields) — Please Verify`}
+            </h4>
+            <ul style={{ margin: 0, paddingInlineStart: '20px', color: 'var(--text-primary)', fontSize: '0.84rem' }}>
+              {fieldWarnEntries.map(([k, msg]) => (
+                <li key={k} style={{ marginBottom: '3px' }}>
+                  <strong>{k}:</strong> {msg}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {sanityWarnings && sanityWarnings.length > 0 && (
           <div style={{ backgroundColor: '#fee2e2', borderLeft: '4px solid #ef4444', padding: '15px', marginBottom: '20px', borderRadius: '4px' }}>
             <h4 style={{ color: '#b91c1c', fontSize: '1rem', fontWeight: 700, marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -390,7 +450,9 @@ export default function VerifyStep({
                 type="number" step="0.01" className="form-input" required
                 value={confirmedData.gf_area ?? ''}
                 onChange={(e) => updateConfirmedField('gf_area', parseFloat(e.target.value) || 0)}
+                style={warnStyle('gf_area')}
               />
+              {renderFieldWarnHint('gf_area')}
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 600 }}>
@@ -438,7 +500,9 @@ export default function VerifyStep({
                 type="number" step="0.01" className="form-input" required
                 value={confirmedData.ext_perimeter ?? ''}
                 onChange={(e) => updateConfirmedField('ext_perimeter', parseFloat(e.target.value) || 0)}
+                style={warnStyle('ext_perimeter')}
               />
+              {renderFieldWarnHint('ext_perimeter')}
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 600 }}>
@@ -449,7 +513,9 @@ export default function VerifyStep({
                 type="number" step="0.01" className="form-input" required
                 value={confirmedData.int_walls_20cm_m ?? ''}
                 onChange={(e) => updateConfirmedField('int_walls_20cm_m', parseFloat(e.target.value) || 0)}
+                style={warnStyle('int_walls_20cm_m')}
               />
+              {renderFieldWarnHint('int_walls_20cm_m')}
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 600 }}>
@@ -460,7 +526,9 @@ export default function VerifyStep({
                 type="number" step="0.01" className="form-input" required
                 value={confirmedData.int_walls_10cm_m ?? ''}
                 onChange={(e) => updateConfirmedField('int_walls_10cm_m', parseFloat(e.target.value) || 0)}
+                style={warnStyle('int_walls_10cm_m')}
               />
+              {renderFieldWarnHint('int_walls_10cm_m')}
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 600 }}>
@@ -494,8 +562,9 @@ export default function VerifyStep({
                 type="number" step="0.01" className="form-input" required
                 value={confirmedData.compound_length ?? ''}
                 onChange={(e) => updateConfirmedField('compound_length', parseFloat(e.target.value) || 0)}
-                style={confirmedData.compound_length_is_estimated ? { borderColor: '#f59e0b', backgroundColor: '#fffbeb' } : {}}
+                style={warnStyle('compound_length', confirmedData.compound_length_is_estimated)}
               />
+              {renderFieldWarnHint('compound_length')}
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 600 }}>
@@ -505,10 +574,11 @@ export default function VerifyStep({
               </label>
               <input
                 type="number" step="1" className="form-input" required
-                value={confirmedData.openings?.totals?.door_count ?? ''}
+                value={displayDoorTotal}
                 onChange={(e) => updateOpeningField('door_count', parseInt(e.target.value) || 0)}
-                style={confirmedData.openings?.totals?.door_count_is_estimated ? { borderColor: '#f59e0b', backgroundColor: '#fffbeb' } : {}}
+                style={warnStyle('door_count', confirmedData.openings?.totals?.door_count_is_estimated)}
               />
+              {renderFieldWarnHint('door_count')}
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 600 }}>
@@ -518,10 +588,11 @@ export default function VerifyStep({
               </label>
               <input
                 type="number" step="0.01" className="form-input" required
-                value={confirmedData.openings?.totals?.window_area ?? ''}
+                value={displayWindowArea}
                 onChange={(e) => updateOpeningField('window_area', parseFloat(e.target.value) || 0)}
-                style={confirmedData.openings?.totals?.window_area_is_estimated ? { borderColor: '#f59e0b', backgroundColor: '#fffbeb' } : {}}
+                style={warnStyle('window_area', confirmedData.openings?.totals?.window_area_is_estimated || confirmedData.openings?._needs_size_review)}
               />
+              {renderFieldWarnHint('window_area')}
             </div>
           </div>
 
@@ -555,16 +626,17 @@ export default function VerifyStep({
                       </tr>
                     </thead>
                     <tbody>
-                      {confirmedData.openings.windows.map((w, i) => {
-                        const wm = Number(w.width_m ?? w.width ?? 0);
-                        const hm = Number(w.height_m ?? w.height ?? 0);
-                        const c = Number(w.count ?? w.count_in_plans ?? 0);
+                      {winRows.map((w, i) => {
+                        const wm = _rowDimM(w, 'width_m', 'width', 'width_mm');
+                        const hm = _rowDimM(w, 'height_m', 'height', 'height_mm');
+                        const c = _rowCount(w);
+                        const missingDim = wm <= 0 || hm <= 0;
                         return (
-                          <tr key={i} style={{ borderBottom: '1px solid rgba(148,163,184,0.25)' }}>
+                          <tr key={i} style={{ borderBottom: '1px solid rgba(148,163,184,0.25)', backgroundColor: missingDim ? 'rgba(245, 158, 11, 0.14)' : 'transparent' }}>
                             <td style={{ padding: '5px 4px', fontWeight: 600 }}>{w.mark || `W${i + 1}`}</td>
                             <td style={{ padding: '5px 4px' }}>
-                              {(wm > 0 && hm > 0) ? `${wm.toFixed(2)} × ${hm.toFixed(2)}` : (isArabic ? '— أدخل المقاس' : '— enter size')}
-                              {(wm <= 0 || hm <= 0) && (
+                              {(wm > 0 && hm > 0) ? `${wm.toFixed(2)} × ${hm.toFixed(2)}` : (isArabic ? '— غير موجود، أدخل المقاس' : '— Not found, please verify')}
+                              {missingDim && (
                                 <span title={isArabic ? 'تعذّر قراءة المقاس — يُرجى إدخاله' : 'size could not be read — please enter it'} style={{ color: '#d97706', marginInlineStart: '5px' }}>⚠</span>
                               )}
                               {w.size_source === 'vision' && wm > 0 && hm > 0 && (
@@ -581,7 +653,7 @@ export default function VerifyStep({
                       <tr style={{ borderTop: '2px solid var(--border-color)', fontWeight: 700 }}>
                         <td colSpan={3} style={{ padding: '6px 4px' }}>{isArabic ? 'إجمالي مساحة النوافذ' : 'Total Window Area'}</td>
                         <td style={{ padding: '6px 4px' }}>
-                          {confirmedData.openings.windows.reduce((s, w) => s + Number(w.width_m ?? w.width ?? 0) * Number(w.height_m ?? w.height ?? 0) * Number(w.count ?? w.count_in_plans ?? 0), 0).toFixed(2)} m²
+                          {tableWindowArea.toFixed(2)} m²
                         </td>
                       </tr>
                     </tfoot>
@@ -601,10 +673,10 @@ export default function VerifyStep({
                       </tr>
                     </thead>
                     <tbody>
-                      {confirmedData.openings.doors.map((d, i) => {
-                        const wm = Number(d.width_m ?? d.width ?? 0);
-                        const hm = Number(d.height_m ?? d.height ?? 0);
-                        const c = Number(d.count ?? d.count_in_plans ?? 0);
+                      {doorRows.map((d, i) => {
+                        const wm = _rowDimM(d, 'width_m', 'width', 'width_mm');
+                        const hm = _rowDimM(d, 'height_m', 'height', 'height_mm');
+                        const c = _rowCount(d);
                         return (
                           <tr key={i} style={{ borderBottom: '1px solid rgba(148,163,184,0.25)' }}>
                             <td style={{ padding: '5px 4px', fontWeight: 600 }}>{d.mark || `D${i + 1}`}</td>
@@ -618,7 +690,7 @@ export default function VerifyStep({
                       <tr style={{ borderTop: '2px solid var(--border-color)', fontWeight: 700 }}>
                         <td colSpan={2} style={{ padding: '6px 4px' }}>{isArabic ? 'إجمالي عدد الأبواب' : 'Total Door Count'}</td>
                         <td style={{ padding: '6px 4px' }}>
-                          {confirmedData.openings.doors.reduce((s, d) => s + Number(d.count ?? d.count_in_plans ?? 0), 0)} {isArabic ? 'باب' : 'Nr'}
+                          {tableDoorTotal} {isArabic ? 'باب' : 'Nr'}
                         </td>
                       </tr>
                     </tfoot>
@@ -669,7 +741,9 @@ export default function VerifyStep({
                   type="number" step="0.01" className="form-input" required
                   value={confirmedData.excavation_depth ?? 1.25}
                   onChange={(e) => updateConfirmedField('excavation_depth', parseFloat(e.target.value) || 0)}
+                  style={warnStyle('excavation_depth')}
                 />
+                {renderFieldWarnHint('excavation_depth')}
               </div>
               <div>
                 <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 600 }}>

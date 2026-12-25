@@ -32,10 +32,10 @@ For EACH column mark AND any RC shear wall / lift core wall mark in the table (i
 - "count_gf": number of elements of this mark on the Ground Floor (or "count" if the table has only one general count column)
 - "count_1f": number of elements on the First Floor (IMPORTANT: if the table shows this column continuing through Ground & First floors, set count_1f accordingly — do NOT leave 0!)
 - "count_2f": number of elements on the Second Floor
-- "count_roof": number of elements on the Roof / Penthouse Floor (stair/lift head columns & core walls)
+- "count_roof": number of elements on the Roof / Penthouse / Upper Roof Floor (staircase-head columns, lift core walls, parapet/roof columns — check ROOF / TOP ROOF / PENTHOUSE columns carefully!)
 
 Return ONLY this JSON (no extra text):
-{"columns": [{"mark":"C1","width_m":0.20,"length_m":0.60,"count_gf":12,"count_1f":12,"count_2f":0,"count_roof":0}],
+{"columns": [{"mark":"C1","width_m":0.20,"length_m":0.60,"count_gf":12,"count_1f":12,"count_2f":0,"count_roof":4}],
  "confidence":"high|medium|low", "notes":""}"""
 
 # Dedicated PER-FLOOR column pages → single count for that one floor
@@ -75,7 +75,7 @@ row. Do NOT return an empty footings list.
 Extract (ALL dimensions in METRES):
 - "longest_length": building footprint overall longest length (m)
 - "longest_width":  building footprint overall width (m)
-- "excavation_depth": foundation excavation depth below natural ground level in METRES ONLY if explicitly printed on a section/note (e.g. 1.50, 2.00, 2.50), else null
+- "excavation_depth": foundation excavation / founding depth below Natural Ground Level (N.G.L / F.G.L / Gate Level) to BOTTOM OF PCC / BLINDING in METRES ONLY if explicitly printed on a footing section, note, or schedule (e.g. "FOUNDING LEVEL -1.80", "EXCAVATION DEPTH 2.00m", "2000mm BELOW NGL" -> 2.00), else null
 - "footings": one object per footing TYPE (F1, F2, CF1 …):
     {"mark":"F1","width":<m>,"length":<m>,"depth":<m>,"count":<how many>}
 Return ONLY this JSON:
@@ -112,9 +112,11 @@ Extract (ALL in METRES):
 - "roof_perimeter": OUTER external perimeter of the ENTIRE main roof slab (m) — for parapet calculation (NOT just the small staircase room!)
 - "beams": list EVERY roof beam mark shown on the plan or in an embedded Beam Schedule table on this sheet (RB1, RFB1, B1, etc.):
     {"mark":"RB1","width":<m>,"depth":<m>,"length":<total run length of that mark in m (or single span if count>1)>,"count":<1 if length is total run, else count of identical spans>}
+- "roof_columns": OPTIONAL list of any columns rising ABOVE the roof slab (staircase head / lift core / penthouse columns shown on this roof layout), else []
 Return ONLY this JSON:
 {"slab_area":null,"slab_thickness":0.25,"roof_perimeter":null,
  "beams":[{"mark":"RB1","width":0.20,"depth":0.60,"length":14.0,"count":1}],
+ "roof_columns":[],
  "confidence":"high|medium|low","notes":""}"""
 
 SCHEDULE_PROMPT = """You are reading DOOR and/or WINDOW SCHEDULES of a UAE villa.
@@ -311,12 +313,20 @@ def _finishes_from_rooms(data: dict) -> dict:
     if not rooms:
         return data
 
-    # Deterministic wet-room detection by NAME (don't trust the AI's 'wet' flag alone)
+    # Deterministic wet-room & open-balcony detection by NAME
     _WET_KW = ("bath", "toilet", "wc", "w.c", "kitchen", "pantry", "laundry",
                "ensuite", "en-suite", "powder", "shower", "washroom", "wash room",
                "حمام", "دورة", "مطبخ", "مغسلة", "تواليت", "مرحاض")
+    _BALCONY_KW = ("balcony", "terrace", "veranda", "verandah", "loggia", "open deck",
+                   "بلكونة", "بلكون", "تراس", "شرفة")
+
+    def is_balcony(r):
+        name = str(r.get("name", "")).lower()
+        return any(kw in name for kw in _BALCONY_KW)
 
     def is_wet(r):
+        if is_balcony(r):
+            return False
         if r.get("wet") is True:
             return True
         name = str(r.get("name", "")).lower()
@@ -341,11 +351,13 @@ def _finishes_from_rooms(data: dict) -> dict:
         l, w = dim(r.get("length_m")), dim(r.get("width_m"))
         return l * w
 
-    total_area = sum(area(r) for r in rooms)
-    wet_area   = sum(area(r) for r in rooms if is_wet(r))
-    wet_per    = sum(per(r)  for r in rooms if is_wet(r))
-    dry_per    = sum(per(r)  for r in rooms if not is_wet(r))
-    sum_per    = sum(per(r)  for r in rooms)
+    indoor_rooms = [r for r in rooms if not is_balcony(r)]
+    balcony_rooms_area = sum(area(r) for r in rooms if is_balcony(r))
+    total_area = sum(area(r) for r in indoor_rooms)
+    wet_area   = sum(area(r) for r in indoor_rooms if is_wet(r))
+    wet_per    = sum(per(r)  for r in indoor_rooms if is_wet(r))
+    dry_per    = sum(per(r)  for r in indoor_rooms if not is_wet(r))
+    sum_per    = sum(per(r)  for r in indoor_rooms)
 
     # Sum doors and windows from rooms
     door_cnt = 0
@@ -403,8 +415,8 @@ def _finishes_from_rooms(data: dict) -> dict:
     if ext_per:
         data["ext_perimeter"] = round(ext_per, 2)
     data["int_walls_length"] = round(int_walls, 2) or data.get("int_walls_length")
-    data["balcony_area"]     = float(data.get("balcony_terrace_area_m2")
-                                     or data.get("balcony_area") or 0)
+    explicit_balcony = float(data.get("balcony_terrace_area_m2") or data.get("balcony_area") or 0)
+    data["balcony_area"] = round(explicit_balcony if explicit_balcony > 0 else balcony_rooms_area, 2)
     # Map AI's floor_height_m → flat floor_height key expected by display + step4
     fh = data.get("floor_height_m") or data.get("floor_height")
     if fh is not None:
@@ -539,22 +551,28 @@ async def _ask_ai_with_retry(img_bytes: bytes, full_prompt: str, mgr, force_reex
         except Exception as cache_ex:
             print(f"Cache read error: {cache_ex}")
             
+    import random
+    from utils.key_manager import is_zero_quota_error
+
     last_err = ""
     key_count = max(1, mgr.key_count())
-    max_attempts = min(12, max(6, key_count))
+    max_attempts = min(18, max(10, key_count))
+    max_zero_quota_skips = max(24, key_count * 3)
     cooldown_waits = 0
     consecutive_failures = 0
+    zero_quota_skips = 0
+    transient_hits = 0
     mime_type = _detect_image_mime(img_bytes)
     
-    for attempt in range(max_attempts):
+    while consecutive_failures < max_attempts and zero_quota_skips < max_zero_quota_skips:
         current_key, current_model = mgr.get_key_and_model()
         if not current_key or current_key == "NO_API_KEY_FOUND":
             last_err = "No valid API key found. All keys are in cooldown."
             cooldown_waits += 1
-            if cooldown_waits > 3: # Max 45 seconds total waiting for cooldown
+            if cooldown_waits > 3:  # Max 45 seconds total waiting for cooldown
                 print("Aborting _ask_ai_with_retry after 45s of total cooldown.")
                 break
-            print(f"All keys in cooldown. Waiting 15 seconds... (Attempt {attempt+1}/{max_attempts})")
+            print(f"All keys in cooldown. Waiting 15 seconds... (Wait {cooldown_waits}/3)")
             await asyncio.sleep(15)
             continue
             
@@ -598,28 +616,45 @@ async def _ask_ai_with_retry(img_bytes: bytes, full_prompt: str, mgr, force_reex
             last_err = str(e)
             low_err = last_err.lower()
             is_not_found = "404" in low_err or "no longer available" in low_err or "not found" in low_err
+            is_zero_quota = is_zero_quota_error(last_err)
             is_overloaded = any(code in low_err for code in ("503", "unavailable", "high demand", "overloaded"))
             is_transient = is_overloaded or any(code in low_err for code in ("429", "resource_exhausted", "quota"))
 
-            if is_not_found and hasattr(mgr, "mark_model_unavailable"):
-                mgr.mark_model_unavailable(current_model)
-            else:
-                mgr.mark_rate_limited(current_key, current_model)
-                if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
-                    mgr.mark_model_overloaded(current_model)
+            if is_not_found:
+                if hasattr(mgr, "mark_model_unavailable"):
+                    mgr.mark_model_unavailable(current_model)
+                zero_quota_skips += 1
+                continue
+
+            if is_zero_quota:
+                # Zero free-tier quota (limit: 0) will never succeed on retry; permanently disable
+                # this (key, model) and immediately jump to an active enabled model in 0ms!
+                if hasattr(mgr, "mark_zero_quota"):
+                    mgr.mark_zero_quota(current_key, current_model)
+                else:
+                    mgr.mark_rate_limited(current_key, current_model)
+                zero_quota_skips += 1
+                continue
+
+            mgr.mark_rate_limited(current_key, current_model)
+            if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
+                mgr.mark_model_overloaded(current_model)
             consecutive_failures += 1
             
-            if not is_transient and not is_not_found:
+            if not is_transient:
                 if consecutive_failures >= max_attempts:
                     print(f"Aborting _ask_ai_with_retry after {consecutive_failures} non-rate-limit failures. Last error: {last_err}")
                     break
                 continue
                 
-            if consecutive_failures > max_attempts:
+            transient_hits += 1
+            if consecutive_failures >= max_attempts:
                 print(f"Aborting _ask_ai_with_retry after {consecutive_failures} consecutive transient failures. Last error: {last_err}")
                 break
-            # Immediately fail over to the next key when multiple keys are configured
-            await asyncio.sleep(0.4 if key_count > 1 else 2.0)
+            # Exponential backoff with jitter so burst 429s settle without dropping schedule pages
+            base_wait = 0.45 if key_count > 1 else 1.5
+            backoff = min(5.0, base_wait * (1.5 ** min(transient_hits - 1, 5))) + random.uniform(0.05, 0.25)
+            await asyncio.sleep(backoff)
             
     return json.dumps({"_error": last_err})
 
@@ -726,6 +761,26 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
         data = asyncio.run(run_foundations())
         if data.get("_ok") is False:
             return data
+        # Deterministic regex backup for founding/excavation depth printed on foundation sheets/sections
+        if not data.get("excavation_depth") and page_texts:
+            _exc_m = re.search(
+                r"(?:FOUNDING\s+(?:LEVEL|DEPTH)|EXCAVATION\s+DEPTH|BOTTOM\s+OF\s+(?:PCC|BLINDING|FOOTING)|"
+                r"BELOW\s+(?:N\.?G\.?L\.?|F\.?G\.?L\.?|G\.?L\.?))[^\n\d\-]{0,25}[\-\u2212]?\s*(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?",
+                page_texts,
+                re.IGNORECASE,
+            )
+            if _exc_m:
+                try:
+                    _ev = float(_exc_m.group(1))
+                    _eu = (_exc_m.group(2) or "").lower()
+                    if _eu == "mm" or _ev > 50:
+                        _ev /= 1000.0
+                    elif _eu == "cm" or _ev > 10:
+                        _ev /= 100.0
+                    if 0.6 <= _ev <= 5.5:
+                        data["excavation_depth"] = round(_ev, 2)
+                except Exception:
+                    pass
         data = _normalize_units(data)
         
         from workflow.sanity_checks import perform_structural_sanity_checks
@@ -1076,12 +1131,17 @@ Return ONLY this JSON structure (null for not found):
             
     last_err = ""
     key_count = max(1, mgr.key_count())
-    max_attempts = min(12, max(6, key_count))
+    import random, time
+    from utils.key_manager import is_zero_quota_error
+    max_attempts = min(18, max(10, key_count))
+    max_zero_quota_skips = max(24, key_count * 3)
     cooldown_waits = 0
     consecutive_failures = 0
+    zero_quota_skips = 0
+    transient_hits = 0
     mime_type = _detect_image_mime(img_bytes)
     
-    for attempt in range(max_attempts):
+    while consecutive_failures < max_attempts and zero_quota_skips < max_zero_quota_skips:
         current_key, current_model = mgr.get_key_and_model()
             
         if not current_key or current_key == "NO_API_KEY_FOUND":
@@ -1090,8 +1150,7 @@ Return ONLY this JSON structure (null for not found):
             if cooldown_waits > 3: # Max 45s wait
                 print("Aborting synchronous extraction after 45s of total cooldown.")
                 break
-            print(f"All keys in cooldown. Waiting 15 seconds... (Attempt {attempt+1}/{max_attempts})")
-            import time
+            print(f"All keys in cooldown. Waiting 15 seconds... (Wait {cooldown_waits}/3)")
             time.sleep(15)
             continue
             
@@ -1137,6 +1196,17 @@ Return ONLY this JSON structure (null for not found):
                                     replaced_count += 1
                             if replaced_count > 0:
                                 data["notes"] = (data.get("notes", "") + f" [100% Precision: {replaced_count} beam lengths computed geometrically from CAD vectors]").strip()
+
+                    elif drawing_type in SETTING_OUT_TYPES:
+                        from workflow.vector_arch_measure import extract_setting_out_compound_length
+                        so_vec = extract_setting_out_compound_length(pdf_path, internal_page_idx)
+                        if so_vec and so_vec.get("compound_length_m", 0) > 0:
+                            cur_cl = float(data.get("compound_length") or 0)
+                            if cur_cl <= 0 or cur_cl > 260.0:
+                                data["compound_length"] = so_vec["compound_length_m"]
+                                data["notes"] = (data.get("notes", "") + f" [Streaming Vector Boundary: {so_vec['compound_length_m']}m]").strip()
+                            if not data.get("plot_area") and so_vec.get("plot_area_m2", 0) > 0:
+                                data["plot_area"] = so_vec["plot_area_m2"]
                 except Exception as ve:
                     print(f"  [Vector Engine Error] {ve}")
             # ------------------------------------
@@ -1186,29 +1256,43 @@ Return ONLY this JSON structure (null for not found):
             last_err = str(e)
             low_err = last_err.lower()
             is_not_found = "404" in low_err or "no longer available" in low_err or "not found" in low_err
+            is_zero_quota = is_zero_quota_error(last_err)
             is_overloaded = any(code in low_err for code in ("503", "unavailable", "high demand", "overloaded"))
             is_transient = is_overloaded or any(code in low_err for code in ("429", "resource_exhausted", "quota"))
 
-            if is_not_found and hasattr(mgr, "mark_model_unavailable"):
-                mgr.mark_model_unavailable(current_model)
-            else:
-                mgr.mark_rate_limited(current_key, current_model)
-                if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
-                    mgr.mark_model_overloaded(current_model)
+            if is_not_found:
+                if hasattr(mgr, "mark_model_unavailable"):
+                    mgr.mark_model_unavailable(current_model)
+                zero_quota_skips += 1
+                continue
+
+            if is_zero_quota:
+                if hasattr(mgr, "mark_zero_quota"):
+                    mgr.mark_zero_quota(current_key, current_model)
+                else:
+                    mgr.mark_rate_limited(current_key, current_model)
+                zero_quota_skips += 1
+                continue
+
+            mgr.mark_rate_limited(current_key, current_model)
+            if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
+                mgr.mark_model_overloaded(current_model)
             consecutive_failures += 1
             
-            if not is_transient and not is_not_found:
+            if not is_transient:
                 if consecutive_failures >= max_attempts:
                     print(f"Aborting synchronous extraction after {consecutive_failures} non-rate-limit failures. Last error: {last_err}")
                     break
                 continue
                 
-            if consecutive_failures > max_attempts:
+            transient_hits += 1
+            if consecutive_failures >= max_attempts:
                 print(f"Aborting synchronous extraction after {consecutive_failures} consecutive transient failures. Last error: {last_err}")
                 break
                 
-            # Fast failover to the next fresh key when multiple keys are configured
-            time.sleep(0.4 if key_count > 1 else min(10, 2 * (attempt + 1)))
+            base_wait = 0.45 if key_count > 1 else 1.5
+            backoff = min(5.0, base_wait * (1.5 ** min(transient_hits - 1, 5))) + random.uniform(0.05, 0.25)
+            time.sleep(backoff)
 
     # Explicit API failure marker (never inject fabricated villa dimensions)
     fallback_data = _vision_failure_fallback(
