@@ -248,10 +248,21 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float) -> tuple[list[d
     estimated = False
     out = []
     for b in beams:
-        # Support meters (length/length_m) or fallback to bay span
-        total_len = b.get("length") or b.get("length_m") or 0.0
-        if not total_len:
-            total_len = (b.get("count", 0) or 0) * _TYPICAL_BEAM_SPAN_M
+        # Support meters (length/length_m) or fallback to bay span.
+        # Preserve explicit `count > 1` when `length` is a single bay span (<= 9.5m)
+        # so multi-occurrence beam marks (e.g. 5 × 4.2m) aren't collapsed to No.=1!
+        raw_len = safe_float(b.get("length") or b.get("length_m") or 0.0)
+        raw_cnt = safe_int(b.get("count"))
+        if raw_len > 0:
+            if raw_cnt > 1 and raw_len <= 9.5:
+                total_len = raw_len
+                eff_count = raw_cnt
+            else:
+                total_len = raw_len
+                eff_count = 1
+        else:
+            total_len = raw_cnt * _TYPICAL_BEAM_SPAN_M
+            eff_count = 1
             if total_len:
                 estimated = True
                 
@@ -268,7 +279,7 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float) -> tuple[list[d
             "length_m": safe_float(total_len),
             "width_m":  _norm_struct_section_m(width_val),
             "depth_m":  _norm_struct_section_m(depth_val),
-            "count":    1,        # length is already the total → no multiplier
+            "count":    eff_count,
         })
     return out, estimated
 
@@ -739,15 +750,14 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
             # cumulative/near-total figure (e.g. B1 = 369 m on an 83 m-perimeter
             # villa). Scale the floor's beams back to the grid limit and flag as
             # ESTIMATED. Clean drawings stay below the limit and are untouched.
-            _grid_cap = ext_perim * 2.5
-            _beam_sum = sum(safe_float(b.get("length_m")) for b in beams)
+            _grid_cap = ext_perim * 1.85
+            _beam_sum = sum(safe_float(b.get("length_m")) * max(1, safe_int(b.get("count") or 1)) for b in beams)
             if _grid_cap > 0 and _beam_sum > _grid_cap:
                 _sc = _grid_cap / _beam_sum
                 for b in beams:
                     b["length_m"] = round(safe_float(b.get("length_m")) * _sc, 2)
                 estimates.append(
-                    f"ESTIMATED - {slab_key} beam lengths could not be measured "
-                    f"geometrically and looked over-read ({round(_beam_sum)} m vs a "
+                    f"ESTIMATED - {slab_key} beam lengths looked over-read ({round(_beam_sum)} m vs a "
                     f"~{round(_grid_cap)} m grid limit) - scaled to fit; please confirm."
                 )
 

@@ -246,6 +246,14 @@ def _process_project_extraction(payload: dict, progress_cb=None) -> dict:
     return execute_project_extraction(project_id, user_id, progress_cb=progress_cb)
 
 
+def _process_project_classification(payload: dict, progress_cb=None) -> dict:
+    """Run Step 2 hybrid text + AI Vision classification asynchronously (never hits 502/504)."""
+    from api.routers.classification import execute_project_classification
+    project_id = int(payload["project_id"])
+    user_id = int(payload["user_id"])
+    return execute_project_classification(project_id, user_id, progress_cb=progress_cb)
+
+
 # ── Dispatcher ────────────────────────────────────────────────────
 
 _PROCESSORS = {
@@ -253,6 +261,7 @@ _PROCESSORS = {
     "ai_extraction": _process_ai_extraction,
     "full_pipeline": _process_full_pipeline,
     "project_extraction": _process_project_extraction,
+    "project_classification": _process_project_classification,
 }
 
 
@@ -268,7 +277,7 @@ def process_job(job: dict, progress_cb=None) -> dict:
     payload = payload or {}
 
     _log.info("Processing job #%s type=%s", job["id"], job_type)
-    if job_type == "project_extraction":
+    if job_type in ("project_extraction", "project_classification"):
         result = processor(payload, progress_cb=progress_cb)
     else:
         result = processor(payload)

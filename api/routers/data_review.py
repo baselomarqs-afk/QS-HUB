@@ -215,6 +215,12 @@ def reconstruct_project_inputs(state_data: dict):
             height = float(w.get("height_m") or w.get("height") or (float(w.get("height_mm") or 0)/1000) or 1.0)
             if width > 25: width /= 1000.0
             if height > 25: height /= 1000.0
+            # Physical guard: residential villas NEVER have 4+ windows of 7.77m height (F.F.L. tag misread)
+            if height > 4.2 and qty > 3:
+                height = 2.8
+                w["height_m"] = 2.8
+                if "height_mm" in w:
+                    w["height_mm"] = 2800
             ai_sched_window_area += (qty * width * height)
         openings["totals"]["window_area"] = round(ai_sched_window_area, 2)
 
@@ -277,6 +283,12 @@ def reconstruct_project_inputs(state_data: dict):
             if (not r.get("width_m") or not r.get("height_m")) and r.get("mark") in ai_win_sizes:
                 r["width_m"], r["height_m"] = ai_win_sizes[r["mark"]]
                 r["size_source"] = "ai_schedule"
+            # Guard against F.F.L. level tags (e.g. 7.77m) being read as window heights on multi-count marks
+            _rh = _norm_open_m(r.get("height_m"))
+            _rc = int(r.get("count") or 0)
+            if _rh > 4.2 and _rc > 3:
+                r["height_m"] = 2.8
+                r["size_source"] = "clamped_elevation_tag"
             merged_windows.append(r)
 
         merged_doors = []
@@ -290,13 +302,12 @@ def reconstruct_project_inputs(state_data: dict):
         v_area = round(sum(_norm_open_m(r.get("width_m")) * _norm_open_m(r.get("height_m")) * int(r.get("count") or 0) for r in merged_windows), 2)
         v_doors = sum(int(r.get("count") or 0) for r in merged_doors)
 
-        # Protect rich AI schedule totals from being wiped out by sparse vector text
-        # on scanned/raster PDFs (e.g., AI schedule read 442.5 m² across 12 marks while
-        # sparse PDF text only matched 2 stray marks = 14 m²).
+        # Protect rich AI schedule totals from BOTH sparse vector under-counts (scanned PDFs)
+        # AND vector double-counting across duplicated/legend sheets (e.g. doors 2× in Project 11).
         keep_ai_windows = (
             ai_sched_window_area > 0
             and len(sched_windows_map) >= 2
-            and (v_area <= 0 or v_area < ai_sched_window_area * 0.45)
+            and (v_area <= 0 or v_area < ai_sched_window_area * 0.45 or v_area > ai_sched_window_area * 1.65)
         )
         if not keep_ai_windows:
             if merged_windows:
@@ -309,7 +320,7 @@ def reconstruct_project_inputs(state_data: dict):
         keep_ai_doors = (
             ai_door_total > 0
             and len(sched_doors_map) >= 2
-            and (v_doors <= 0 or v_doors < ai_door_total * 0.45)
+            and (v_doors <= 0 or v_doors < ai_door_total * 0.45 or v_doors > ai_door_total * 1.65)
         )
         if not keep_ai_doors:
             if merged_doors:
@@ -496,27 +507,36 @@ def reconstruct_project_inputs(state_data: dict):
             val_10 = float(page.get("int_walls_10cm_m") or 0.0)
             val_20 = float(page.get("int_walls_20cm_m") or 0.0)
             
-            # If the AI failed to explicitly find them, use the geometric mathematical total
-            # calculated by step3_extract.py (int_walls_length) as 20cm walls.
+            # If AI did not split 10cm vs 20cm, split measured total internal walls realistically
+            # (75% main 20cm walls + 25% 10cm wet/closet partitions) so 10cm blockwork is never 0!
             if val_10 == 0 and val_20 == 0:
-                val_20 = float(page.get("int_walls_length") or 0.0)
-                if fk and val_20 > 0 and not confirmed.get("walls_user_verified"):
-                    w_fk = walls.setdefault(fk, {"internal_total_m": 0.0, "internal_10cm_m": 0.0, "internal_20cm_m": 0.0})
-                    if float(w_fk.get("internal_10cm_m") or 0.0) == 0.0 and float(w_fk.get("internal_20cm_m") or 0.0) == 0.0:
-                        w_fk["internal_20cm_m"] = val_20
-                        w_fk["internal_total_m"] = val_20
+                tot_iw = float(page.get("int_walls_length") or 0.0)
+                if tot_iw > 0:
+                    val_20 = round(tot_iw * 0.75, 2)
+                    val_10 = round(tot_iw * 0.25, 2)
+                    if fk and not confirmed.get("walls_user_verified"):
+                        w_fk = walls.setdefault(fk, {"internal_total_m": 0.0, "internal_10cm_m": 0.0, "internal_20cm_m": 0.0})
+                        if float(w_fk.get("internal_10cm_m") or 0.0) == 0.0 and float(w_fk.get("internal_20cm_m") or 0.0) == 0.0:
+                            w_fk["internal_20cm_m"] = val_20
+                            w_fk["internal_10cm_m"] = val_10
+                            w_fk["internal_total_m"] = round(tot_iw, 2)
                 
-            # GEOMETRIC FALLBACK: If internal walls failed completely, estimate from floor area
+            # GEOMETRIC FALLBACK: If internal walls failed completely, estimate using empirical UAE
+            # villa partition density (~0.42 m per m² of floor area, NOT 1.5 m/m² which inflated
+            # 20cm blockwork +187%-256%!), split 70% (20cm) / 30% (10cm).
             if val_10 == 0 and val_20 == 0:
                 area = float(page.get("total_floor_area") or page.get("floor_area") or confirmed.get("gf_area") or 0.0)
                 if area > 0:
-                    val_20 = round(area * 1.5, 2)
+                    est_total = area * 0.42
+                    val_20 = round(est_total * 0.70, 2)
+                    val_10 = round(est_total * 0.30, 2)
                     _wall_any_fallback = True
                     if fk and not confirmed.get("walls_user_verified"):
                         w_fk = walls.setdefault(fk, {"internal_total_m": 0.0, "internal_10cm_m": 0.0, "internal_20cm_m": 0.0})
                         if float(w_fk.get("internal_10cm_m") or 0.0) == 0.0 and float(w_fk.get("internal_20cm_m") or 0.0) == 0.0:
                             w_fk["internal_20cm_m"] = val_20
-                            w_fk["internal_total_m"] = val_20
+                            w_fk["internal_10cm_m"] = val_10
+                            w_fk["internal_total_m"] = round(est_total, 2)
 
             _wall_sum_10 += val_10
             _wall_sum_20 += val_20
@@ -535,7 +555,7 @@ def reconstruct_project_inputs(state_data: dict):
     # reports gf_area and ext_perimeter, etc.  Pick up real AI-extracted
     # values from wherever they exist instead of leaving them as 0.
     _ANY_PAGE_FIELDS = (
-        "longest_length", "longest_width", "total_villa_height",
+        "longest_length", "longest_width", "total_villa_height", "plot_area",
         "gf_area", "ext_perimeter", "gf_height", "f1_height", "f2_height", "parapet_height"
     )
     # Map: some pages use different key names for the same concept
@@ -605,19 +625,57 @@ def reconstruct_project_inputs(state_data: dict):
         if "gf" in confirmed["floors"] and not confirmed["floors"]["gf"].get("ext_perimeter"):
             confirmed["floors"]["gf"]["ext_perimeter"] = float(confirmed["ext_perimeter"])
 
-    if not confirmed.get("total_villa_height") or float(confirmed.get("total_villa_height") or 0) == 0.0:
+    # Physical guard for Plot Area: UAE site plans often print SQ.FT (e.g. 6,458 sq.ft = 600 m²).
+    # If plot_area > 4500 and exceeds 12× gf_area (and was not manually verified), convert sq.ft → m².
+    _pa = float(confirmed.get("plot_area") or 0.0)
+    _ga_ref = float(confirmed.get("gf_area") or 0.0)
+    if _pa > 4500.0 and _ga_ref > 0 and (_pa / _ga_ref) > 12.0 and sources.get("plot_area") != "User Verified":
+        confirmed["plot_area"] = round(_pa / 10.7639, 2)
+        sources["plot_area"] = "AI OCR (Converted sq.ft → m²)"
+
+    # Physical guard for Roof Perimeter (Parapet): reject stairhead-only perimeters (< 65% of main building perimeter)
+    _rp_cur = float(confirmed.get("roof_perimeter") or 0.0)
+    _ep_cur = float(confirmed.get("ext_perimeter") or 0.0)
+    if _ep_cur > 15.0 and sources.get("roof_perimeter") != "User Verified":
+        if _rp_cur <= 0.0 or _rp_cur < (_ep_cur * 0.65):
+            confirmed["roof_perimeter"] = _ep_cur
+            sources["roof_perimeter"] = "Outer Roof Guard (Matched Building Perimeter)"
+
+    # Physical guard for Total Villa Height: a G+1 or G+2 villa can NEVER have total_villa_height = 3.45m
+    # (that's ONE floor height misread as the entire building height!).
+    _fl_dict = confirmed.get("floors") or {}
+    _floor_cnt = max(
+        len([k for k in ("gf", "1f", "2f") if k in _fl_dict and not (_fl_dict.get(k) or {}).get("is_stair_room")]),
+        int(state_data.get("num_floors") or 1),
+    )
+    _cur_vh = float(confirmed.get("total_villa_height") or 0.0)
+    _vh_too_low = (_floor_cnt >= 2 and _cur_vh > 0 and _cur_vh < (_floor_cnt * 2.7))
+    if (_cur_vh <= 0.0 or _vh_too_low) and sources.get("total_villa_height") != "User Verified":
         total_h = 0.0
-        floors = confirmed.get("floors") or {}
-        if "gf" in floors or float(confirmed.get("gf_area") or 0) > 0:
+        if "gf" in _fl_dict or float(confirmed.get("gf_area") or 0) > 0:
             total_h += float(confirmed.get("gf_height") or 4.0)
-        if "1f" in floors:
+        if "1f" in _fl_dict or _floor_cnt >= 2:
             total_h += float(confirmed.get("f1_height") or 4.0)
-        if "2f" in floors:
+        if "2f" in _fl_dict or _floor_cnt >= 3:
             total_h += float(confirmed.get("f2_height") or 4.0)
-            
         if total_h > 0:
-            confirmed["total_villa_height"] = total_h
-            sources["total_villa_height"] = "Math Fallback (Sum of Floors)"
+            confirmed["total_villa_height"] = round(total_h, 2)
+            sources["total_villa_height"] = (
+                "Floor-Sum Guard (Fixed Single-Floor Read)" if _vh_too_low else "Math Fallback (Sum of Floors)"
+            )
+
+    # Physical guard for Total Window Area vs Gross Facade Area:
+    # A residential villa's glazing cannot exceed 55% of its total gross external facade;
+    # prevents a misread 7.77m level tag from dragging External Plaster to 0.
+    if not win_user_edited and _ep_cur > 0 and float(confirmed.get("total_villa_height") or 0) > 0:
+        _gross_facade = _ep_cur * (float(confirmed["total_villa_height"]) + 1.2)
+        _cur_win_a = float((confirmed.get("openings") or {}).get("totals", {}).get("window_area") or 0.0)
+        if _gross_facade > 0 and _cur_win_a > (_gross_facade * 0.55):
+            _capped_win = round(_gross_facade * 0.40, 2)
+            confirmed["openings"]["totals"]["window_area"] = _capped_win
+            confirmed["openings"]["totals"]["window_area_is_estimated"] = True
+            confirmed["total_windows_area"] = _capped_win
+            sources["window_area"] = "Facade-Ratio Guard (Capped Over-Read)"
 
     # Advanced CV Extractor & QS Heuristics Fallbacks
     

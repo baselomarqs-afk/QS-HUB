@@ -312,9 +312,10 @@ _VISION_SIZE_PROMPT = (
     "Its overall WIDTH and HEIGHT may be printed as 'W x H' OR shown as separate "
     "horizontal (width) and vertical (height) dimension lines around each elevation drawing. "
     "Read EVERY labelled window, glazed panel, and door item and return ONLY JSON (no markdown): "
-    '{"items":[{"mark":"W1","width_m":1.50,"height_m":3.84},{"mark":"P1","width_m":1.20,"height_m":7.78},{"mark":"D2","width_m":1.15,"height_m":2.28}]}. '
+    '{"items":[{"mark":"W1","width_m":1.50,"height_m":2.40},{"mark":"W2","width_m":2.20,"height_m":2.60},{"mark":"D2","width_m":1.00,"height_m":2.20}]}. '
     "Normalize labels: 'WINDOW - 01' -> 'W1', 'PANEL - 01' -> 'P1', 'MAIN DOOR - 01' -> 'MD1', 'DOOR - 02' -> 'D2'. "
-    "Read the exact printed width number directly above/below each opening (do not confuse neighboring widths) and the total glazing/opening height in METRES (divide by 1000 if printed in mm). "
+    "Read the exact printed width and single-window height in METRES (divide by 1000 if printed in mm). "
+    "WARNING: Typical residential villa window heights are 0.80m to 3.20m — do NOT read floor elevation level markers (like +7.77 or +9.56 F.F.L.) as a window height! "
     "Skip any item whose dimensions you cannot read clearly."
 )
 

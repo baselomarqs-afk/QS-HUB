@@ -234,7 +234,7 @@ if not ALLOWED_ORIGINS:
 import time as _time
 from collections import defaultdict, deque
 
-_RATE_LIMIT = int(os.environ.get("RATE_LIMIT_PER_MIN", "120"))
+_RATE_LIMIT = int(os.environ.get("RATE_LIMIT_PER_MIN", "300"))
 _RATE_WINDOW = 60.0
 _rate_hits = defaultdict(deque)
 
@@ -293,8 +293,9 @@ async def rate_limit_middleware(request: Request, call_next):
     path = request.url.path
     if (
         request.method == "OPTIONS"
-        or path in ("/api/health", "/test-health")
+        or path in ("/api/health", "/test-health", "/api/workflow/classify/save")
         or path.startswith("/api/workflow/extract/status/")
+        or path.startswith("/api/workflow/classify/status/")
         or not path.startswith("/api/")
     ):
         return await call_next(request)

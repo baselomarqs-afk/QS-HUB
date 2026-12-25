@@ -45,7 +45,7 @@ import threading
 # Serialize RAM-heavy local ops (OpenCV + PyMuPDF vector parsing) while allowing
 # multiple pages to perform Gemini Vision HTTP I/O concurrently! Keeps peak RAM
 # well within 512MB while cutting 24-page extraction from >15 min down to ~2-4 min.
-from pdf_engine.pdf_loader import PDF_RENDER_LOCK as _HEAVY_MEM_LOCK
+from pdf_engine.pdf_loader import PDF_RENDER_LOCK as _HEAVY_MEM_LOCK, release_memory as _release_memory
 
 
 def _find_page_image(project_cache: str, pdf_type: str, page_idx: int) -> str | None:
@@ -311,7 +311,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
                 **page_info,
             }
         finally:
-            gc.collect()
+            _release_memory()
 
     # Incremental resume: reuse any already-succeeded (_ok == True) pages saved by a
     # previous checkpointed run for the exact same (pdf, page_num, detected_type) key!

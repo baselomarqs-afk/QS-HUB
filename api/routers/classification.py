@@ -23,65 +23,81 @@ class SaveClassificationReq(BaseModel):
     project_id: int
     classified_pages: List[Dict[str, Any]]
 
-@router.post("/classify/auto")
-async def auto_classify(req: RunExtractionReq, current_user: dict = Depends(get_current_user)):
-    df_state = safe_query("SELECT state_data FROM qto_active_projects WHERE user_id=%s AND project_id=%s", (current_user["id"], req.project_id))
+def execute_project_classification(project_id: int, user_id: int, progress_cb=None) -> Dict[str, Any]:
+    """Run Step 2 hybrid text + AI Vision classification cleanly inside a worker thread
+    (prevents HTTP 502/504 proxy timeouts on large 20-40 page scanned PDFs)."""
+    import re as _re
+    from pdf_engine.pdf_loader import extract_page_text, release_memory
+
+    def _emit(prog: int, msg: str):
+        if progress_cb:
+            try:
+                progress_cb(int(prog), str(msg))
+            except Exception:
+                pass
+
+    df_state = safe_query(
+        "SELECT state_data FROM qto_active_projects WHERE user_id=%s AND project_id=%s",
+        (user_id, project_id),
+    )
     if df_state.empty or not df_state.iloc[0]["state_data"]:
-        raise HTTPException(status_code=400, detail="No active project uploaded.")
-        
+        raise ValueError("No active project uploaded.")
+
     state_data = json.loads(df_state.iloc[0]["state_data"])
-    project_cache = os.path.join(CACHE_ROOT, str(req.project_id))
-    
-    # Re-extract FULL text from cached PDFs on disk for accurate keyword classification.
-    # The DB only stores truncated 250-char previews to stay under packet limits,
-    # but keyword matching needs the full page text. Reading from disk via mmap is
-    # instant and uses virtually no RAM.
-    from pdf_engine.pdf_loader import extract_page_text
-    
+    project_cache = os.path.join(CACHE_ROOT, str(project_id))
+
+    _emit(5, "Reading drawing text layers...")
+
     str_boundaries = state_data.get("str_boundaries") or []
     str_texts = []
     for b in str_boundaries:
         pdf_p = os.path.join(project_cache, b.get("pdf_path", ""))
-        exists = os.path.exists(pdf_p)
-        print(f"[classify/auto] STR PDF path={pdf_p} exists={exists}")
-        if exists:
-            extracted = extract_page_text(pdf_p)
-            print(f"[classify/auto] STR extracted {len(extracted)} pages, first 200 chars: {extracted[0][:200] if extracted else '(none)'}")
-            str_texts.extend(extracted)
-    
-    # Fallback to DB-stored (truncated) texts if PDFs are missing from disk
+        if os.path.exists(pdf_p):
+            str_texts.extend(extract_page_text(pdf_p))
     if not str_texts:
         str_texts = state_data.get("str_texts") or []
-    
+
     arch_boundaries = state_data.get("arch_boundaries") or []
     arch_texts = []
     for b in arch_boundaries:
         pdf_p = os.path.join(project_cache, b.get("pdf_path", ""))
-        exists = os.path.exists(pdf_p)
-        print(f"[classify/auto] ARCH PDF path={pdf_p} exists={exists}")
-        if exists:
-            extracted = extract_page_text(pdf_p)
-            print(f"[classify/auto] ARCH extracted {len(extracted)} pages, first 200 chars: {extracted[0][:200] if extracted else '(none)'}")
-            arch_texts.extend(extracted)
-    
+        if os.path.exists(pdf_p):
+            arch_texts.extend(extract_page_text(pdf_p))
     if not arch_texts:
         arch_texts = state_data.get("arch_texts") or []
-    
+
     classified = []
-    
-    # Keyword classification using full page text
+    _beam_sched_re = _re.compile(
+        r"\b(?:SCHEDULE\s+(?:OF|FOR)\s+(?:SIMPLE\s+AND\s+CONT\w*\s+)?BEAMS?|BEAMS?\s+SCHEDULE|BEAM\s*(?:&|AND|/)\s*SLAB\s+SCHEDULE)\b",
+        _re.IGNORECASE,
+    )
+
     for i, txt in enumerate(str_texts):
         cls_info = _classify_single(txt, "structural")
-        classified.append({
+        entry = {
             "pdf": "structural",
             "page_index": i,
             "page_num": i + 1,
             "text_preview": txt[:100].replace("\n", " "),
-            "image_url": f"/cache/{req.project_id}/str_page_{i}.jpg",
+            "image_url": f"/cache/{project_id}/str_page_{i}.jpg",
             "auto_detected_type": cls_info.get("detected_type"),
             **cls_info,
-        })
-        
+        }
+        classified.append(entry)
+        # Auto-add companion beam_slab_schedule entry when a slab layout ALSO prints a Beam Schedule table
+        if cls_info.get("detected_type") in ("slab_1st", "slab_2nd", "roof_slab") and _beam_sched_re.search(txt or ""):
+            classified.append({
+                "pdf": "structural",
+                "page_index": i,
+                "page_num": i + 1,
+                "text_preview": txt[:100].replace("\n", " "),
+                "image_url": f"/cache/{project_id}/str_page_{i}.jpg",
+                "detected_type": "beam_slab_schedule",
+                "auto_detected_type": "beam_slab_schedule",
+                "confidence": "high",
+                "items": PAGE_ITEMS_MAP.get("beam_slab_schedule", {}).get("extract_items", []),
+            })
+
     for i, txt in enumerate(arch_texts):
         cls_info = _classify_single(txt, "architectural")
         classified.append({
@@ -89,40 +105,88 @@ async def auto_classify(req: RunExtractionReq, current_user: dict = Depends(get_
             "page_index": i,
             "page_num": i + 1,
             "text_preview": txt[:100].replace("\n", " "),
-            "image_url": f"/cache/{req.project_id}/arch_page_{i}.jpg",
+            "image_url": f"/cache/{project_id}/arch_page_{i}.jpg",
             "auto_detected_type": cls_info.get("detected_type"),
             **cls_info,
         })
 
-    # Hybrid refinement: use concurrent AI Vision on any low/medium-confidence pages
-    # (including scanned/image-only PDFs and AutoCAD SHX stroke-font titles).
-    # Pass state_data so pages whose background JPG hasn't finished rendering yet
-    # can be thumbnail-rendered directly from the cached PDF on the fly!
-    classified = classify_pages_hybrid(classified, project_cache, state_data=state_data)
+    _emit(15, f"Analyzing {len(classified)} pages with AI Vision...")
+    classified = classify_pages_hybrid(classified, project_cache, state_data=state_data, progress_cb=progress_cb)
 
     state_data["classified_pages"] = classified
     state_data["current_step"] = 2
-    
+
     from utils.db import upsert_active_state
-    upsert_active_state(current_user["id"], req.project_id, 2, state_data)
-    
+    upsert_active_state(user_id, project_id, 2, state_data)
+    release_memory()
+
     return {
         "classified_pages": classified,
         "next_step": 3,
-        "_debug": {
-            "cache_dir": project_cache,
-            "cache_exists": os.path.isdir(project_cache),
-            "cache_files": os.listdir(project_cache) if os.path.isdir(project_cache) else [],
-            "str_boundaries": str_boundaries,
-            "arch_boundaries": arch_boundaries,
-            "str_texts_count": len(str_texts),
-            "arch_texts_count": len(arch_texts),
-            "str_text_sample": str_texts[0][:300] if str_texts else "(empty)",
-            "arch_text_sample": arch_texts[0][:300] if arch_texts else "(empty)",
-            "unknown_count": sum(1 for p in classified if p.get("detected_type") == "unknown"),
-            "total_classified": len(classified),
-        }
     }
+
+
+@router.post("/classify/start")
+async def start_auto_classify(req: RunExtractionReq, current_user: dict = Depends(get_current_user)):
+    """Enqueue Step 2 Auto-Classification as a non-blocking background job (prevents 502/504)."""
+    df_state = safe_query(
+        "SELECT state_data FROM qto_active_projects WHERE user_id=%s AND project_id=%s",
+        (current_user["id"], req.project_id),
+    )
+    if df_state.empty or not df_state.iloc[0]["state_data"]:
+        raise HTTPException(status_code=400, detail="No active project uploaded.")
+
+    from utils.jobs import enqueue_job
+    import worker as bg_worker
+
+    # Deduplicate active classification jobs for the same project
+    try:
+        df_active = safe_query(
+            "SELECT id, status FROM qto_background_jobs "
+            "WHERE user_id=%s AND project_id=%s AND job_type='project_classification' "
+            "AND status IN ('queued', 'running') ORDER BY id DESC LIMIT 1",
+            (current_user["id"], req.project_id),
+        )
+        if not df_active.empty:
+            existing_id = int(df_active.iloc[0]["id"])
+            with bg_worker._PROGRESS_LOCK:
+                if existing_id in bg_worker._ACTIVE_JOB_IDS:
+                    return {"job_id": existing_id, "status": str(df_active.iloc[0]["status"]), "progress": 5}
+    except Exception:
+        pass
+
+    job_id = enqueue_job(
+        "project_classification",
+        {"project_id": req.project_id, "user_id": current_user["id"]},
+        user_id=current_user["id"],
+        project_id=req.project_id,
+    )
+    if not job_id:
+        raise HTTPException(status_code=500, detail="Failed to queue classification job.")
+    bg_worker.submit_background_job(job_id)
+    return {"job_id": job_id, "status": "queued", "progress": 2}
+
+
+@router.get("/classify/status/{job_id}")
+async def get_classify_job_status(job_id: int, current_user: dict = Depends(get_current_user)):
+    """Poll status and live progress of a background classification job."""
+    import worker as bg_worker
+
+    info = bg_worker.get_job_status(job_id, current_user["id"], current_user.get("role", "user"))
+    if info is None:
+        raise HTTPException(status_code=404, detail="Classification job not found.")
+    if info.get("_forbidden"):
+        raise HTTPException(status_code=403, detail="Access denied.")
+    return info
+
+
+@router.post("/classify/auto")
+async def auto_classify(req: RunExtractionReq, current_user: dict = Depends(get_current_user)):
+    import asyncio
+    try:
+        return await asyncio.to_thread(execute_project_classification, req.project_id, current_user["id"])
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
 
 def _background_record_memory(user_id: int, pages: list):
     try:

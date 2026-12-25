@@ -546,13 +546,13 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
         if text_hint:
             prompt += f"\nText excerpt on page: {text_hint[:400]}"
 
-        for attempt in range(3):
+        for attempt in range(8):
             api_key, current_model = mgr.get_key_and_model()
             if not api_key or api_key == "NO_API_KEY_FOUND":
                 return None
 
             try:
-                client = genai.Client(api_key=api_key, http_options={"timeout": 25.0})
+                client = genai.Client(api_key=api_key, http_options={"timeout": 30.0})
                 resp = client.models.generate_content(
                     model=current_model,
                     contents=[types.Part.from_bytes(data=img, mime_type=mime_type), prompt],
@@ -570,9 +570,15 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = ""):
                     if hasattr(mgr, "mark_model_unavailable"):
                         mgr.mark_model_unavailable(current_model)
                     continue
-                if any(code in err for code in ("429", "resource_exhausted", "quota", "503", "unavailable", "overloaded")):
+                if "503" in err or "unavailable" in err or "overloaded" in err:
                     mgr.mark_rate_limited(api_key, current_model)
-                    time.sleep(0.4)
+                    if hasattr(mgr, "mark_model_overloaded"):
+                        mgr.mark_model_overloaded(current_model, cooldown_seconds=90)
+                    time.sleep(0.5)
+                    continue
+                if any(code in err for code in ("429", "resource_exhausted", "quota")):
+                    mgr.mark_rate_limited(api_key, current_model)
+                    time.sleep(0.6)
                     continue
                 time.sleep(0.5)
 
@@ -622,13 +628,14 @@ def _render_classify_thumbnail(project_cache: str, prefix: str, pidx: int, state
                 pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
                 data = pix.tobytes("jpeg", jpg_quality=72)
                 del pix
-        gc.collect()
+        from pdf_engine.pdf_loader import release_memory
+        release_memory()
         return data
     except Exception:
         return None
 
 
-def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data: dict | None = None) -> list[dict]:
+def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data: dict | None = None, progress_cb=None) -> list[dict]:
     """
     Refine any low/medium-confidence pages in `pages` concurrently using AI Vision
     (e.g. scanned/image-only PDFs or AutoCAD SHX stroke-font titles that cannot be read as PDF text).
@@ -681,6 +688,9 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
 
     is_render = os.environ.get("RENDER") in ("true", "1")
     workers = min(2 if is_render else 4, max(1, mgr.key_count()))
+    done_cnt = 0
+    total_refine = len(to_refine)
+    from pdf_engine.pdf_loader import release_memory
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futs = {ex.submit(_classify_item, item): item[0] for item in to_refine}
         for fut, idx in futs.items():
@@ -694,5 +704,12 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
                     pages[idx]["method"] = "ai_vision"
             except Exception:
                 pass
-    gc.collect()
+            done_cnt += 1
+            if progress_cb:
+                try:
+                    pct = 15 + int(80 * (done_cnt / max(1, total_refine)))
+                    progress_cb(pct, f"Classifying drawing {done_cnt}/{total_refine} via AI Vision...")
+                except Exception:
+                    pass
+    release_memory()
     return pages

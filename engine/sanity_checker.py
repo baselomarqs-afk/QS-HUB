@@ -69,11 +69,25 @@ def sanity_check(data: Dict[str, Any], custom_bounds: Dict[str, Any] = None) -> 
     if not footings:
         warns.append("No footings extracted — check foundation schedule")
     else:
+        def _f_m(val, mm_fallback, plan_side=True):
+            v = float(val or 0)
+            if v <= 0 and mm_fallback:
+                v = float(mm_fallback or 0) / 1000.0
+            if v <= 0:
+                return 0.0
+            if plan_side:
+                if v > 600: return v / 1000.0
+                if v >= 60: return v / 100.0
+            else:
+                if v > 150: return v / 1000.0
+                if v >= 15: return v / 100.0
+            return v
+
         try:
             total_v = sum(
-                (float(f.get("long_mm", 0) or 0) / 1000)
-                * (float(f.get("short_mm", 0) or 0) / 1000)
-                * (float(f.get("depth_mm", 0) or 0) / 1000)
+                _f_m(f.get("length") or f.get("length_m"), f.get("long_mm") or f.get("length_mm"), True)
+                * _f_m(f.get("width") or f.get("width_m"), f.get("short_mm") or f.get("width_mm"), True)
+                * _f_m(f.get("depth") or f.get("depth_m"), f.get("depth_mm"), False)
                 * int(f.get("count", 0) or 0)
                 for f in footings
             )
@@ -85,16 +99,21 @@ def sanity_check(data: Dict[str, Any], custom_bounds: Dict[str, Any] = None) -> 
             
         for f in footings:
             try:
-                d = f.get("depth_mm")
-                l = f.get("long_mm")
-                if d and not _in_range(d, "footing_depth_mm", bounds):
+                d_mm = f.get("depth_mm")
+                if not d_mm and (f.get("depth") or f.get("depth_m")):
+                    d_mm = round(_f_m(f.get("depth") or f.get("depth_m"), 0, False) * 1000.0, 1)
+                l_mm = f.get("long_mm")
+                if not l_mm and (f.get("length") or f.get("length_m")):
+                    l_mm = round(_f_m(f.get("length") or f.get("length_m"), 0, True) * 1000.0, 1)
+                lbl = f.get("mark") or f.get("type") or "F?"
+                if d_mm and not _in_range(d_mm, "footing_depth_mm", bounds):
                     lo, hi = bounds["footing_depth_mm"]
-                    warns.append(f"Footing {f.get('type')}: depth={d}mm outside {lo}-{hi}")
-                if l and not _in_range(l, "footing_long_mm", bounds):
+                    warns.append(f"Footing {lbl}: depth={d_mm}mm outside {lo}-{hi}")
+                if l_mm and not _in_range(l_mm, "footing_long_mm", bounds):
                     lo, hi = bounds["footing_long_mm"]
-                    warns.append(f"Footing {f.get('type')}: long={l}mm outside {lo}-{hi}")
+                    warns.append(f"Footing {lbl}: long={l_mm}mm outside {lo}-{hi}")
                 if not f.get("count"):
-                    warns.append(f"Footing {f.get('type')}: count missing or zero")
+                    warns.append(f"Footing {lbl}: count missing or zero")
             except Exception:
                 pass
 

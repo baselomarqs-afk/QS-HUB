@@ -95,25 +95,25 @@ Return ONLY this JSON:
 
 SLAB_PROMPT = """You are reading a SLAB / BEAM framing plan + schedule of one UAE villa floor.
 Extract (ALL in METRES):
-- "slab_area": slab area (m²)
-- "slab_thickness": slab thickness (m, e.g. 0.20)
-- "beams": one object per beam TYPE:
-    {"mark":"B1","width":<m>,"depth":<m>,"length":<total run length of that mark, m>}
+- "slab_area": net suspended slab area (m²)
+- "slab_thickness": slab thickness (m, e.g. 0.25)
+- "beams": list EVERY beam mark shown on the plan or in an embedded Beam Schedule table on this sheet (B1, B2, FB1, HB1, etc.). Do NOT double-count the same beam mark:
+    {"mark":"B1","width":<m>,"depth":<m>,"length":<total run length of that mark in m (or single span if count>1)>,"count":<1 if length is total run, else count of identical spans>}
 Return ONLY this JSON:
-{"slab_area":null,"slab_thickness":0.20,
- "beams":[{"mark":"B1","width":0.20,"depth":0.60,"length":5.0}],
+{"slab_area":null,"slab_thickness":0.25,
+ "beams":[{"mark":"B1","width":0.20,"depth":0.60,"length":12.0,"count":1}],
  "confidence":"high|medium|low","notes":""}"""
 
 ROOF_SLAB_PROMPT = """You are reading a ROOF SLAB / BEAM framing plan + schedule of a UAE villa.
 Extract (ALL in METRES):
 - "slab_area": total roof slab area (m²)
-- "slab_thickness": slab thickness (m, e.g. 0.20)
-- "roof_perimeter": external perimeter of the roof slab (m) — for parapet calculation
-- "beams": one object per beam TYPE:
-    {"mark":"B1","width":<m>,"depth":<m>,"length":<total run length of that mark, m>}
+- "slab_thickness": slab thickness (m, e.g. 0.25)
+- "roof_perimeter": OUTER external perimeter of the ENTIRE main roof slab (m) — for parapet calculation (NOT just the small staircase room!)
+- "beams": list EVERY roof beam mark shown on the plan or in an embedded Beam Schedule table on this sheet (RB1, RFB1, B1, etc.):
+    {"mark":"RB1","width":<m>,"depth":<m>,"length":<total run length of that mark in m (or single span if count>1)>,"count":<1 if length is total run, else count of identical spans>}
 Return ONLY this JSON:
-{"slab_area":null,"slab_thickness":0.20,"roof_perimeter":null,
- "beams":[{"mark":"B1","width":0.20,"depth":0.60,"length":5.0}],
+{"slab_area":null,"slab_thickness":0.25,"roof_perimeter":null,
+ "beams":[{"mark":"RB1","width":0.20,"depth":0.60,"length":14.0,"count":1}],
  "confidence":"high|medium|low","notes":""}"""
 
 SCHEDULE_PROMPT = """You are reading DOOR and/or WINDOW SCHEDULES of a UAE villa.
@@ -160,12 +160,12 @@ Return ONLY this JSON (no extra text):
 
 SETTING_OUT_PROMPT = """You are reading a SETTING OUT (site layout / master plan) of a UAE villa.
 
-Extract (ALL in METRES):
-- "plot_area": The total area of the plot/site boundary (m²)
-- "compound_length": The total perimeter/length of the compound wall (m)
-
-To find plot_area, look for explicit notes like "Plot Area: X sq.m" or multiply the overall boundary dimensions. 
-For compound_length, sum all boundary line lengths, or look for a stated perimeter.
+Extract (ALL in METRES / SQUARE METRES):
+- "plot_area": The total area of the plot/site boundary in SQUARE METRES (m²).
+  CRITICAL UAE UNIT RULE: Dubai/UAE site plans almost always print BOTH SQ.FT and SQ.M (1 m² = 10.7639 sq.ft).
+  ALWAYS return SQUARE METRES (m²) — NEVER SQ.FT! If only SQ.FT is printed (e.g. 6,458 SQ.FT), divide by 10.7639 (= 600 m²).
+  If plot boundary side dimensions are shown (e.g. 25.0m x 30.0m), multiply them (= 750 m²) to cross-check.
+- "compound_length": The total perimeter/length of the compound/boundary wall (m) — sum of all outer plot sides.
 
 Return ONLY this JSON (no extra text):
 {"plot_area":null, "compound_length":null,

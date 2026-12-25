@@ -446,3 +446,126 @@ def test_excel_calculation_backup_sheet_has_live_formulas_and_cross_sheet_links(
     assert ws_win["F4"].value == "=ROUND(C4*D4*E4,2)"
     assert str(ws_win["E6"].value).startswith("=SUM(")
     assert str(ws_win["F6"].value).startswith("=ROUND(SUM(")
+
+
+def test_ten_project_benchmark_guards_sanity_walls_windows_height_plot_parapet_beams():
+    """Verify all 7 real-world benchmark fixes: foundation sanity, 10/20cm walls, 7.77m window clamp,
+    G+2 villa height guard, sq.ft plot area conversion, parapet perimeter guard, and beam count>1."""
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.sanity_checker import sanity_check
+    from engine.project_boq_bridge import _slab_beams
+
+    # 1. Sanity checker must read metre-based footings and NOT emit fake 'foundation total volume 0.0 m³'
+    warns = sanity_check({
+        "plot_area": 600.0,
+        "gf_area": 240.0,
+        "external_perimeter": 68.0,
+        "total_villa_height": 11.5,
+        "schedules": {
+            "foundation": {
+                "footings": [
+                    {"mark": "F1", "length": 2.0, "width": 2.0, "depth": 0.6, "count": 15},  # 36.0 m3
+                    {"mark": "F2", "length": 1.8, "width": 1.8, "depth": 0.5, "count": 12},  # 19.44 m3 -> 55.44 m3
+                ]
+            }
+        },
+        "openings": {"totals": {"door_count": 18, "window_count": 14, "window_area": 65.0}},
+    })
+    assert not any("foundation total volume" in w.lower() for w in warns), f"Fake warning found: {warns}"
+
+    # 2. Reconstruct guards: walls 10cm/20cm fallback, G+2 height=3.45m, plot_area=6458 sq.ft,
+    #    parapet stairhead 18m on 70m villa, 7.77m window height on 12 windows, doors double-count guard
+    state = {
+        "num_floors": 3,
+        "extraction_results": {
+            "arch_p1_ground_floor_plan": {
+                "_ok": True,
+                "drawing_type": "ground_floor_plan",
+                "total_floor_area": 250.0,
+                "ext_perimeter": 70.0,
+                "int_walls_10cm_m": 0.0,
+                "int_walls_20cm_m": 0.0,
+            },
+            "arch_p2_first_floor_plan": {
+                "_ok": True,
+                "drawing_type": "first_floor_plan",
+                "total_floor_area": 240.0,
+                "ext_perimeter": 68.0,
+                "int_walls_10cm_m": 0.0,
+                "int_walls_20cm_m": 0.0,
+            },
+            "arch_p3_second_floor_plan": {
+                "_ok": True,
+                "drawing_type": "second_floor_plan",
+                "total_floor_area": 220.0,
+                "ext_perimeter": 65.0,
+                "int_walls_10cm_m": 0.0,
+                "int_walls_20cm_m": 0.0,
+            },
+            "arch_p4_elevations": {
+                "_ok": True,
+                "drawing_type": "elevations",
+                "total_villa_height_m": 3.45,  # Bug: single floor read on G+2 villa!
+            },
+            "arch_p5_setting_out": {
+                "_ok": True,
+                "drawing_type": "setting_out",
+                "plot_area": 6458.0,  # Bug: sq.ft read as m²!
+            },
+            "arch_p6_roof_floor_plan": {
+                "_ok": True,
+                "drawing_type": "roof_floor_plan",
+                "roof_perimeter": 18.0,  # Bug: stairhead perimeter instead of 70m main roof!
+                "slab_area": 220.0,
+            },
+            "arch_p7_schedules": {
+                "_ok": True,
+                "drawing_type": "schedules",
+                "windows": [
+                    {"mark": "W1", "width_mm": 2000, "height_mm": 7770, "count": 12},  # Bug: 7.77m F.F.L tag!
+                    {"mark": "W2", "width_mm": 1500, "height_mm": 2200, "count": 6},
+                ],
+                "doors": [
+                    {"mark": "D1", "width_mm": 1000, "height_mm": 2200, "count": 10},
+                    {"mark": "D2", "width_mm": 900, "height_mm": 2100, "count": 8},
+                ],
+            },
+        },
+        "_vector_openings": {
+            "_ok": True,
+            "doors": [{"mark": "D1", "count": 38}],  # Bug: doubled doors (38 vs 18)!
+            "windows": [],
+            "totals": {"door_count": 38, "window_area": 0.0},
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state)
+    cad = state["confirmed_auto_data"]
+
+    # 10cm blockwork MUST be > 0 and 20cm MUST NOT be inflated to 1.5 * area (=375m per floor!)
+    assert cad["walls"]["gf"]["internal_10cm_m"] > 20.0
+    assert 50.0 <= cad["walls"]["gf"]["internal_20cm_m"] <= 90.0
+
+    # G+2 villa height MUST be healed from 3.45m -> 12.0m
+    assert cad["total_villa_height"] >= 10.0
+
+    # Plot area 6458 sq.ft MUST be converted to ~600 m²
+    assert 580.0 <= cad["plot_area"] <= 620.0
+
+    # Roof perimeter (parapet) MUST be healed from 18m stairhead -> 70m building perimeter
+    assert cad["roof_perimeter"] == 70.0
+
+    # 7.77m window height on 12 windows MUST be clamped to 2.8m (not 200+ m²)
+    assert cad["openings"]["totals"]["window_area"] < 120.0
+
+    # Doubled vector doors (38 vs 18 AI schedule) MUST keep authoritative AI schedule (18)
+    assert cad["openings"]["totals"]["door_count"] == 18
+
+    # 3. Beams with single-span length <= 9.5m and count > 1 MUST preserve count (not force No.=1)
+    beams, _est = _slab_beams(
+        {"schedules": {"slab_1st": {"beams": [{"mark": "B1", "width": 0.2, "depth": 0.6, "length": 4.2, "count": 5}]}}},
+        "slab_1f",
+        240.0,
+    )
+    assert beams[0]["count"] == 5
+    assert beams[0]["length_m"] == 4.2

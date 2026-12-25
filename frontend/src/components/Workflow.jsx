@@ -404,28 +404,14 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
     }
   };
 
-  // Step 2: Auto Classify
+  // Step 2: Auto Classify via non-blocking background worker + polling (eliminates HTTP 502/504 timeouts!)
   const handleAutoClassify = async () => {
     setLoading(true);
+    setExtractionProgress(3);
     setLoadingText(isArabic ? 'جاري تصنيف الصفحات...' : 'Classifying Pages...');
-    setLoadingSubtext(isArabic ? 'يقوم الذكاء الاصطناعي بالتعرف على نوع كل صفحة...' : 'AI is analyzing and identifying each drawing type...');
+    setLoadingSubtext(isArabic ? 'يقوم الذكاء الاصطناعي بالتعرف على نوع كل صفحة في الخلفية...' : 'AI is analyzing and identifying each drawing type safely in the background...');
     try {
-      const safeJsonFetch = async (url, options = {}) => {
-        const res = await fetch(url, options);
-        const text = await res.text();
-        let data = null;
-        if (text) {
-          try { data = JSON.parse(text); } catch { /* ignore non-JSON body */ }
-        }
-        if (!res.ok) {
-          const msg = data?.detail || (res.status === 504 ? (isArabic ? 'انتهت مهلة استجابة الخادم أثناء التصنيف (504).' : 'Server gateway timeout during classification (504).') : `Server error (HTTP ${res.status})`);
-          throw new Error(msg);
-        }
-        if (!data) throw new Error(`Invalid response format from server (HTTP ${res.status}).`);
-        return data;
-      };
-
-      const data = await safeJsonFetch(`${API_URL}/classify/auto`, {
+      const startRes = await fetch(`${API_URL}/classify/start`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -433,14 +419,71 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
         },
         body: JSON.stringify({ project_id: project.id })
       });
-      
-      setClassifiedPages(data.classified_pages || []);
-      setCurrentStep(2);
-      await saveActiveState(2, { classified_pages: data.classified_pages });
+      const startText = await startRes.text();
+      let startJson = {};
+      try { startJson = startText ? JSON.parse(startText) : {}; } catch { /* ignore */ }
+      if (!startRes.ok) {
+        throw new Error(startJson.detail || `Server error (HTTP ${startRes.status})`);
+      }
+
+      const jobId = startJson.job_id;
+      if (!jobId) {
+        throw new Error(isArabic ? 'تعذر بدء مهمة التصنيف التلقائي.' : 'Failed to start classification job.');
+      }
+
+      let consecutiveErrors = 0;
+      let pollDelayMs = 3000;
+      const maxWaitMs = 15 * 60 * 1000;
+      const startedAt = Date.now();
+
+      while (Date.now() - startedAt < maxWaitMs) {
+        await new Promise((r) => setTimeout(r, pollDelayMs));
+        try {
+          const stRes = await fetch(`${API_URL}/classify/status/${jobId}`, {
+            headers: { 'Authorization': `Bearer ${token}` },
+          });
+          if (!stRes.ok) {
+            if (stRes.status === 429 || stRes.status === 502 || stRes.status === 503) {
+              pollDelayMs = Math.min(10000, pollDelayMs + 2000);
+              consecutiveErrors += 1;
+              if (consecutiveErrors < 15) continue;
+            }
+            const fatal = new Error(isArabic ? `تعذّر متابعة التصنيف (HTTP ${stRes.status}). يرجى إعادة المحاولة.` : `Classification polling error (HTTP ${stRes.status}). Please retry.`);
+            fatal.isFatal = true;
+            throw fatal;
+          }
+          consecutiveErrors = 0;
+          pollDelayMs = 3000;
+          const info = await stRes.json();
+
+          if (info.status === 'done' && info.result) {
+            const pages = info.result.classified_pages || [];
+            setClassifiedPages(pages);
+            setCurrentStep(2);
+            await saveActiveState(2, { classified_pages: pages });
+            return;
+          }
+          if (info.status === 'failed') {
+            const fatal = new Error(info.error || (isArabic ? 'فشل التصنيف التلقائي. يرجى المحاولة مرة أخرى.' : 'Auto-classification failed. Please retry.'));
+            fatal.isFatal = true;
+            throw fatal;
+          }
+          if (info.progress !== undefined) setExtractionProgress(info.progress);
+          if (info.status_text) setLoadingSubtext(info.status_text);
+        } catch (pollErr) {
+          if (pollErr?.isFatal) throw pollErr;
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= 8) {
+            throw new Error(isArabic ? 'فُقد الاتصال بالسيرفر أثناء التصنيف. يرجى المحاولة مجدداً.' : 'Lost connection during classification. Please retry.', { cause: pollErr });
+          }
+        }
+      }
+      throw new Error(isArabic ? 'استغرق التصنيف وقتاً طويلاً. يرجى المحاولة مرة أخرى.' : 'Classification timed out. Please retry.');
     } catch (err) {
       setMessage(`Error: ${err.message}`);
     } finally {
       setLoading(false);
+      setExtractionProgress(null);
     }
   };
 
@@ -459,30 +502,38 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
         items: Array.isArray(p.items) ? p.items : []
       }));
 
-      const res = await fetch(`${API_URL}/classify/save`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          project_id: Number(project.id),
-          classified_pages: cleanPages
-        })
-      });
-      const text = await res.text();
+      let res = null;
       let data = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        res = await fetch(`${API_URL}/classify/save`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            project_id: Number(project.id),
+            classified_pages: cleanPages
+          })
+        });
+        if (res.status === 429 || res.status === 502 || res.status === 503) {
+          await new Promise((r) => setTimeout(r, (attempt + 1) * 2500));
+          continue;
+        }
+        break;
+      }
+      const text = res ? await res.text() : '';
       if (text) {
         try { data = JSON.parse(text); } catch { /* ignore non-JSON body */ }
       }
-      if (!res.ok) {
-        throw new Error(data?.detail || (isArabic ? 'فشل حفظ التصنيفات.' : 'Failed to save classifications.'));
+      if (!res || !res.ok) {
+        throw new Error(data?.detail || (isArabic ? `فشل حفظ التصنيفات (HTTP ${res?.status || 'network'}).` : `Failed to save classifications (HTTP ${res?.status || 'network'}).`));
       }
       
       setCurrentStep(3);
       await saveActiveState(3, { classified_pages: cleanPages });
     } catch (err) {
-      alert(err.message);
+      setMessage(`Error: ${err.message}`);
     } finally {
       setLoading(false);
     }

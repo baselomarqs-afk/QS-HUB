@@ -1,7 +1,10 @@
 """
 تحميل ومعالجة عدة ملفات PDF
 """
+import ctypes
+import gc
 import os
+import sys
 import threading
 import fitz
 import numpy as np
@@ -12,6 +15,28 @@ from typing import List
 # Global lock shared across upload, classify, extract, and openings_counter so
 # 512MB hosts (Render) NEVER render two heavy PDF pixmaps in RAM simultaneously.
 PDF_RENDER_LOCK = threading.Lock()
+
+# Cap MuPDF's internal C-level stream cache on 512MB Render hosts (default is 256MB,
+# which NEVER frees on doc.close()/gc.collect() and causes OOM kills around page 13!).
+if os.environ.get("RENDER") in ("true", "1"):
+    try:
+        fitz.TOOLS.store_maxsize = 16 * 1024 * 1024  # 16 MB max C store
+    except Exception:
+        pass
+
+
+def release_memory() -> None:
+    """Aggressively free MuPDF C cache, Python cyclic garbage, and Linux glibc arenas."""
+    try:
+        fitz.TOOLS.store_shrink(100)
+    except Exception:
+        pass
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 
 
 def load_pdf_pages(pdf_bytes: bytes, dpi: int = 150) -> List[np.ndarray]:
@@ -89,13 +114,13 @@ def fast_save_pdf_pages(pdf_source: bytes | str, project_id: int, prefix: str, s
         except Exception as page_err:
             print(f"[fast_save_pdf_pages] Warning: failed page {page_num}: {page_err}")
 
-        # Free memory every page on 512MB Render hosts (prevents OOM SIGKILL)
+        # Free C store + glibc arenas every page on 512MB Render hosts (prevents OOM SIGKILL)
         if is_render or page_num % 3 == 0:
-            gc.collect()
+            release_memory()
 
     doc.close()
     doc = None
-    gc.collect()
+    release_memory()
     return page_count
 
 
