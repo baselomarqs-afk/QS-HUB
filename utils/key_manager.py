@@ -137,7 +137,8 @@ class KeyManager:
         self._usage: dict = {}
         self._model_503_streak: dict[str, int] = {}
         self._model_cooldown_until: dict[str, float] = {}
-        self._model_zero_quota_keys: dict[str, set] = {}
+        self._key_zero_quota_models: dict[str, set] = {}
+        self._model_succeeded_keys: dict[str, set] = {}
         self._model_404_keys: dict[str, set] = {}
         for k, m in self._combinations:
             self._usage[(k, m)] = {"count": 0, "date": date.today(), "exhausted": False, "exhausted_at": 0, "permanent": False}
@@ -155,10 +156,14 @@ class KeyManager:
                 return combo
             return None, "gemini-2.5-flash" # fallback if all exhausted
 
-    def mark_success(self, model: str):
-        """Reset consecutive 503 streak when a model responds normally."""
+    def mark_success(self, model: str, key: str | None = None):
+        """Reset consecutive 503 streak when a model responds normally and record model health."""
         with self._lock:
             self._model_503_streak[model] = 0
+            if key:
+                self._model_succeeded_keys.setdefault(model, set()).add(key)
+            else:
+                self._model_succeeded_keys.setdefault(model, set()).add("_any_")
 
     def mark_model_overloaded(self, model: str, cooldown_seconds: int = 90):
         """Track consecutive 503/overloaded responses for a model; after 3 in a row,
@@ -180,9 +185,10 @@ class KeyManager:
                 self._usage[combo]["exhausted_at"] = time.time()
 
     def mark_zero_quota(self, key: str, model: str):
-        """Permanently disable a (key, model) combo for the day when Gemini reports
-        quota_limit_value=0 / limit: 0; if >=2 distinct keys hit zero quota on the
-        same model, disable the entire model for the day so retries never stall."""
+        """Permanently disable ONLY this restricted (key, model) pair for the day when
+        Gemini reports quota_limit_value=0 / limit: 0 — NEVER ban the entire model across
+        healthy working keys! If ONE specific key hits zero-quota on >=2 models, disable
+        THAT restricted key across all models so healthy keys stay 100% active."""
         with self._lock:
             now = time.time()
             combo = (key, model)
@@ -190,17 +196,20 @@ class KeyManager:
                 self._usage[combo]["exhausted"] = True
                 self._usage[combo]["exhausted_at"] = now
                 self._usage[combo]["permanent"] = True
-            seen = self._model_zero_quota_keys.setdefault(model, set())
-            seen.add(key)
-            if len(seen) >= 2:
+            seen_models = self._key_zero_quota_models.setdefault(key, set())
+            seen_models.add(model)
+            if len(seen_models) >= 2:
+                # This specific API key has zero free-tier quota across multiple models ->
+                # disable THIS key only (never touch other healthy keys!).
                 for c, u in self._usage.items():
-                    if c[1] == model:
+                    if c[0] == key:
                         u["exhausted"] = True
                         u["exhausted_at"] = now
                         u["permanent"] = True
 
     def mark_model_unavailable(self, model: str, key: str | None = None):
-        """استدعِ هذا عند استقبال 404 لنموذج غير متاح — يعطّل التركيبة فوراً ويعطّل النموذج كله إذا تكرر 404 على مفتاحين أو بدون مفتاح."""
+        """Disable (key, model) on 404. Only disable the entire model globally if key is None
+        OR >=2 keys hit 404 AND zero keys have ever succeeded on this model."""
         with self._lock:
             now = time.time()
             if key:
@@ -211,7 +220,8 @@ class KeyManager:
                     self._usage[combo]["permanent"] = True
                 seen = self._model_404_keys.setdefault(model, set())
                 seen.add(key)
-                if len(seen) < 2:
+                # If ANY key succeeded on this model (e.g. gemini-2.5-flash-lite), NEVER ban it globally!
+                if len(seen) < 2 or self._model_succeeded_keys.get(model):
                     return
             for combo, u in self._usage.items():
                 if combo[1] == model:

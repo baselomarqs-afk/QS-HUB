@@ -740,22 +740,42 @@ def test_zero_get_drawings_calls_and_streaming_vector_memory_budget(tmp_path):
     assert peak_bytes < 15 * 1024 * 1024, f"Streaming parser peak RAM too high: {peak_bytes / 1e6:.2f}MB"
 
 
-def test_key_manager_zero_quota_permanently_disables_dead_model():
-    """Fix #2: Gemini 429 quota_limit_value: 0 immediately disables (key, model) and bans model after 2 keys."""
-    from utils.key_manager import KeyManager, is_zero_quota_error
+def test_key_manager_zero_quota_isolates_restricted_keys_without_poisoning_healthy_keys():
+    """P0 Retest 5: Restricted free keys hitting 429 limit:0 MUST NOT poison healthy keys on active models."""
+    from utils.key_manager import KeyManager, ROTATION_MODELS, is_zero_quota_error
 
-    err = "429 RESOURCE_EXHAUSTED: quota_limit_value: 0 (limit: 0) for gemini-3.6-flash"
+    err = "429 RESOURCE_EXHAUSTED: quota_limit_value: 0 (limit: 0) for gemini-2.5-flash"
     assert is_zero_quota_error(err) is True
     assert is_zero_quota_error("429 Too Many Requests: RPM burst") is False
 
-    mgr = KeyManager(["key_a", "key_b", "key_c"])
-    mgr.mark_zero_quota("key_a", "gemini-3.6-flash")
-    assert mgr._usage[("key_a", "gemini-3.6-flash")]["permanent"] is True
-    assert mgr._usage[("key_c", "gemini-3.6-flash")]["permanent"] is False
+    mgr = KeyManager(["restricted_1", "restricted_2", "healthy_key"])
+    m0 = ROTATION_MODELS[0]
+    m1 = ROTATION_MODELS[1]
 
-    mgr.mark_zero_quota("key_b", "gemini-3.6-flash")
-    # After 2 distinct keys hit limit: 0, the entire model is permanently disabled for the day
-    assert mgr._usage[("key_c", "gemini-3.6-flash")]["permanent"] is True
+    # Healthy key succeeds on m0
+    mgr.mark_success(m0, key="healthy_key")
+
+    # Even if BOTH restricted_1 and restricted_2 hit limit:0 on m0, healthy_key MUST stay active!
+    mgr.mark_zero_quota("restricted_1", m0)
+    mgr.mark_zero_quota("restricted_2", m0)
+    assert mgr._usage[("restricted_1", m0)]["permanent"] is True
+    assert mgr._usage[("restricted_2", m0)]["permanent"] is True
+    assert mgr._usage[("healthy_key", m0)]["permanent"] is False
+
+    # When restricted_1 hits limit:0 on a 2nd model (m1), ONLY restricted_1 is disabled across all models
+    mgr.mark_zero_quota("restricted_1", m1)
+    assert all(mgr._usage[("restricted_1", m)]["permanent"] is True for m in ROTATION_MODELS)
+    assert mgr._usage[("healthy_key", m0)]["permanent"] is False
+    assert mgr._usage[("healthy_key", m1)]["permanent"] is False
+
+    # get_key_and_model() MUST immediately serve healthy_key on m0 (never 'All keys are in cooldown'!)
+    k, m = mgr.get_key_and_model()
+    assert k == "healthy_key"
+    assert m == m0
+
+    # 404 on restricted key must NOT ban m0 globally because healthy_key already succeeded on m0
+    mgr.mark_model_unavailable(m0, key="restricted_2")
+    assert mgr._usage[("healthy_key", m0)]["permanent"] is False
 
 
 def test_garbled_cad_text_routes_to_vision_classification():
@@ -1029,6 +1049,222 @@ def test_auth_refresh_issues_fresh_24h_token(monkeypatch):
     body = res.json()
     assert body["token"].startswith("42:user:0:")
     assert body["expires_in_seconds"] == 24 * 3600
+
+
+def test_retest5_p0_400_no_cooldown_and_partial_failure_never_marks_done(monkeypatch, tmp_path):
+    """P0 Retest 5: HTTP 400 payload error never cools down keys & retries without thinking_config;
+    >=40% Vision page failures raise EXTRACTION_INCOMPLETE instead of returning 'done'."""
+    from utils.key_manager import KeyManager, ROTATION_MODELS
+    import workflow.step3_extract as s3
+
+    # 1. HTTP 400 INVALID_ARGUMENT must retry without thinking_config and NEVER cool down or disable the key
+    import asyncio
+    mgr = KeyManager(["healthy_k1"])
+    call_configs = []
+
+    class _FakeModels:
+        def generate_content(self, model, contents, config=None):
+            call_configs.append(config)
+            if len(call_configs) == 1:
+                raise RuntimeError("400 INVALID_ARGUMENT: thinkingConfig not supported for this call")
+            resp = MagicMock()
+            resp.text = '{"total_floor_area": 210.0}'
+            return resp
+
+    fake_client = MagicMock()
+    fake_client.models = _FakeModels()
+
+    with patch("google.genai.Client", return_value=fake_client), \
+         patch("utils.key_manager.build_thinking_config", return_value="FAKE_THINK_CFG"):
+        raw = asyncio.run(
+            s3._ask_ai_with_retry(
+                b"\xff\xd8\xff\xe0img",
+                "extract",
+                mgr,
+                force_reextract=True,
+                use_thinking=True,
+            )
+        )
+
+    assert json.loads(raw) == {"total_floor_area": 210.0}
+    assert len(call_configs) == 2
+    assert call_configs[0] == "FAKE_THINK_CFG"
+    assert call_configs[1] is None
+    # Key must NOT have been rate-limited or permanently disabled
+    usage = mgr._usage[("healthy_k1", ROTATION_MODELS[0])]
+    assert usage["permanent"] is False
+    assert usage["exhausted"] is False
+
+    # 2. execute_project_extraction MUST fail with EXTRACTION_INCOMPLETE if >=40% of pages fail Vision
+    monkeypatch.setenv("TIDB_HOST", "")
+    db_file = str(tmp_path / "p0_incomplete.db")
+    from utils import db as db_mod
+    monkeypatch.setattr(db_mod, "_SQLITE_INITIALIZED", False)
+    orig_connect = sqlite3.connect
+
+    def _patched_connect(path, *args, **kwargs):
+        if str(path).endswith("qto_local.db"):
+            return orig_connect(db_file, *args, **kwargs)
+        return orig_connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", _patched_connect)
+    with db_mod.get_connection():
+        pass
+
+    import api.routers.extraction as ext_mod
+    proj_cache = tmp_path / "cache" / "777"
+    proj_cache.mkdir(parents=True, exist_ok=True)
+    for i in range(4):
+        (proj_cache / f"arch_page_{i}.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 50)
+    monkeypatch.setattr(ext_mod, "CACHE_ROOT", str(tmp_path / "cache"))
+
+    state = {
+        "project_id": 777,
+        "classified_pages": [
+            {"pdf": "architectural", "page_index": 0, "page_num": 1, "detected_type": "ground_floor_plan"},
+            {"pdf": "architectural", "page_index": 1, "page_num": 2, "detected_type": "first_floor_plan"},
+            {"pdf": "architectural", "page_index": 2, "page_num": 3, "detected_type": "schedules"},
+            {"pdf": "architectural", "page_index": 3, "page_num": 4, "detected_type": "elevations"},
+        ],
+    }
+    db_mod.safe_execute(
+        "INSERT INTO qto_active_projects (user_id, project_id, current_step, state_data) VALUES (1, 777, 3, %s)",
+        (json.dumps(state),),
+    )
+
+    # 3 out of 4 pages fail (75% >= 40%) -> MUST raise EXTRACTION_INCOMPLETE!
+    def _fake_extract(img, dtype, **kwargs):
+        if dtype == "ground_floor_plan":
+            return {"_ok": True, "drawing_type": dtype, "total_floor_area": 200.0}
+        return {"_ok": False, "_error": "Vision call failed after 18 attempts", "drawing_type": dtype}
+
+    monkeypatch.setattr("workflow.step3_extract.extract_page", _fake_extract)
+    with pytest.raises(ValueError, match="EXTRACTION_INCOMPLETE"):
+        ext_mod.execute_project_extraction(777, 1)
+
+
+def test_retest5_p1_generic_auto_classification_and_companion_slab_preservation():
+    """P1 Retest 5: Generic classification rules for UAE villas (no hardcoding) & slab+schedule preservation."""
+    from workflow.step2_classify import _classify_single
+    from api.routers.classification import _enrich_slab_and_beam_companion_rows
+
+    # 1. "FIRST FLOOR LAYOUT SLAB" + Beam Schedule -> slab_1st AND keeps BOTH slab_1st + beam_slab_schedule!
+    slab_txt = "GENERAL NOTES\nFIRST FLOOR LAYOUT SLAB\nSCHEDULE OF BEAMS\nB1 200x600 TOP BARS 3T16 STIRRUPS T8@150"
+    cls_slab = _classify_single(slab_txt, "structural")
+    assert cls_slab["detected_type"] == "slab_1st"
+
+    enriched_1 = _enrich_slab_and_beam_companion_rows(
+        [{"pdf": "structural", "page_index": 5, "page_num": 6, "detected_type": "slab_1st", "text_preview": slab_txt[:80]}],
+        ["", "", "", "", "", slab_txt],
+        project_id=99,
+    )
+    assert [r["detected_type"] for r in enriched_1] == ["slab_1st", "beam_slab_schedule"]
+
+    # Even if Vision labeled it ONLY beam_slab_schedule, companion enricher restores primary slab_1st too!
+    enriched_2 = _enrich_slab_and_beam_companion_rows(
+        [{"pdf": "structural", "page_index": 5, "page_num": 6, "detected_type": "beam_slab_schedule", "text_preview": slab_txt[:80]}],
+        ["", "", "", "", "", slab_txt],
+        project_id=99,
+    )
+    assert [r["detected_type"] for r in enriched_2] == ["slab_1st", "beam_slab_schedule"]
+
+    # 2. Area Calculation sheet -> unknown (NEVER ground_floor_plan)
+    assert _classify_single(
+        "GENERAL NOTES\nFLOOR AREA CALCULATION\nGROUND FLOOR AREA 245.50 M2\nFIRST FLOOR AREA 230.00 M2\nTOTAL BUILT-UP AREA 475.50 M2",
+        "architectural",
+    )["detected_type"] == "unknown"
+
+    # 3. Setting Out Plan (even with General Notes sidebar & Plot Coverage box) -> setting_out
+    assert _classify_single(
+        "GENERAL NOTES\nSETTING OUT LAYOUT\nPLOT COVERAGE ALLOWED 60%\nPLOT BOUNDARY 25.00m x 30.00m",
+        "architectural",
+    )["detected_type"] == "setting_out"
+
+    # 4. Pure Sections & Sectional Details -> unknown (NOT elevations); Exterior Elevations -> elevations
+    assert _classify_single(
+        "GENERAL NOTES\nSECTION A-A\nSECTION B-B\nCROSS SECTIONS\n+0.60 F.F.L +4.60 F.F.L +8.60 F.F.L",
+        "architectural",
+    )["detected_type"] == "unknown"
+    assert _classify_single(
+        "SECTIONAL DETAILS\nWALL SECTION DETAIL AT PARAPET & BALCONY",
+        "architectural",
+    )["detected_type"] == "unknown"
+    assert _classify_single(
+        "FRONT & REAR ELEVATIONS\n+0.60 F.F.L +4.60 F.F.L +8.60 F.F.L",
+        "architectural",
+    )["detected_type"] == "elevations"
+
+    # 5. Arch & Str Staircase Details -> staircase (NOT ground_floor_plan and NOT unknown)
+    assert _classify_single(
+        "STAIRCASE DETAILS\nGROUND FLOOR PLAN (STAIR)\nFIRST FLOOR PLAN (STAIR)\nSTAIR SECTION A-A",
+        "architectural",
+    )["detected_type"] == "staircase"
+    assert _classify_single(
+        "GENERAL NOTES\nTYPICAL RFT. DETAIL\nSTAIRCASE REINFORCEMENT DETAILS\nWAIST SLAB 200MM",
+        "structural",
+    )["detected_type"] == "staircase"
+
+    # 6. Door & Window Schedule -> schedules (NOT ground_floor_plan)
+    assert _classify_single(
+        "DOORS & WINDOWS\nLOCATION: GROUND FLOOR PLAN / FIRST FLOOR\nD1 1000x2200\nW1 2000x2400",
+        "architectural",
+    )["detected_type"] == "schedules"
+
+    # 7. Car Shade Roof Plan -> unknown (NOT roof_floor_plan)
+    assert _classify_single(
+        "CAR PARKING SHADE\nROOF PLAN & ELEVATION\nSTEEL COLUMNS 150x150",
+        "architectural",
+    )["detected_type"] == "unknown"
+
+
+def test_retest5_p2_crop_cache_key_and_force_reextract(tmp_path, monkeypatch):
+    """P2 Retest 5: LLM cache key incorporates crop images + thinking flag; force_reextract exposed on /extract/start."""
+    import asyncio
+    import workflow.step3_extract as s3
+    from utils.key_manager import KeyManager
+    from api.routers.extraction import RunExtractionReq
+
+    # RunExtractionReq defaults force_reextract=False and accepts True
+    req_default = RunExtractionReq(project_id=10)
+    req_force = RunExtractionReq(project_id=10, force_reextract=True)
+    assert req_default.force_reextract is False
+    assert req_force.force_reextract is True
+
+    import uuid
+    nonce = uuid.uuid4().hex
+    prompt_tag = f"p_footings_{nonce}"
+    mgr = KeyManager(["cache_test_key"])
+    call_count = {"n": 0}
+
+    class _FakeModels:
+        def generate_content(self, model, contents, config=None):
+            call_count["n"] += 1
+            resp = MagicMock()
+            resp.text = json.dumps({"call_num": call_count["n"]})
+            return resp
+
+    fake_client = MagicMock()
+    fake_client.models = _FakeModels()
+
+    with patch("google.genai.Client", return_value=fake_client), \
+         patch("utils.key_manager.build_thinking_config", return_value=None):
+        # 1. Base call (no crops, no thinking) -> miss (call #1)
+        r1 = json.loads(asyncio.run(s3._ask_ai_with_retry(b"\xff\xd8base_img", prompt_tag, mgr, extra_images=None, use_thinking=False)))
+        # 2. Exact same call -> cache HIT (still call #1)
+        r1_hit = json.loads(asyncio.run(s3._ask_ai_with_retry(b"\xff\xd8base_img", prompt_tag, mgr, extra_images=None, use_thinking=False)))
+        # 3. Same base image + Smart Table Crop -> cache MISS (call #2, NOT stale pre-crop cache!)
+        r2 = json.loads(asyncio.run(s3._ask_ai_with_retry(b"\xff\xd8base_img", prompt_tag, mgr, extra_images=[b"\xff\xd8crop_A"], use_thinking=False)))
+        # 4. Same crop + use_thinking=True -> cache MISS (call #3)
+        r3 = json.loads(asyncio.run(s3._ask_ai_with_retry(b"\xff\xd8base_img", prompt_tag, mgr, extra_images=[b"\xff\xd8crop_A"], use_thinking=True)))
+        # 5. Same crop + use_thinking=True + force_reextract=True -> bypasses cache (call #4)
+        r4 = json.loads(asyncio.run(s3._ask_ai_with_retry(b"\xff\xd8base_img", prompt_tag, mgr, force_reextract=True, extra_images=[b"\xff\xd8crop_A"], use_thinking=True)))
+
+    assert r1["call_num"] == 1
+    assert r1_hit["call_num"] == 1
+    assert r2["call_num"] == 2
+    assert r3["call_num"] == 3
+    assert r4["call_num"] == 4
+
 
 
 

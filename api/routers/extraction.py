@@ -34,6 +34,7 @@ _CLEANUP_TASKS: Dict[int, asyncio.Task] = {}
 
 class RunExtractionReq(BaseModel):
     project_id: int
+    force_reextract: bool = False
 
 from concurrent.futures import ThreadPoolExecutor
 from fastapi.responses import StreamingResponse
@@ -81,7 +82,7 @@ def _extraction_page_workers() -> int:
     return min(4, kc) if kc >= 3 else 1
 
 
-def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) -> Dict[str, Any]:
+def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, force_reextract: bool = False) -> Dict[str, Any]:
     """Run the complete Step 3 AI + OpenCV + vector extraction pipeline synchronously
     inside a worker thread (NEVER on the FastAPI asyncio event loop).
 
@@ -243,7 +244,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
                 image_path=img_path,
                 pdf_path=original_pdf_path,
                 internal_page_idx=internal_page_idx,
-                force_reextract=bool(previous_warnings),
+                force_reextract=bool(previous_warnings) or bool(force_reextract),
             )
 
             if dtype in ["ground_floor_plan", "first_floor_plan", "second_floor_plan", "roof_floor_plan", "setting_out"]:
@@ -313,9 +314,8 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
         finally:
             _release_memory()
 
-    # Incremental resume: reuse any already-succeeded (_ok == True) pages saved by a
-    # previous checkpointed run for the exact same (pdf, page_num, detected_type) key!
-    prev_results = state_data.get("extraction_results") or {}
+    # Incremental resume: reuse already-succeeded (_ok == True) pages UNLESS force_reextract=True
+    prev_results = {} if force_reextract else (state_data.get("extraction_results") or {})
     results = {}
     initial_args = []
     for p in ready:
@@ -379,12 +379,20 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
                     except Exception:
                         pass
 
-    # Never silently advance to Step 4 with all zeros when 0 pages succeeded!
+    # Never silently mark job Completed (100%) when pages failed widely due to API key / Vision errors!
     ok_pages = sum(1 for v in results.values() if isinstance(v, dict) and v.get("_ok"))
+    failed_entries = [v for v in results.values() if isinstance(v, dict) and v.get("_ok") is False]
+    failed_count = len(failed_entries)
     if len(results) == 0 or ok_pages == 0:
         raise ValueError(
-            "Extraction could not read any pages (0 successful pages). "
-            "Please re-upload your PDF drawings in Step 1 and try again."
+            "EXTRACTION_INCOMPLETE: Extraction could not read any pages (0 successful pages). "
+            "Please retry extraction (or re-upload your PDF drawings in Step 1)."
+        )
+    if failed_count >= max(2, int(len(results) * 0.40)):
+        sample_err = str(failed_entries[0].get("_error") or "Vision API error")[:160]
+        raise ValueError(
+            f"EXTRACTION_INCOMPLETE: {failed_count}/{len(results)} pages failed during AI Vision extraction "
+            f"({sample_err}). Click 'Run AI Takeoff Extraction' to resume — the {ok_pages} succeeded pages are already saved."
         )
 
     def _run_bounded(step_name: str, fn, timeout_s: float = 45.0):
@@ -720,7 +728,7 @@ async def start_extraction_job(req: RunExtractionReq, current_user: dict = Depen
 
     job_id = enqueue_job(
         "project_extraction",
-        {"project_id": req.project_id, "user_id": current_user["id"]},
+        {"project_id": req.project_id, "user_id": current_user["id"], "force_reextract": bool(req.force_reextract)},
         user_id=current_user["id"],
         project_id=req.project_id,
     )

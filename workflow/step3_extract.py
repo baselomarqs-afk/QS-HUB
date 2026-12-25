@@ -546,6 +546,10 @@ async def _ask_ai_with_retry(
     hasher = hashlib.md5()
     hasher.update(img_bytes)
     hasher.update(full_prompt.encode('utf-8'))
+    crop_list = [b for b in (extra_images or []) if isinstance(b, (bytes, bytearray)) and len(b) > 0][:2]
+    for cb in crop_list:
+        hasher.update(cb)
+    hasher.update(f"|think={int(bool(use_thinking))}:{thinking_budget}".encode('utf-8'))
     cache_key = hasher.hexdigest()
     
     if not force_reextract and os.path.exists(cache_file):
@@ -571,7 +575,6 @@ async def _ask_ai_with_retry(
     zero_quota_skips = 0
     transient_hits = 0
     mime_type = _detect_image_mime(img_bytes)
-    crop_list = [b for b in (extra_images or []) if isinstance(b, (bytes, bytearray)) and len(b) > 0][:2]
     prompt_with_crops = full_prompt
     if crop_list:
         prompt_with_crops += (
@@ -607,14 +610,18 @@ async def _ask_ai_with_retry(
                 try:
                     return client.models.generate_content(**call_kw)
                 except Exception as cfg_err:
-                    if think_cfg is not None and "thinking" in str(cfg_err).lower():
+                    err_s = str(cfg_err).lower()
+                    if think_cfg is not None and any(tok in err_s for tok in ("thinking", "400", "invalid_argument", "unknown name")):
                         call_kw.pop("config", None)
                         return client.models.generate_content(**call_kw)
                     raise
 
             resp = await asyncio.to_thread(_call_model)
             if hasattr(mgr, "mark_success"):
-                mgr.mark_success(current_model)
+                try:
+                    mgr.mark_success(current_model, key=current_key)
+                except TypeError:
+                    mgr.mark_success(current_model)
             raw = re.sub(r"```json|```", "", resp.text).strip()
             
             # Save to Cache
@@ -640,10 +647,18 @@ async def _ask_ai_with_retry(
         except Exception as e:
             last_err = str(e)
             low_err = last_err.lower()
+            print(f"[Gemini async err] model={current_model} key=...{str(current_key)[-6:]} err={last_err[:300]}")
+            is_bad_request = "400" in low_err or "invalid_argument" in low_err
             is_not_found = "404" in low_err or "no longer available" in low_err or "not found" in low_err
             is_zero_quota = is_zero_quota_error(last_err)
             is_overloaded = any(code in low_err for code in ("503", "unavailable", "high demand", "overloaded"))
             is_transient = is_overloaded or any(code in low_err for code in ("429", "resource_exhausted", "quota"))
+
+            if is_bad_request:
+                consecutive_failures += 1
+                if consecutive_failures >= 3:
+                    break
+                continue
 
             if is_not_found:
                 if hasattr(mgr, "mark_model_unavailable"):
@@ -652,8 +667,6 @@ async def _ask_ai_with_retry(
                 continue
 
             if is_zero_quota:
-                # Zero free-tier quota (limit: 0) will never succeed on retry; permanently disable
-                # this (key, model) and immediately jump to an active enabled model in 0ms!
                 if hasattr(mgr, "mark_zero_quota"):
                     mgr.mark_zero_quota(current_key, current_model)
                 else:
@@ -661,9 +674,10 @@ async def _ask_ai_with_retry(
                 zero_quota_skips += 1
                 continue
 
-            mgr.mark_rate_limited(current_key, current_model)
-            if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
-                mgr.mark_model_overloaded(current_model)
+            if is_transient:
+                mgr.mark_rate_limited(current_key, current_model)
+                if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
+                    mgr.mark_model_overloaded(current_model)
             consecutive_failures += 1
             
             if not is_transient:
@@ -1152,12 +1166,21 @@ Return ONLY this JSON structure (null for not found):
     os.makedirs(cache_dir, exist_ok=True)
     cache_file = os.path.join(cache_dir, "llm_cache.json")
     
+    _sync_thinking = (
+        drawing_type in COLUMN_TYPES
+        or drawing_type in SCHEDULE_TYPES
+        or drawing_type in BEAM_SLAB_SCHEDULE_TYPES
+        or force_reextract
+    )
     hasher = hashlib.md5()
     hasher.update(img_bytes)
     hasher.update(full_prompt.encode('utf-8'))
+    for cb in table_crops[:2]:
+        hasher.update(cb)
+    hasher.update(f"|think={int(bool(_sync_thinking))}:1024".encode('utf-8'))
     cache_key = hasher.hexdigest()
     
-    if os.path.exists(cache_file):
+    if not force_reextract and os.path.exists(cache_file):
         try:
             with _LLM_CACHE_LOCK:
                 with open(cache_file, "r", encoding="utf-8") as f:
@@ -1180,12 +1203,6 @@ Return ONLY this JSON structure (null for not found):
     zero_quota_skips = 0
     transient_hits = 0
     mime_type = _detect_image_mime(img_bytes)
-    _sync_thinking = (
-        drawing_type in COLUMN_TYPES
-        or drawing_type in SCHEDULE_TYPES
-        or drawing_type in BEAM_SLAB_SCHEDULE_TYPES
-        or force_reextract
-    )
     _sync_prompt = full_prompt
     if table_crops:
         _sync_prompt += (
@@ -1221,13 +1238,17 @@ Return ONLY this JSON structure (null for not found):
             try:
                 resp = client.models.generate_content(**call_kw)
             except Exception as cfg_err:
-                if think_cfg is not None and "thinking" in str(cfg_err).lower():
+                err_s = str(cfg_err).lower()
+                if think_cfg is not None and any(tok in err_s for tok in ("thinking", "400", "invalid_argument", "unknown name")):
                     call_kw.pop("config", None)
                     resp = client.models.generate_content(**call_kw)
                 else:
                     raise
             if hasattr(mgr, "mark_success"):
-                mgr.mark_success(current_model)
+                try:
+                    mgr.mark_success(current_model, key=current_key)
+                except TypeError:
+                    mgr.mark_success(current_model)
             raw  = re.sub(r"```json|```", "", resp.text).strip()
             data = json.loads(raw)
             
@@ -1317,10 +1338,18 @@ Return ONLY this JSON structure (null for not found):
         except Exception as e:
             last_err = str(e)
             low_err = last_err.lower()
+            print(f"[Gemini sync err] model={current_model} key=...{str(current_key)[-6:]} err={last_err[:300]}")
+            is_bad_request = "400" in low_err or "invalid_argument" in low_err
             is_not_found = "404" in low_err or "no longer available" in low_err or "not found" in low_err
             is_zero_quota = is_zero_quota_error(last_err)
             is_overloaded = any(code in low_err for code in ("503", "unavailable", "high demand", "overloaded"))
             is_transient = is_overloaded or any(code in low_err for code in ("429", "resource_exhausted", "quota"))
+
+            if is_bad_request:
+                consecutive_failures += 1
+                if consecutive_failures >= 3:
+                    break
+                continue
 
             if is_not_found:
                 if hasattr(mgr, "mark_model_unavailable"):
@@ -1336,9 +1365,10 @@ Return ONLY this JSON structure (null for not found):
                 zero_quota_skips += 1
                 continue
 
-            mgr.mark_rate_limited(current_key, current_model)
-            if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
-                mgr.mark_model_overloaded(current_model)
+            if is_transient:
+                mgr.mark_rate_limited(current_key, current_model)
+                if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
+                    mgr.mark_model_overloaded(current_model)
             consecutive_failures += 1
             
             if not is_transient:

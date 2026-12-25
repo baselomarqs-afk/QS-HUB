@@ -180,14 +180,18 @@ def run_cross_sheet_audit(
             try:
                 resp = client.models.generate_content(**call_kwargs)
             except Exception as cfg_err:
-                if think_cfg is not None and "thinking" in str(cfg_err).lower():
+                err_s = str(cfg_err).lower()
+                if think_cfg is not None and any(tok in err_s for tok in ("thinking", "400", "invalid_argument", "unknown name")):
                     call_kwargs.pop("config", None)
                     resp = client.models.generate_content(**call_kwargs)
                 else:
                     raise
 
             if hasattr(mgr, "mark_success"):
-                mgr.mark_success(model)
+                try:
+                    mgr.mark_success(model, key=api_key)
+                except TypeError:
+                    mgr.mark_success(model)
             raw = re.sub(r"```json|```", "", resp.text or "").strip()
             m_json = re.search(r"\{.*\}", raw, re.DOTALL)
             parsed = json.loads(m_json.group(0) if m_json else raw)
@@ -211,6 +215,11 @@ def run_cross_sheet_audit(
         except Exception as exc:
             err = str(exc)
             low = err.lower()
+            print(f"[CrossSheetAuditor err] model={model} key=...{str(api_key)[-6:]} err={err[:300]}")
+            if "400" in low or "invalid_argument" in low:
+                # NEVER cool down a healthy key on a 400 payload error
+                attempts += 1
+                continue
             if "404" in low or "not found" in low:
                 if hasattr(mgr, "mark_model_unavailable"):
                     mgr.mark_model_unavailable(model, key=api_key)
@@ -221,7 +230,8 @@ def run_cross_sheet_audit(
                     mgr.mark_zero_quota(api_key, model)
                 zero_skips += 1
                 continue
-            mgr.mark_rate_limited(api_key, model)
+            if any(k in low for k in ("429", "503", "unavailable", "resource_exhausted", "overloaded", "quota")):
+                mgr.mark_rate_limited(api_key, model)
             attempts += 1
             time.sleep(0.5)
 

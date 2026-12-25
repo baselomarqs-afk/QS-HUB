@@ -246,6 +246,9 @@ def _process_project_extraction(payload: dict, progress_cb=None) -> dict:
     from api.routers.extraction import execute_project_extraction
     project_id = int(payload["project_id"])
     user_id = int(payload["user_id"])
+    force_reextract = bool(payload.get("force_reextract", False))
+    if force_reextract:
+        return execute_project_extraction(project_id, user_id, progress_cb=progress_cb, force_reextract=True)
     return execute_project_extraction(project_id, user_id, progress_cb=progress_cb)
 
 

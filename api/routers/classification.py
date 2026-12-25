@@ -23,10 +23,98 @@ class SaveClassificationReq(BaseModel):
     project_id: int
     classified_pages: List[Dict[str, Any]]
 
+def _enrich_slab_and_beam_companion_rows(classified: list[dict], str_texts: list[str], project_id: int) -> list[dict]:
+    """Ensure every structural slab sheet that also contains a Beam Schedule table ALWAYS
+    keeps BOTH its primary slab row (slab_1st / slab_2nd / roof_slab) AND a companion
+    beam_slab_schedule row (fixes Train 3 P4-P7 & Train 9 Str P6 losing slab_1st!)."""
+    import re as _re
+    _beam_sched_re = _re.compile(
+        r"\b(?:SCHEDULE\s+(?:OF|FOR)\s+(?:SIMPLE\s+AND\s+CONT\w*\s+)?BEAMS?|BEAMS?\s+SCHEDULE|"
+        r"BEAM\s*(?:&|AND|/)\s*SLAB\s+SCHEDULE|BEAM\s+MARK|TOP\s+BARS?\b.*?\bSTIRRUPS?)\b",
+        _re.IGNORECASE | _re.DOTALL,
+    )
+    _roof_slab_re = _re.compile(
+        r"\b(?:ROOF\s+(?:FLOOR\s+)?(?:LAYOUT\s+)?SLAB|UPPER\s+ROOF\s+SLAB|ROOF\s+FRAMING\s+PLAN)\b",
+        _re.IGNORECASE,
+    )
+    _slab_2nd_re = _re.compile(
+        r"\b(?:(?:2ND|SECOND)\s+(?:FLOOR\s+)?(?:LAYOUT\s+)?SLAB|(?:2ND|SECOND)\s+FLOOR\s+FRAMING)\b",
+        _re.IGNORECASE,
+    )
+    _slab_1st_re = _re.compile(
+        r"\b(?:(?:1ST|FIRST|F\.?)\s*FLOOR\s+(?:LAYOUT\s+)?SLAB|(?:1ST|FIRST)\s+(?:LAYOUT\s+)?SLAB|"
+        r"G\.?\s*FLOOR\s+(?:LAYOUT\s+)?SLAB|GROUND\s+FLOOR\s+COVERING\s+SLAB|"
+        r"(?:1ST|FIRST)\s+FLOOR\s+FRAMING|SLAB\s*&\s*BEAM\s+PLAN)\b",
+        _re.IGNORECASE,
+    )
+
+    existing_bs_pages = {
+        int(p.get("page_index", -1)) for p in classified
+        if p.get("pdf") == "structural" and p.get("detected_type") == "beam_slab_schedule"
+    }
+    existing_slab_pages = {
+        int(p.get("page_index", -1)) for p in classified
+        if p.get("pdf") == "structural" and p.get("detected_type") in ("slab_1st", "slab_2nd", "roof_slab")
+    }
+
+    enriched = []
+    for p in classified:
+        pidx = int(p.get("page_index", -1))
+        raw_txt = str_texts[pidx] if 0 <= pidx < len(str_texts) else (p.get("text_preview") or "")
+        # Symmetric guard: if a slab+schedule sheet was labeled ONLY as beam_slab_schedule
+        # (e.g. via Vision or fallback), restore its primary slab row BEFORE the companion row!
+        if (
+            p.get("pdf") == "structural"
+            and p.get("detected_type") == "beam_slab_schedule"
+            and pidx not in existing_slab_pages
+            and raw_txt
+        ):
+            slab_type = None
+            if _roof_slab_re.search(raw_txt):
+                slab_type = "roof_slab"
+            elif _slab_2nd_re.search(raw_txt):
+                slab_type = "slab_2nd"
+            elif _slab_1st_re.search(raw_txt):
+                slab_type = "slab_1st"
+            if slab_type:
+                existing_slab_pages.add(pidx)
+                enriched.append({
+                    "pdf": "structural",
+                    "page_index": pidx,
+                    "page_num": pidx + 1,
+                    "text_preview": p.get("text_preview", ""),
+                    "image_url": p.get("image_url", f"/cache/{project_id}/str_page_{pidx}.jpg"),
+                    "detected_type": slab_type,
+                    "auto_detected_type": slab_type,
+                    "confidence": "high",
+                    "items": PAGE_ITEMS_MAP.get(slab_type, {}).get("extract_items", []),
+                })
+
+        enriched.append(p)
+
+        if p.get("pdf") == "structural" and p.get("detected_type") in ("slab_1st", "slab_2nd", "roof_slab"):
+            if pidx in existing_bs_pages:
+                continue
+            has_table = bool(p.get("has_beam_schedule")) or bool(_beam_sched_re.search(raw_txt or ""))
+            if has_table:
+                existing_bs_pages.add(pidx)
+                enriched.append({
+                    "pdf": "structural",
+                    "page_index": pidx,
+                    "page_num": pidx + 1,
+                    "text_preview": p.get("text_preview", ""),
+                    "image_url": p.get("image_url", f"/cache/{project_id}/str_page_{pidx}.jpg"),
+                    "detected_type": "beam_slab_schedule",
+                    "auto_detected_type": "beam_slab_schedule",
+                    "confidence": "high",
+                    "items": PAGE_ITEMS_MAP.get("beam_slab_schedule", {}).get("extract_items", []),
+                })
+    return enriched
+
+
 def execute_project_classification(project_id: int, user_id: int, progress_cb=None) -> Dict[str, Any]:
     """Run Step 2 hybrid text + AI Vision classification cleanly inside a worker thread
     (prevents HTTP 502/504 proxy timeouts on large 20-40 page scanned PDFs)."""
-    import re as _re
     from pdf_engine.pdf_loader import extract_page_text, release_memory
 
     def _emit(prog: int, msg: str):
@@ -67,11 +155,6 @@ def execute_project_classification(project_id: int, user_id: int, progress_cb=No
         arch_texts = state_data.get("arch_texts") or []
 
     classified = []
-    _beam_sched_re = _re.compile(
-        r"\b(?:SCHEDULE\s+(?:OF|FOR)\s+(?:SIMPLE\s+AND\s+CONT\w*\s+)?BEAMS?|BEAMS?\s+SCHEDULE|"
-        r"BEAM\s*(?:&|AND|/)\s*SLAB\s+SCHEDULE|BEAM\s+MARK|TOP\s+BARS?\b.*?\bSTIRRUPS?)\b",
-        _re.IGNORECASE | _re.DOTALL,
-    )
 
     for i, txt in enumerate(str_texts):
         cls_info = _classify_single(txt, "structural")
@@ -101,35 +184,8 @@ def execute_project_classification(project_id: int, user_id: int, progress_cb=No
     _emit(15, f"Analyzing {len(classified)} pages with AI Vision...")
     classified = classify_pages_hybrid(classified, project_cache, state_data=state_data, progress_cb=progress_cb)
 
-    # Auto-attach companion `beam_slab_schedule` row AFTER both text & Vision classification
-    # whenever a slab sheet ALSO contains a beam schedule table (fixes Train 3 P4-P7 & Train 9 P6-P7).
-    existing_bs_pages = {
-        p.get("page_index") for p in classified
-        if p.get("pdf") == "structural" and p.get("detected_type") == "beam_slab_schedule"
-    }
-    enriched = []
-    for p in classified:
-        enriched.append(p)
-        if p.get("pdf") == "structural" and p.get("detected_type") in ("slab_1st", "slab_2nd", "roof_slab"):
-            pidx = int(p.get("page_index", -1))
-            if pidx in existing_bs_pages:
-                continue
-            raw_txt = str_texts[pidx] if 0 <= pidx < len(str_texts) else ""
-            has_table = bool(p.get("has_beam_schedule")) or bool(_beam_sched_re.search(raw_txt or ""))
-            if has_table:
-                existing_bs_pages.add(pidx)
-                enriched.append({
-                    "pdf": "structural",
-                    "page_index": pidx,
-                    "page_num": pidx + 1,
-                    "text_preview": p.get("text_preview", ""),
-                    "image_url": p.get("image_url", f"/cache/{project_id}/str_page_{pidx}.jpg"),
-                    "detected_type": "beam_slab_schedule",
-                    "auto_detected_type": "beam_slab_schedule",
-                    "confidence": "high",
-                    "items": PAGE_ITEMS_MAP.get("beam_slab_schedule", {}).get("extract_items", []),
-                })
-    classified = enriched
+    # Auto-attach companion `beam_slab_schedule` AND guarantee primary slab row is NEVER dropped
+    classified = _enrich_slab_and_beam_companion_rows(classified, str_texts, project_id)
 
     state_data["classified_pages"] = classified
     state_data["current_step"] = 2
