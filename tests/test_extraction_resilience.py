@@ -1267,5 +1267,236 @@ def test_retest5_p2_crop_cache_key_and_force_reextract(tmp_path, monkeypatch):
     assert r4["call_num"] == 4
 
 
+def test_retest6_p0_calculate_and_excel_export_preserve_real_project_id_without_shared_row(monkeypatch, tmp_path):
+    """Retest 6 P0 #1: calculate -> export/excel updates the REAL qto_projects row (never a shared fallback row)
+    and GET /api/workflow/export/excel?project_id=<real_id> succeeds (HTTP 200) for every project."""
+    monkeypatch.setenv("TIDB_HOST", "")
+    db_file = str(tmp_path / "export_pid_test.db")
+    from utils import db as db_mod
+    monkeypatch.setattr(db_mod, "_SQLITE_INITIALIZED", False)
+    orig_connect = sqlite3.connect
+
+    def _patched_connect(path, *args, **kwargs):
+        if str(path).endswith("qto_local.db"):
+            return orig_connect(db_file, *args, **kwargs)
+        return orig_connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", _patched_connect)
+    with db_mod.get_connection():
+        pass
+
+    from fastapi.testclient import TestClient
+    from api.main import app
+    from api.auth import get_current_user
+
+    fake_user = {"id": 55, "email": "qs@test.ae", "name": "QS", "role": "admin"}
+    app.dependency_overrides[get_current_user] = lambda: fake_user
+    try:
+        # Seed TWO distinct projects in qto_projects + qto_active_projects WITHOUT project_id/project_name in state_data
+        for pid, pname, gf_a in ((501, "Villa Alpha", 220.0), (502, "Villa Beta", 310.0)):
+            db_mod.safe_execute(
+                "INSERT INTO qto_projects (id, user_id, name, date, boq_data, state_data, current_step) VALUES (%s, %s, %s, '2026-12-26', '{}', '{}', 1)",
+                (pid, 55, pname),
+            )
+            init_state = {
+                "confirmed_auto_data": {
+                    "longest_length": 18.0,
+                    "longest_width": 14.0,
+                    "gf_area": gf_a,
+                    "ext_perimeter": 64.0,
+                    "roof_slab_area": gf_a,
+                    "plot_area": 600.0,
+                    "floors": {"gf": {"area": gf_a, "ext_perimeter": 64.0}, "1f": {"area": gf_a, "ext_perimeter": 64.0}},
+                    "schedules": {"foundation": {"footings": [{"mark": "F1", "width": 2.0, "length": 2.0, "depth": 0.5, "count": 12}]}},
+                    "openings": {"totals": {"door_count": 16, "window_area": 55.0}},
+                }
+            }
+            db_mod.safe_execute(
+                "INSERT INTO qto_active_projects (user_id, project_id, current_step, state_data) VALUES (%s, %s, 5, %s)",
+                (55, pid, json.dumps(init_state)),
+            )
+
+        client = TestClient(app)
+        for pid, pname in ((501, "Villa Alpha"), (502, "Villa Beta")):
+            r_calc = client.post("/api/workflow/calculate", json={"project_id": pid, "num_floors": 2})
+            assert r_calc.status_code == 200, r_calc.text
+            assert r_calc.json()["project_id"] == pid
+
+            r_exp = client.get(f"/api/workflow/export/excel?project_id={pid}")
+            assert r_exp.status_code == 200, r_exp.text
+            assert r_exp.content[:2] == b"PK"  # valid xlsx zip
+
+        # Verify NO fallback "Villa Project" row was created and both real rows kept their own names & step=6
+        df_all = db_mod.safe_query("SELECT id, name, current_step FROM qto_projects WHERE user_id=55 ORDER BY id")
+        assert list(df_all["id"]) == [501, 502]
+        assert list(df_all["name"]) == ["Villa Alpha", "Villa Beta"]
+        assert list(df_all["current_step"]) == [6, 6]
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_retest6_p0_broken_gf_area_never_caps_valid_slabs_columns_and_merges_footings_doors():
+    """Retest 6 P0 #2:
+    (a) Broken ~33 m² gf_area (Train 8) MUST NOT cap valid 136-173 m² structural slabs or 21 m³ columns.
+    (b) Valid 14.8 x 14.15 m structural bbox (Train 9) MUST NOT shrink to 13.14 x 12.57; multi-sheet
+        footings merge by mark; 25 real plan doors beat 10 under-read schedule doors; AD1 counted."""
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.project_boq_bridge import compute_all_quantities
+
+    # Case A: Train 8 failure mode — broken single-room 6.28 x 6.18 / 32.99 m² GF vs 136 m² 1F & 173 m² Roof slabs
+    state_t8 = {
+        "num_floors": 2,
+        "extraction_results": {
+            "arch_p1_gf": {
+                "_ok": True, "drawing_type": "ground_floor_plan",
+                "overall_length_m": 6.28, "overall_width_m": 6.18,
+                "total_floor_area": 32.99, "ext_perimeter": 24.92,
+            },
+            "str_p2_slab_1st": {
+                "_ok": True, "drawing_type": "slab_1st",
+                "slab_area": 136.0, "slab_thickness": 0.25,
+                "beams": [{"mark": "B1", "width": 0.2, "depth": 0.6, "length": 40.0, "count": 1}],
+            },
+            "str_p3_roof_slab": {
+                "_ok": True, "drawing_type": "roof_slab",
+                "slab_area": 173.0, "slab_thickness": 0.25,
+                "beams": [{"mark": "RB1", "width": 0.2, "depth": 0.6, "length": 35.0, "count": 1}],
+            },
+            "str_p4_cols": {
+                "_ok": True, "drawing_type": "upper_columns",
+                "columns": [{"mark": "C1", "width_m": 0.25, "length_m": 0.70, "count_gf": 15, "count_1f": 15}],
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state_t8)
+    cad8 = state_t8["confirmed_auto_data"]
+    assert cad8["gf_area"] >= 136.0
+    assert cad8["longest_length"] >= 11.0
+    assert cad8["ext_perimeter"] >= 45.0
+    assert "gf_area" in cad8["field_warnings"]
+
+    res8, _ = compute_all_quantities({
+        "structural_levels": 2,
+        "longest_length": cad8["longest_length"],
+        "longest_width": cad8["longest_width"],
+        "gf_area": cad8["gf_area"],
+        "ext_perimeter": cad8["ext_perimeter"],
+        "roof_slab_area": cad8["roof_slab_area"],
+        "floors": cad8["floors"],
+        "walls": cad8["walls"],
+        "schedules": cad8["schedules"],
+        "openings": cad8["openings"],
+    })
+    assert res8["slab_concrete_roof"] >= 40.0   # 173 * 0.25 = 43.25 m³ (NOT crushed to 9.9 m³!)
+    assert res8["roof_waterproofing"] >= 180.0  # 173 * 1.2 = 207.6 m² (NOT crushed to 47.5 m²!)
+    assert res8["slab_on_grade"] >= 14.0        # NOT crushed to 3.63 m³!
+    assert (res8["col_gf_to_1st"] + res8["col_1st_to_2nd"]) >= 20.0  # NOT crushed to 6.58 m³!
+
+    # Case B: Train 9 failure mode — 14.8 x 14.15 bbox vs 132.14 under-read GF, 2 foundation sheets, 25 vector doors + AD1
+    state_t9 = {
+        "num_floors": 2,
+        "extraction_results": {
+            "str_p1_fnd_a": {
+                "_ok": True, "drawing_type": "foundations",
+                "longest_length": 14.8, "longest_width": 14.15,
+                "footings": [{"mark": "F1", "width": 2.0, "length": 2.0, "depth": 0.6, "count": 12}],
+            },
+            "str_p2_fnd_b": {
+                "_ok": True, "drawing_type": "foundations",
+                "footings": [{"mark": "CF1", "width": 2.2, "length": 4.0, "depth": 0.7, "count": 4}],
+            },
+            "arch_p1_gf": {
+                "_ok": True, "drawing_type": "ground_floor_plan",
+                "total_floor_area": 132.14, "ext_perimeter": 54.0,
+            },
+            "arch_p2_1f": {
+                "_ok": True, "drawing_type": "first_floor_plan",
+                "total_floor_area": 210.0, "ext_perimeter": 58.0,
+            },
+            "arch_p3_sched": {
+                "_ok": True, "drawing_type": "schedules",
+                "doors": [
+                    {"mark": "D1", "width_mm": 1000, "height_mm": 2200, "count": 5},
+                    {"mark": "AD1", "width_mm": 1200, "height_mm": 2200, "count": 5},
+                ],
+            },
+        },
+        "_vector_openings": {
+            "_ok": True,
+            "doors": [
+                {"mark": "D1", "width_m": 1.0, "height_m": 2.2, "count": 15},
+                {"mark": "AD1", "width_m": 1.2, "height_m": 2.2, "count": 10},
+            ],
+            "windows": [],
+            "totals": {"door_count": 25, "window_area": 0.0},
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state_t9)
+    cad9 = state_t9["confirmed_auto_data"]
+    f_marks = {f["mark"] for f in cad9["schedules"]["foundation"]["footings"]}
+    assert f_marks == {"F1", "CF1"}  # Both foundation sheets merged!
+    assert cad9["openings"]["totals"]["door_count"] == 25  # Real 25 plan doors kept (not dropped for 10!)
+    assert cad9["longest_length"] == 14.8 and cad9["longest_width"] == 14.15
+
+    res9, _ = compute_all_quantities({
+        "structural_levels": 2,
+        "longest_length": cad9["longest_length"],
+        "longest_width": cad9["longest_width"],
+        "gf_area": cad9["gf_area"],
+        "ext_perimeter": cad9["ext_perimeter"],
+        "floors": cad9["floors"],
+        "walls": cad9["walls"],
+        "schedules": cad9["schedules"],
+        "openings": cad9["openings"],
+    })
+    assert res9["door_openings"] == 25.0  # Includes AD1 (NOT skipped by startswith("A")!)
+    assert res9["foundation_concrete"] == round(12 * 2 * 2 * 0.6 + 4 * 2.2 * 4 * 0.7, 2)
+
+
+def test_retest6_p1_generic_classification_all_six_cases():
+    """Retest 6 P1: Generic UAE villa auto-classification rules for standard structural details,
+    setting/pavement layouts, compound walls, area calculations, affection plans, and kerb & interlocking."""
+    from workflow.step2_classify import _classify_single
+
+    # 1. Standard structural typical details -> unknown (NEVER foundations!)
+    assert _classify_single(
+        "STANDARD STRUCTURAL-1\nTYPICAL FOOTING DETAILS\nTYPICAL COLUMN DETAILS\nISOLATED FOOTING SECTION",
+        "structural",
+    )["detected_type"] == "unknown"
+
+    # 2. Setting Layout / Pavement Section -> setting_out (NEVER elevations!)
+    assert _classify_single(
+        "SETTING LAYOUT\nPAVEMENT SECTION\nF.F.L +0.60 ROAD LEVEL +0.00 GATE LEVEL +0.15",
+        "architectural",
+    )["detected_type"] == "setting_out"
+
+    # 3. Standalone Compound Wall Layout -> unknown (NEVER setting_out!)
+    assert _classify_single(
+        "COMPOUND WALL LAYOUT\nBOUNDARY WALL ELEVATION & SECTION\nMAIN GATE DETAIL",
+        "architectural",
+    )["detected_type"] == "unknown"
+
+    # 4. Area Calculation sheet even with room labels -> unknown (NEVER ground_floor_plan!)
+    assert _classify_single(
+        "AREA CALCULATION\nGROUND FLOOR PLAN AREA\nMAJLIS LIVING KITCHEN BEDROOM BATHROOM\nTOTAL BUILT-UP AREA 440.00 M2",
+        "architectural",
+    )["detected_type"] == "unknown"
+
+    # 5. Affection Plan / Setting Layout -> setting_out (NEVER unknown!)
+    assert _classify_single(
+        "GENERAL NOTES\nAFFECTION PLAN\nPLOT BOUNDARY 30.00M x 30.00M",
+        "architectural",
+    )["detected_type"] == "setting_out"
+
+    # 6. Kerb & Interlocking Site Plan -> setting_out (NEVER ground_floor_plan!)
+    assert _classify_single(
+        "KERB & INTERLOCKING\nPROPOSED GROUND FLOOR OUTLINE\nINTERLOCKING PAVEMENT LAYOUT",
+        "architectural",
+    )["detected_type"] == "setting_out"
+
+
+
 
 

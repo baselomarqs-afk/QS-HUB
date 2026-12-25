@@ -127,6 +127,48 @@ class SaveReviewReq(BaseModel):
     project_id: int
     boq_items: List[Dict[str, Any]]
 
+def _resolve_project_identity(user_id: int, req_project_id: int, state_data: dict) -> tuple[int, str]:
+    """Always bind calculation/review/export state to the real active project_id & name
+    from qto_projects so save_project NEVER falls back to or overwrites a shared 'Villa Project' row."""
+    target_pid = int(req_project_id)
+    p_name = str(state_data.get("project_name") or "").strip()
+    if not p_name or p_name == "Villa Project":
+        try:
+            df_p = safe_query(
+                "SELECT name FROM qto_projects WHERE id=%s AND user_id=%s",
+                (target_pid, user_id),
+            )
+            if not df_p.empty and df_p.iloc[0]["name"]:
+                p_name = str(df_p.iloc[0]["name"]).strip()
+        except Exception:
+            pass
+    if not p_name:
+        p_name = f"Villa Project #{target_pid}"
+    state_data["project_id"] = target_pid
+    state_data["project_name"] = p_name
+    return target_pid, p_name
+
+
+def _load_export_state(user_id: int, project_id: int, proj_state_json: str | None) -> dict:
+    """Load state_data for export from qto_projects, falling back cleanly to qto_active_projects
+    if qto_projects.state_data is empty or stale."""
+    state_data = json.loads(proj_state_json) if proj_state_json else {}
+    confirmed = state_data.get("confirmed_auto_data") or {}
+    if not confirmed.get("gf_area") or not state_data.get("boq_items"):
+        df_act = safe_query(
+            "SELECT state_data FROM qto_active_projects WHERE user_id=%s AND project_id=%s",
+            (user_id, project_id),
+        )
+        if not df_act.empty and df_act.iloc[0]["state_data"]:
+            try:
+                act_state = json.loads(df_act.iloc[0]["state_data"])
+                if act_state.get("confirmed_auto_data") or act_state.get("boq_items"):
+                    state_data = act_state
+            except Exception:
+                pass
+    return state_data
+
+
 @router.post("/calculate")
 async def calculate_boq(req: RunCalculationReq, current_user: dict = Depends(get_current_user)):
     df_state = safe_query("SELECT state_data FROM qto_active_projects WHERE user_id=%s AND project_id=%s", (current_user["id"], req.project_id))
@@ -238,26 +280,20 @@ async def calculate_boq(req: RunCalculationReq, current_user: dict = Depends(get
     state_data["boq_meta"] = meta
     state_data["current_step"] = 6
     
+    # Save project to user's history under the REAL req.project_id (never a shared fallback row!)
+    from engine.project_history import save_project
+    target_pid, p_name = _resolve_project_identity(current_user["id"], req.project_id, state_data)
+    boq_payload = {"items": [item for item in boq_items if not item.get("_is_header")]}
+    pid = save_project(p_name, boq_payload, current_user["id"], state_data, 6, target_pid) or target_pid
+    state_data["project_id"] = pid
+
     state_json = json.dumps(state_data, ensure_ascii=False, default=str)
     safe_execute(
         "UPDATE qto_active_projects SET current_step=6, state_data=%s WHERE user_id=%s AND project_id=%s",
         (state_json, current_user["id"], req.project_id)
     )
-    
-    # Save project to user's history
-    from engine.project_history import save_project
-    p_name = state_data.get("project_name", "Villa Project")
-    boq_payload = {"items": [item for item in boq_items if not item.get("_is_header")]}
-    pid = save_project(p_name, boq_payload, current_user["id"], state_data, 6, state_data.get("project_id"))
-    state_data["project_id"] = pid
-    
-    state_json = json.dumps(state_data, ensure_ascii=False, default=str)
-    safe_execute(
-        "UPDATE qto_active_projects SET state_data=%s WHERE user_id=%s AND project_id=%s",
-        (state_json, current_user["id"], req.project_id)
-    )
 
-    rev_no = _save_boq_revision(req.project_id, current_user["id"], boq_items, "Engineering Calculation")
+    rev_no = _save_boq_revision(target_pid, current_user["id"], boq_items, "Engineering Calculation")
     
     return {
         "boq_items": boq_items,
@@ -277,19 +313,18 @@ async def save_review(req: SaveReviewReq, current_user: dict = Depends(get_curre
     state_data["boq_items"] = req.boq_items
     state_data["current_step"] = 8
     
+    from engine.project_history import save_project
+    target_pid, p_name = _resolve_project_identity(current_user["id"], req.project_id, state_data)
     # Save back to database
     state_json = json.dumps(state_data, ensure_ascii=False, default=str)
     safe_execute(
         "UPDATE qto_active_projects SET current_step=8, state_data=%s WHERE user_id=%s AND project_id=%s",
         (state_json, current_user["id"], req.project_id)
     )
-    
-    from engine.project_history import save_project
-    p_name = state_data.get("project_name", "Villa Project")
     boq_payload = {"items": [item for item in req.boq_items if not item.get("_is_header")]}
-    save_project(p_name, boq_payload, current_user["id"], state_data, 8, state_data.get("project_id"))
+    save_project(p_name, boq_payload, current_user["id"], state_data, 8, target_pid)
 
-    rev_no = _save_boq_revision(req.project_id, current_user["id"], req.boq_items, "Reviewed & Confirmed")
+    rev_no = _save_boq_revision(target_pid, current_user["id"], req.boq_items, "Reviewed & Confirmed")
     
     return {"message": "Review quantities saved successfully.", "rev_no": rev_no}
 
@@ -350,14 +385,15 @@ async def restore_boq_revision(rev_id: int, project_id: int, current_user: dict 
         )
         try:
             from engine.project_history import save_project
+            target_pid, p_name = _resolve_project_identity(current_user["id"], project_id, state_data)
             boq_payload = {"items": [it for it in restored_items if not it.get("_is_header")]}
             save_project(
-                state_data.get("project_name", "Villa Project"),
+                p_name,
                 boq_payload,
                 current_user["id"],
                 state_data,
                 int(state_data.get("current_step") or 6),
-                state_data.get("project_id"),
+                target_pid,
             )
         except Exception:
             pass
@@ -392,9 +428,9 @@ async def export_excel(project_id: int, background_tasks: BackgroundTasks, curre
         
     proj = df_project.iloc[0]
     p_name = proj["name"]
-    
-    # Load boq_items from state_data
-    state_data = json.loads(proj["state_data"]) if proj["state_data"] else {}
+
+    # Load boq_items from qto_projects.state_data (falling back to qto_active_projects if needed)
+    state_data = _load_export_state(current_user["id"], project_id, proj["state_data"])
     validate_critical_inputs_for_export(state_data)
     
     items = state_data.get("boq_items") or []
@@ -444,7 +480,7 @@ async def export_pdf(project_id: int, background_tasks: BackgroundTasks, current
         
     proj = df_project.iloc[0]
     p_name = proj["name"]
-    state_data = json.loads(proj["state_data"]) if proj["state_data"] else {}
+    state_data = _load_export_state(current_user["id"], project_id, proj["state_data"])
     validate_critical_inputs_for_export(state_data)
     
     items = state_data.get("boq_items") or []

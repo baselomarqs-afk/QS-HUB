@@ -384,18 +384,20 @@ def _finishes_from_rooms(data: dict) -> dict:
     
     summed_rooms_area = total_area
     
-    # Priority: If an explicit floor area was found in a Calculation Sheet, use it.
-    explicit_area = data.get("area_m2")
+    # Priority: If an explicit printed floor area was found on the drawing, use it.
+    explicit_area = data.get("printed_floor_area_m2") or data.get("area_m2")
     if explicit_area is not None:
         try:
-            total_area = float(explicit_area)
+            _ea = float(explicit_area)
+            if _ea > 0:
+                total_area = _ea
         except (TypeError, ValueError):
             pass
-    else:
+    if total_area <= 0 or (L and W):
         # The AI frequently misses corridors and unmarked spaces.
-        # If L and W are present, L * W is a much safer upper bound for area.
-        # We assume ~85% of the bounding box is the actual floor plate.
-        if L and W:
+        # If L and W are present (full building footprint), L * W * 0.85 is a safer bound
+        # than a partial room sum (never below summed rooms, and preserves explicit printed BUA).
+        if L and W and not explicit_area:
             bounding_area = L * W * 0.85
             total_area = max(summed_rooms_area, bounding_area)
 
@@ -465,15 +467,16 @@ def _normalize_units(data: dict) -> dict:
         if data.get(k) is not None:
             data[k] = _to_m(data[k], thr)
             
-    # CRITICAL: A villa building footprint can NEVER be < 5 meters.
-    # If the AI hallucinates a footing size (e.g. 1.28m) as the overall length, nuke it.
+    # CRITICAL: A UAE villa overall building footprint dimension is NEVER a single 5-7m room!
+    # If the AI hallucinates a footing or single room (e.g. 6.28m) as overall length/width, clear it
+    # so cross-validation against structural layouts heals it cleanly.
     for k in ["longest_length", "longest_width", "overall_length_m", "overall_width_m"]:
         if data.get(k) is not None:
             try:
                 val = float(data[k])
-                if val > 0 and val < 5.0:
+                if 0 < val < 7.5:
                     data[k] = 0.0
-            except:
+            except Exception:
                 pass
                 
     for f in data.get("footings", []) or []:

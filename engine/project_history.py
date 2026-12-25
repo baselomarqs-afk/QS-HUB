@@ -19,9 +19,19 @@ def save_project(project_name: str, boq_data: Dict, user_id: int | None = None, 
             with conn.cursor() as cur:
                 if project_id:
                     cur.execute(
-                        "UPDATE qto_projects SET name = %s, date = %s, boq_data = %s, state_data = %s, current_step = %s WHERE id = %s AND user_id = %s",
-                        (project_name, date_str, boq_json, state_json, current_step, project_id, user_id or 0)
+                        "SELECT id FROM qto_projects WHERE id = %s AND user_id = %s",
+                        (project_id, user_id or 0),
                     )
+                    if cur.fetchone() is not None:
+                        cur.execute(
+                            "UPDATE qto_projects SET name = %s, date = %s, boq_data = %s, state_data = %s, current_step = %s WHERE id = %s AND user_id = %s",
+                            (project_name, date_str, boq_json, state_json, current_step, project_id, user_id or 0)
+                        )
+                    else:
+                        cur.execute(
+                            "INSERT INTO qto_projects (id, user_id, name, date, boq_data, state_data, current_step) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                            (project_id, user_id or 0, project_name, date_str, boq_json, state_json, current_step),
+                        )
                     ret_id = project_id
                 else:
                     cur.execute(

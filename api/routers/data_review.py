@@ -27,12 +27,38 @@ def reconstruct_project_inputs(state_data: dict):
             continue
             
         if dtype == "foundations":
-            # Prefer the foundation page that actually carries footings — an empty
-            # duplicate page (same dtype) must NOT override the real schedule.
+            # Merge footings across ALL foundation sheets (e.g. Isolated Footings + Combined/Strip
+            # Footing schedules) by mark so multi-sheet foundation sets never drop half the footings!
             new_footings = page.get("footings") or []
             existing = (schedules.get("foundation") or {}).get("footings") or []
-            if (new_footings and len(new_footings) >= len(existing)) or "foundation" not in schedules:
-                schedules["foundation"] = {"footings": new_footings}
+            if new_footings or "foundation" not in schedules:
+                f_map = {}
+                extra_f = []
+                for ef in existing:
+                    emk = str(ef.get("mark") or ef.get("type") or "").strip().upper()
+                    if emk:
+                        f_map[emk] = dict(ef)
+                    else:
+                        extra_f.append(dict(ef))
+                for nf in new_footings:
+                    nmk = str(nf.get("mark") or nf.get("type") or "").strip().upper()
+                    if not nmk:
+                        extra_f.append(dict(nf))
+                    elif nmk not in f_map:
+                        f_map[nmk] = dict(nf)
+                    else:
+                        prev_f = f_map[nmk]
+                        # Prefer higher non-zero count and preserve real dimensions
+                        prev_cnt = int(prev_f.get("count") or 0)
+                        new_cnt = int(nf.get("count") or 0)
+                        merged_f = dict(prev_f)
+                        for dk in ("length", "width", "depth", "length_m", "width_m", "depth_m", "long_mm", "short_mm", "depth_mm"):
+                            if not merged_f.get(dk) and nf.get(dk):
+                                merged_f[dk] = nf[dk]
+                        if new_cnt > prev_cnt:
+                            merged_f["count"] = new_cnt
+                        f_map[nmk] = merged_f
+                schedules["foundation"] = {"footings": list(f_map.values()) + extra_f}
         elif dtype in ("column_schedule", "upper_columns", "neck_columns", "ground_columns", "column_layout") or dtype.startswith("columns"):
             # Merge per-floor column pages cleanly by mark into ONE unified schedule
             # carrying explicit count_neck / count_gf / count_1f / count_2f / count_roof
@@ -102,9 +128,16 @@ def reconstruct_project_inputs(state_data: dict):
                 schedules["tie_beam"] = tb_entry
         elif dtype in ["slab_1st", "slab_2nd", "roof_slab"]:
             new_beams = page.get("beams") or []
-            existing = (schedules.get(dtype) or {}).get("beams") or []
+            existing_entry = schedules.get(dtype) or {}
+            existing = existing_entry.get("beams") or []
+            slab_area_val = float(page.get("slab_area") or page.get("total_floor_area") or existing_entry.get("slab_area") or 0.0)
             if (dtype not in schedules) or (new_beams and len(new_beams) >= len(existing)):
-                schedules[dtype] = {"beams": new_beams, "slab_thickness_mm": ((page.get("slab_thickness") or 0.2) * 1000)}
+                schedules[dtype] = {
+                    "beams": new_beams,
+                    "slab_thickness_mm": ((page.get("slab_thickness") or 0.2) * 1000),
+                }
+            if slab_area_val > 0:
+                schedules.setdefault(dtype, {})["slab_area"] = round(slab_area_val, 2)
             # Fix #8: Ingest roof-level columns shown on roof_slab framing plans into column_schedule.count_roof
             if dtype == "roof_slab" and page.get("roof_columns"):
                 merged_map = {}
@@ -361,14 +394,19 @@ def reconstruct_project_inputs(state_data: dict):
                 openings["totals"]["window_count"] = sum(int(r["count"]) for r in merged_windows)
 
         ai_door_total = openings["totals"].get("door_count", 0)
-        # Fix #6: If AI schedule defaulted every door mark to count=1 (no Qty column in table!)
-        # while vector plan counting found real counts >= ai_door_total, ALWAYS prefer real vector counts!
+        # Fix #6 + P0 Retest 6:
+        # 1. If AI schedule defaulted every door mark to count=1 (no Qty column in table!)
+        #    while vector plan counting found real counts >= ai_door_total, ALWAYS prefer real vector counts!
+        # 2. Only treat vector counts as double-counted when AI schedule ALREADY has a realistic
+        #    villa door total (>= 12) AND vector is > 1.85x higher (never discard 25 real plan doors
+        #    in favor of an under-read 10-door schedule!).
         _ai_doors_all_ones = bool(openings.get("doors")) and all(int(d.get("count") or 0) <= 1 for d in openings["doors"])
+        _vec_looks_doubled = ai_door_total >= 12 and v_doors > ai_door_total * 1.85
         keep_ai_doors = (
             not _ai_doors_all_ones
             and ai_door_total > 0
             and len(sched_doors_map) >= 2
-            and (v_doors <= 0 or v_doors < ai_door_total * 0.45 or v_doors > ai_door_total * 1.65)
+            and (v_doors <= 0 or v_doors < ai_door_total * 0.45 or _vec_looks_doubled)
         )
         if not keep_ai_doors:
             if merged_doors:
@@ -681,18 +719,37 @@ def reconstruct_project_inputs(state_data: dict):
         "gf_area": ("gf_area", "total_floor_area", "floor_area"),
         "ext_perimeter": ("ext_perimeter", "external_perimeter"),
     }
-    for page_key, page in ext_res.items():
-        if not isinstance(page, dict) or not page.get("_ok"):
-            continue
+    # Prefer structural layout pages (foundations, tie_beam, slabs) before architectural
+    # when reading overall building bounding box (longest_length / longest_width) so a single
+    # misread room dimension (e.g. 6.28 x 6.18m) never beats the real structural footprint!
+    _ordered_pages = sorted(
+        (
+            (pk, pg) for pk, pg in ext_res.items()
+            if isinstance(pg, dict) and pg.get("_ok")
+        ),
+        key=lambda kv: (
+            0 if (kv[1].get("drawing_type") or kv[1].get("detected_type")) in ("foundations", "tie_beam", "slab_1st", "roof_slab") else 1,
+            kv[0],
+        ),
+    )
+    for page_key, page in _ordered_pages:
         for field in _ANY_PAGE_FIELDS:
-            if confirmed.get(field) and float(confirmed.get(field) or 0) > 0:
+            cur_v = float(confirmed.get(field) or 0)
+            # For longest_length / longest_width, ignore single-room reads (< 7.5m) if a real outer dimension exists
+            if cur_v > 0 and not (field in ("longest_length", "longest_width") and cur_v < 7.5 and sources.get(field) != "User Verified"):
                 continue  # already have a real value
             # Try field name and aliases
             aliases = _FIELD_ALIASES.get(field, (field,))
             for alias in aliases:
                 val = page.get(alias)
-                if val and float(val) > 0:
-                    confirmed[field] = float(val)
+                try:
+                    fval = float(val or 0)
+                except (TypeError, ValueError):
+                    fval = 0.0
+                if field in ("longest_length", "longest_width") and 0 < fval < 7.5:
+                    continue
+                if fval > 0:
+                    confirmed[field] = fval
                     break
 
     # Propagate elevation-extracted floor heights into floors[fk]["height"] when floors still carry default 4.0
@@ -715,9 +772,28 @@ def reconstruct_project_inputs(state_data: dict):
     _bbox = (_ll * _lw) if (_ll > 0 and _lw > 0) else 0.0
     field_warnings: dict[str, str] = {}
 
-    # Fix #5: Stop catastrophic gf_area misread (e.g. plot area / total BUA read as GF area,
-    # like 1001.58 m² vs 209 m² footprint on Train 9) from cascading into 1F/Roof slabs!
+    # Fix #5 + Retest 6 P0: Cross-validate BOTH over-read AND severely under-read gf_area!
+    # 1. Over-read (e.g. plot area 1001.58 m² vs 209 m² footprint) -> cross-check down against bbox/slabs.
+    # 2. Under-read (e.g. single room 32.99 m² on Train 8 vs 136-173 m² extracted structural slabs!) ->
+    #    NEVER let a broken < 100 m² gf_area crush valid extracted 1F/Roof slabs, columns, or excavation!
     _cur_gf = float(confirmed.get("gf_area") or 0)
+    _peer_areas = []
+    for _fk_p in ("1f", "2f"):
+        _fp = (confirmed.get("floors") or {}).get(_fk_p) or {}
+        if not _fp.get("is_stair_room"):
+            _pa_f = float(_fp.get("area") or 0)
+            if 95.0 <= _pa_f <= 1500.0:
+                _peer_areas.append(_pa_f)
+    for _sk_p in ("slab_1st", "slab_2nd", "roof_slab"):
+        _sa_p = float((confirmed.get("schedules") or {}).get(_sk_p, {}).get("slab_area") or 0)
+        if 95.0 <= _sa_p <= 1500.0:
+            _peer_areas.append(_sa_p)
+    _rs_p = float(confirmed.get("roof_slab_area") or 0)
+    if 95.0 <= _rs_p <= 1500.0:
+        _peer_areas.append(_rs_p)
+    if 100.0 <= _bbox <= 1500.0:
+        _peer_areas.append(round(_bbox * 0.85, 2))
+
     if _bbox > 0 and _cur_gf > (_bbox * 1.15) and sources.get("gf_area") != "User Verified":
         # Cross-check against valid extracted upper-floor/roof slab areas inside [0.40..1.15 * bbox]
         _cands = []
@@ -737,6 +813,40 @@ def reconstruct_project_inputs(state_data: dict):
             f"Raw GF area ({_cur_gf:.1f} m²) exceeded {_ll:.1f}×{_lw:.1f} m footprint ({_bbox:.0f} m²) — "
             f"cross-checked to {_healed_gf:.1f} m²; please verify."
         )
+    elif _peer_areas and sources.get("gf_area") != "User Verified":
+        _peer_areas.sort()
+        _peer_ref = round(_peer_areas[len(_peer_areas) // 2], 2)
+        if (_cur_gf < 100.0 and _peer_ref >= 100.0) or (_cur_gf > 0 and _peer_ref >= 130.0 and _cur_gf < _peer_ref * 0.68):
+            confirmed["gf_area"] = _peer_ref
+            if "gf" not in confirmed.get("floors", {}):
+                confirmed.setdefault("floors", {})["gf"] = {}
+            confirmed["floors"]["gf"]["area"] = _peer_ref
+            sources["gf_area"] = "Cross-Checked vs Structural Slabs (Verify)"
+            field_warnings["gf_area"] = (
+                f"Raw GF area ({_cur_gf:.1f} m²) conflicted with extracted structural slabs/footprint "
+                f"(~{_peer_ref:.1f} m²) — cross-checked to {_peer_ref:.1f} m²; please verify."
+            )
+            # Also heal broken single-room longest_length/longest_width (e.g. 6.28 x 6.18m on Train 8!)
+            # and broken ext_perimeter so excavation/backfill/external block aren't crushed!
+            if (_bbox <= 0 or _bbox < _peer_ref * 0.85) and sources.get("longest_length") != "User Verified":
+                _aspect = (_ll / _lw) if (_ll > 0 and _lw > 0 and 0.5 <= (_ll / _lw) <= 2.2) else 1.15
+                _target_bbox = _peer_ref / 0.85
+                _new_lw = round(math.sqrt(_target_bbox / _aspect), 2)
+                _new_ll = round(_new_lw * _aspect, 2)
+                confirmed["longest_length"] = _new_ll
+                confirmed["longest_width"] = _new_lw
+                _ll, _lw, _bbox = _new_ll, _new_lw, _new_ll * _new_lw
+                sources["longest_length"] = "Cross-Checked vs Structural Slabs (Verify)"
+                sources["longest_width"] = "Cross-Checked vs Structural Slabs (Verify)"
+                field_warnings["longest_length"] = f"Footprint box healed to {_new_ll}×{_new_lw} m from extracted slab area ({_peer_ref:.0f} m²); please verify."
+            _cur_ep = float(confirmed.get("ext_perimeter") or 0)
+            _min_sane_ep = round(3.4 * math.sqrt(_peer_ref), 1)
+            if (_cur_ep <= 0 or _cur_ep < _min_sane_ep) and sources.get("ext_perimeter") != "User Verified":
+                _new_ep = round(2.0 * (_ll + _lw), 2) if (_ll > 0 and _lw > 0) else round(4.2 * math.sqrt(_peer_ref), 2)
+                confirmed["ext_perimeter"] = _new_ep
+                confirmed["floors"]["gf"]["ext_perimeter"] = _new_ep
+                sources["ext_perimeter"] = "Cross-Checked vs Footprint (Verify)"
+                field_warnings["ext_perimeter"] = f"Perimeter healed from {_cur_ep:.1f} m to {_new_ep:.1f} m; please verify."
 
     # gf_area fallback from foundation dimensions
     if (not confirmed.get("gf_area") or float(confirmed.get("gf_area") or 0) < 30) and _ll and _lw:
@@ -1172,6 +1282,14 @@ async def confirm_data(req: ConfirmDataReq, current_user: dict = Depends(get_cur
         sources["window_area"] = "User Verified"
     confirmed["sources"] = sources
     
+    state_data["project_id"] = int(req.project_id)
+    if not state_data.get("project_name") or state_data.get("project_name") == "Villa Project":
+        try:
+            df_p = safe_query("SELECT name FROM qto_projects WHERE id=%s AND user_id=%s", (req.project_id, current_user["id"]))
+            if not df_p.empty and df_p.iloc[0]["name"]:
+                state_data["project_name"] = str(df_p.iloc[0]["name"])
+        except Exception:
+            pass
     state_data["confirmed_auto_data"] = confirmed
     
     # Heal and reconstruct missing fields from extraction_results

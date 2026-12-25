@@ -144,8 +144,9 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
         for w in warns:
             lw = w.lower()
             if "plot_area" in lw: retry_map.setdefault("setting_out", []).append(w)
-            if "gf_area" in lw or "external_perimeter" in lw or "total_villa_height" in lw:
+            if "gf_area" in lw or "external_perimeter" in lw or "total_villa_height" in lw or "bbox" in lw:
                 retry_map.setdefault("ground_floor_plan", []).append(w)
+                retry_map.setdefault("foundations", []).append(w)
             if "footing" in lw or "foundation" in lw: retry_map.setdefault("foundations", []).append(w)
             if "tb " in lw or "tie beam" in lw or "tie_beam" in lw: retry_map.setdefault("tie_beam", []).append(w)
             if "column" in lw:
@@ -534,6 +535,91 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                             print(f"Error counting columns with PyMuPDF: {ex}")
                         finally:
                             _release_memory()
+
+    # Cross-check footing mark counts (F1, F2, CF1...) on foundations layout PDF pages when
+    # AI schedule omitted counts or defaulted to count=1 for every footing mark!
+    try:
+        import fitz as _fitz_f
+        for k, data in results.items():
+            if (data.get("drawing_type") or data.get("detected_type")) != "foundations":
+                continue
+            foots = data.get("footings") or []
+            if not foots:
+                continue
+            f_marks = {str(f.get("mark") or f.get("type") or "").strip().upper(): f for f in foots if (f.get("mark") or f.get("type"))}
+            if not f_marks:
+                continue
+            all_low_counts = all(int(f.get("count") or 0) <= 1 for f in foots)
+            if not all_low_counts:
+                continue
+            pdf_idx = data.get("page_index")
+            if pdf_idx is None:
+                continue
+            str_pdf_path, internal_idx = _resolve_pdf_page("str", int(pdf_idx))
+            if not (str_pdf_path and os.path.exists(str_pdf_path)):
+                continue
+            with _fitz_f.open(str_pdf_path) as _fdoc:
+                if internal_idx >= len(_fdoc):
+                    continue
+                _fpg = _fdoc[internal_idx]
+                _fph = _fpg.rect.height
+                plan_f_counts = {}
+                tot_f_counts = {}
+                for _w in _fpg.get_text("words"):
+                    tok = _w[4].strip().rstrip("*#,:;").upper()
+                    if tok in f_marks:
+                        tot_f_counts[tok] = tot_f_counts.get(tok, 0) + 1
+                        if ((_w[1] + _w[3]) / 2.0) < _fph * 0.74:
+                            plan_f_counts[tok] = plan_f_counts.get(tok, 0) + 1
+                use_f = plan_f_counts if sum(plan_f_counts.values()) >= len(f_marks) + 2 else {
+                    mk: max(1, cnt - 1) if cnt > 1 else cnt for mk, cnt in tot_f_counts.items()
+                }
+                if sum(use_f.values()) > sum(int(f.get("count") or 0) for f in foots):
+                    for mk, f_obj in f_marks.items():
+                        if mk in use_f and use_f[mk] > int(f_obj.get("count") or 0):
+                            f_obj["count"] = use_f[mk]
+                            f_obj["count_source"] = "footing_layout_fitz"
+            _release_memory()
+    except Exception as _fe:
+        print(f"Error counting footings with PyMuPDF: {_fe}")
+
+    # Deterministic founding / excavation depth scan across structural & elevation text layers
+    # if foundations extraction did not already capture a printed founding depth.
+    _has_exc_depth = any(
+        isinstance(v, dict) and float(v.get("excavation_depth") or 0) > 0
+        for v in results.values()
+    )
+    if not _has_exc_depth:
+        _exc_re = re.compile(
+            r"(?:FOUNDING\s+(?:LEVEL|DEPTH)|EXCAVATION\s+(?:LEVEL|DEPTH)|BOTTOM\s+OF\s+(?:PCC|BLINDING|FOOTING)|"
+            r"FOOTING\s+(?:BASE|BOTTOM)\s+LEVEL|BELOW\s+(?:N\.?G\.?L\.?|F\.?G\.?L\.?|G\.?L\.?|GATE\s+LEVEL))"
+            r"[^\n\d\-]{0,30}[\-\u2212]?\s*(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?",
+            re.IGNORECASE,
+        )
+        for p in ready:
+            if p.get("detected_type") not in ("foundations", "neck_columns", "tie_beam", "elevations"):
+                continue
+            pfx = "str" if p.get("pdf") == "structural" else "arch"
+            p_path, p_iidx = _resolve_pdf_page(pfx, int(p.get("page_index", 0)))
+            ptxt = _read_full_pdf_page_text(p_path, p_iidx, "")
+            if ptxt:
+                _em = _exc_re.search(ptxt)
+                if _em:
+                    try:
+                        _ev = float(_em.group(1))
+                        _eu = (_em.group(2) or "").lower()
+                        if _eu == "mm" or _ev > 50:
+                            _ev /= 1000.0
+                        elif _eu == "cm" or _ev > 10:
+                            _ev /= 100.0
+                        if 0.8 <= _ev <= 5.5:
+                            rk = f"{p['pdf']}_p{p['page_num']}_{p['detected_type']}"
+                            if rk in results and isinstance(results[rk], dict):
+                                results[rk]["excavation_depth"] = round(_ev, 2)
+                                break
+                    except Exception:
+                        pass
+            _release_memory()
 
     state_data["extraction_results"] = results
     state_data["current_step"] = 4

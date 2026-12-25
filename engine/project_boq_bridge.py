@@ -330,19 +330,23 @@ def _columns_for_floor(project: dict, floor_key: str) -> list[dict]:
 
     out = []
     _struct_lvls = int(project.get("structural_levels") or project.get("num_floors") or 1)
+    _has_any_2f = any(safe_int(x.get("count_2f")) > 0 for x in cols)
     _has_any_1f = any(safe_int(x.get("count_1f")) > 0 for x in cols)
     _has_any_gf = any(safe_int(x.get("count_gf")) > 0 for x in cols)
     for c in cols:
         if has_per_floor:
             n = safe_int(c.get(f"count_{floor_key}"))
             # If only count_neck was extracted (no superstructure sheets), fall back to count_neck for GF/1F
-            if n == 0 and floor_key in ("gf", "1f"):
-                has_super = _has_any_gf or _has_any_1f
-                if not has_super:
+            if n == 0 and floor_key in ("gf", "1f", "2f"):
+                has_super = _has_any_gf or _has_any_1f or _has_any_2f
+                if not has_super and floor_key in ("gf", "1f"):
                     n = safe_int(c.get("count_neck"))
                 elif floor_key == "1f" and not _has_any_1f and _has_any_gf and _struct_lvls >= 2:
                     # Multi-story villa with GF columns extracted but no separate 1F column sheet
                     n = safe_int(c.get("count_gf"))
+                elif floor_key == "2f" and not _has_any_2f and _struct_lvls >= 3:
+                    # G+2 villa with no separate 2F column sheet -> inherit from 1F or GF
+                    n = safe_int(c.get("count_1f")) or safe_int(c.get("count_gf"))
         else:
             n = safe_int(c.get(f"count_{floor_key}")) or safe_int(c.get("count"))
             # A generic column schedule without explicit count_roof must NOT invent full-floor roof columns
@@ -402,11 +406,12 @@ def _doors(project: dict) -> list[dict]:
 
     doors = openings.get("doors") or openings.get("doors_schedule") or []
     
+    import re as _re_door
     sched_total = 0
     for d in doors:
         mark = str(d.get("mark") or d.get("type") or "").strip().upper()
-        # Ignore arches (usually starting with A) and only count doors
-        if mark.startswith("A"):
+        # Ignore bare arches (A1, A2, ARCH...) ONLY — NEVER skip Aluminum Doors (AD1, AD2, AL-D1)!
+        if _re_door.match(r"^(?:ARCH\d*|A\d+)$", mark):
             continue
         sched_total += safe_int(d.get("count") or d.get("count_in_plans") or d.get("qty") or 1)
         
@@ -577,6 +582,19 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
     _LL, _LW = base["longest_length"], base["longest_width"]
     _bbox_area = (_LL * _LW) if (_LL > 0 and _LW > 0) else 0.0
     _gf_area_suspect = bool(_bbox_area > 0 and gf_area > _bbox_area * 1.15)
+    # Also collect valid extracted slab/floor areas (>= 100 m²) so an invalid/under-read
+    # gf_area (< 100 m², e.g. 32.99 m² on Train 8) NEVER crushes valid structural slabs!
+    _valid_peer_slab_areas = [
+        a for a in (
+            safe_float((project.get("floors") or {}).get("1f", {}).get("area")),
+            safe_float((project.get("floors") or {}).get("2f", {}).get("area")),
+            safe_float((project.get("schedules") or {}).get("slab_1st", {}).get("slab_area")),
+            safe_float((project.get("schedules") or {}).get("slab_2nd", {}).get("slab_area")),
+            safe_float((project.get("schedules") or {}).get("roof_slab", {}).get("slab_area")),
+            safe_float(base.get("roof_slab_area")),
+        )
+        if 100.0 <= a <= 1500.0
+    ]
     if _gf_area_suspect:
         # Fix #5: Never let a misread gf_area (e.g. plot area or total BUA read as GF area,
         # like 1001.58 m² vs 209 m² footprint on Train 9) overwrite valid 1F/Roof slab areas!
@@ -592,27 +610,25 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         )
         gf_area = _healed_gf
         base["gf_area"] = gf_area
-    elif gf_area > 0 and _LL > 0 and _LW > 0 and (_LL * _LW) > gf_area * 1.4:
-        _sc = (gf_area * 1.25 / (_LL * _LW)) ** 0.5
+    elif gf_area >= 100.0 and _LL > 0 and _LW > 0 and _bbox_area > max(gf_area * 2.2, 650.0):
+        # Only shrink truly over-read plot/site-plan bounding boxes (> 2.2x gf_area AND > 650 m²);
+        # NEVER shrink a valid villa structural bbox (e.g. 14.8 x 14.15 = 209 m² vs 132 m² gf_area)!
+        _sc = (gf_area * 1.25 / _bbox_area) ** 0.5
         base["longest_length"] = round(_LL * _sc, 2)
         base["longest_width"]  = round(_LW * _sc, 2)
         estimates.append(
             f"Overall footprint looked over-read ({round(_LL)}x{round(_LW)} m = "
-            f"{round(_LL * _LW)} m2 vs a {round(gf_area)} m2 ground floor) - scaled to "
+            f"{round(_bbox_area)} m2 vs a {round(gf_area)} m2 ground floor) - scaled to "
             f"{base['longest_length']}x{base['longest_width']} m so excavation / backfill "
             f"aren't inflated; confirm in review."
         )
 
     # ── Guard: roof-slab area over-read ───────────────────────────────────────
-    # A villa roof covers ONE floor's footprint — it is never close to the total
-    # built-up area of all floors. If the roof-plan extraction captured the whole
-    # sheet / site plan, roof_slab_area comes out several-fold too big and
-    # inflates BOTH roof waterproofing (× 1.2) and roof slab concrete. The ground
-    # floor area is the reliable footprint anchor, so the roof can be at most a
-    # small margin (1.2×) above it. This holds for EVERY villa, not one project.
-    _footprint = gf_area or (base["longest_length"] * base["longest_width"]) or 0.0
-    if _footprint > 0:
-        _roof_cap = round(_footprint * 1.2, 2)
+    # NEVER cap valid extracted slab areas down to an invalid/under-read gf_area (< 100 m²)!
+    _peer_anchor = max(_valid_peer_slab_areas) if _valid_peer_slab_areas else 0.0
+    _footprint = max(gf_area, _peer_anchor) if (gf_area < 100.0 and _peer_anchor >= 100.0) else (gf_area or _peer_anchor or (base["longest_length"] * base["longest_width"]) or 0.0)
+    if _footprint >= 100.0:
+        _roof_cap = round(_footprint * 1.25, 2)
         if base["roof_slab_area"] > _roof_cap:
             _rs = base["roof_slab_area"]
             base["roof_slab_area"] = _roof_cap
@@ -621,15 +637,13 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                 f"footprint) - capped to {_roof_cap} m2; confirm in review."
             )
         elif base["roof_slab_area"] <= 0:
-            # Roof plan wasn't classified/extracted (roof_slab_area 0) -> roof
-            # waterproofing and roof-slab concrete would come out as ZERO, which
-            # under-quotes a whole trade. The roof covers ~the top-floor footprint,
-            # so fall back to the ground-floor area as a safe estimate.
             base["roof_slab_area"] = round(_footprint, 2)
             estimates.append(
                 f"Roof plan not detected - roof area estimated from the "
                 f"{round(_footprint)} m2 footprint; confirm in review."
             )
+    elif _footprint > 0 and base["roof_slab_area"] <= 0:
+        base["roof_slab_area"] = round(_footprint, 2)
 
     # ── Guard: tie-beam total length under-read ──────────────────────────────
     # Tie beams run under EVERY external wall (the full perimeter) AND across the
@@ -708,13 +722,11 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                     area = safe_float(sa)
                     break
 
-        # Clamp any over-read floor/roof slab area to the footprint — the same
-        # site-plan/whole-sheet over-read that hits the roof also hits floor slabs
-        # (inflating slab concrete, rebar, floor/ceiling finishes, waterproofing).
-        # A villa's upper floor stays within ~25% of the ground-floor footprint.
-        if _footprint > 0 and area > _footprint * 1.3:
+        # Clamp any over-read floor/roof slab area to the footprint ONLY when the footprint
+        # itself is a valid villa size (>= 100 m²) — NEVER crush valid slabs down to a broken 33 m² gf_area!
+        if _footprint >= 100.0 and area > _footprint * 1.35:
             _a = area
-            area = round(_footprint * 1.15, 2)
+            area = round(_footprint * 1.20, 2)
             estimates.append(
                 f"{fk}: slab area over-read ({round(_a)} m2 vs a ~{round(_footprint)} m2 "
                 f"footprint) - capped to {area} m2; confirm in review."
@@ -791,10 +803,10 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         _col_xsec = sum(safe_float(c.get("length_m")) * safe_float(c.get("width_m"))
                         * safe_float(c.get("count")) for c in _cols)
         _col_vol = _col_xsec * _fh_col
-        # Scale column cap by floor height (0.025 m3/m2 per metre of height -> ~0.10-0.11 m3/m2
-        # on 4.0-4.5 m Dubai villas) so tall villas with dense columns are never truncated while
-        # extreme multi-fold hallucinations are still bounded.
-        _col_cap = (_footprint or 0.0) * 0.025 * max(_fh_col, 3.0)
+        # Scale column cap generously (0.045 m3/m2 per metre of height -> ~0.18 m3/m2 on 4m Dubai villas)
+        # and ONLY enforce when _footprint >= 100 m² so real schedules with dense/large columns
+        # (e.g. 21-50 m³ total) are NEVER truncated down to a broken footprint!
+        _col_cap = (_footprint or 0.0) * 0.045 * max(_fh_col, 3.0) if _footprint >= 100.0 else 0.0
         if _col_cap > 0 and _col_vol > _col_cap and _col_xsec > 0:
             _sc = _col_cap / _col_vol
             for c in _cols:

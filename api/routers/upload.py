@@ -64,7 +64,15 @@ async def upload_drawings(
                     detail="This project is already completed. Please start a new project from the Dashboard.",
                 )
 
-        # Clear old pipeline data
+        # Clear old pipeline data while preserving canonical project identity
+        state_data["project_id"] = int(project_id)
+        if not state_data.get("project_name") or state_data.get("project_name") == "Villa Project":
+            df_pname = safe_query(
+                "SELECT name FROM qto_projects WHERE id=%s AND user_id=%s",
+                (project_id, current_user["id"]),
+            )
+            if not df_pname.empty and df_pname.iloc[0]["name"]:
+                state_data["project_name"] = str(df_pname.iloc[0]["name"])
         state_data["classified_pages"] = []
         state_data["extraction_results"] = {}
         state_data["confirmed_auto_data"] = {}
