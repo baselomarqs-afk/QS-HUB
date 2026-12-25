@@ -1,0 +1,164 @@
+"""Smart Table Crop & Zoom (`fitz.Rect` clip, <10MB peak RAM).
+
+Locates engineering schedule tables (Footings, Columns, Slabs/Beams, Door & Window
+Schedules) on dense A0/A1 CAD sheets and renders crisp zoomed JPEG crops strictly
+under `PDF_RENDER_LOCK` with immediate buffer release (`del pix; release_memory()`).
+
+Strictly additive: if no PDF is cached or cropping fails, returns `[]` so the
+caller proceeds identically with the full-page image.
+"""
+from __future__ import annotations
+
+import os
+import re
+from typing import List
+
+_TABLE_TYPES = {
+    "foundations",
+    "column_schedule",
+    "upper_columns",
+    "column_layout",
+    "ground_columns",
+    "columns_1f",
+    "columns_2f",
+    "columns_roof",
+    "neck_columns",
+    "slab_1st",
+    "slab_2nd",
+    "roof_slab",
+    "beam_slab_schedule",
+    "schedules",
+    "door_schedule",
+    "window_schedule",
+    "arch_doors",
+    "arch_windows",
+}
+
+_DEDICATED_SCHED_TYPES = {
+    "schedules",
+    "door_schedule",
+    "window_schedule",
+    "arch_doors",
+    "arch_windows",
+    "upper_columns",
+    "column_schedule",
+    "beam_slab_schedule",
+}
+
+_ANCHOR_KEYWORDS = {
+    "foundations": re.compile(r"^(?:SCHEDULE|FOOTINGS?|FOOTING|F1|F2|CF1|DEPTH|REINFORCEMENT|PCC|EXCAVATION|FOUNDING)$", re.I),
+    "columns": re.compile(r"^(?:SCHEDULE|COLUMNS?|COL\.?|C1|C2|CN|SIZE|STIRRUPS|LINKS|NECK|ROOF)$", re.I),
+    "beams": re.compile(r"^(?:SCHEDULE|BEAMS?|B1|B2|RB1|FB1|TB1|DEPTH|WIDTH|STIRRUPS|TOP|BOT|SLAB)$", re.I),
+    "openings": re.compile(r"^(?:SCHEDULE|DOORS?|WINDOWS?|OPENINGS?|D1|D2|W1|W2|MD1|CW1|WIDTH|HEIGHT|SILL|QTY|NOS|TOTAL|SIZE)$", re.I),
+}
+
+
+def _anchor_regex_for(drawing_type: str) -> re.Pattern:
+    dt = (drawing_type or "").lower()
+    if "found" in dt:
+        return _ANCHOR_KEYWORDS["foundations"]
+    if "col" in dt:
+        return _ANCHOR_KEYWORDS["columns"]
+    if "slab" in dt or "beam" in dt:
+        return _ANCHOR_KEYWORDS["beams"]
+    return _ANCHOR_KEYWORDS["openings"]
+
+
+def render_smart_table_crops(
+    pdf_path: str | None,
+    internal_page_idx: int | None,
+    drawing_type: str,
+    max_crops: int = 2,
+    force_zoom: bool = False,
+) -> List[bytes]:
+    """Return 0..max_crops crisp JPEG bytes zooming directly into schedule/table regions.
+
+    Peak RAM is strictly bounded (<8MB per crop) by clipping with `fitz.Rect` and
+    capping the longest rendered side to <= 1200px under `PDF_RENDER_LOCK`.
+    """
+    if not pdf_path or internal_page_idx is None or not os.path.exists(pdf_path):
+        return []
+    dt = (drawing_type or "").lower()
+    if not force_zoom and dt not in _TABLE_TYPES:
+        return []
+
+    import fitz
+    from pdf_engine.pdf_loader import PDF_RENDER_LOCK, release_memory
+
+    crops: List[bytes] = []
+    try:
+        with PDF_RENDER_LOCK:
+            with fitz.open(pdf_path) as doc:
+                idx = int(internal_page_idx)
+                if idx < 0 or idx >= len(doc):
+                    return []
+                page = doc[idx]
+                r = page.rect
+                pw, ph = float(r.width or 0), float(r.height or 0)
+                if pw <= 10 or ph <= 10:
+                    return []
+
+                # 1. Try deterministic word-anchor table localization on vector text PDFs (<1MB RAM)
+                anchor_re = _anchor_regex_for(dt)
+                words = page.get_text("words") or []
+                hits = []
+                for w in words:
+                    tok = str(w[4] or "").strip(".:;,-()[]").upper()
+                    if tok and anchor_re.match(tok):
+                        hits.append((float(w[0]), float(w[1]), float(w[2]), float(w[3])))
+
+                clips: List[fitz.Rect] = []
+                if len(hits) >= 4:
+                    # Cluster hits into a tight table bounding box (trim extreme 5% outliers)
+                    xs0 = sorted(h[0] for h in hits)
+                    ys0 = sorted(h[1] for h in hits)
+                    xs1 = sorted(h[2] for h in hits)
+                    ys1 = sorted(h[3] for h in hits)
+                    lo_i = max(0, int(len(hits) * 0.05))
+                    hi_i = min(len(hits) - 1, int(len(hits) * 0.95))
+                    x0 = max(r.x0, xs0[lo_i] - pw * 0.04)
+                    y0 = max(r.y0, ys0[lo_i] - ph * 0.04)
+                    x1 = min(r.x1, xs1[hi_i] + pw * 0.06)
+                    y1 = min(r.y1, ys1[hi_i] + ph * 0.08)
+                    cw, ch = x1 - x0, y1 - y0
+                    # Only use localized crop when it meaningfully zooms in (12%..78% of page area)
+                    area_frac = (cw * ch) / max(1.0, pw * ph)
+                    if cw >= pw * 0.14 and ch >= ph * 0.12 and area_frac <= 0.80:
+                        clips.append(fitz.Rect(x0, y0, x1, y1))
+
+                # 2. For dedicated schedule sheets (or forced re-zoom) with dense/scanned tables,
+                # split cleanly into 2 zoomed halves so small schedule rows are crystal clear!
+                if not clips and (dt in _DEDICATED_SCHED_TYPES or force_zoom):
+                    if pw >= ph:
+                        # Landscape sheet: split left half / right half (skip far-right 12% title border)
+                        mid_x = r.x0 + pw * 0.46
+                        clips.append(fitz.Rect(r.x0, r.y0, mid_x + pw * 0.03, r.y1))
+                        clips.append(fitz.Rect(mid_x - pw * 0.03, r.y0, r.x0 + pw * 0.92, r.y1))
+                    else:
+                        mid_y = r.y0 + ph * 0.50
+                        clips.append(fitz.Rect(r.x0, r.y0, r.x1, mid_y + ph * 0.03))
+                        clips.append(fitz.Rect(r.x0, mid_y - ph * 0.03, r.x1, r.y1))
+
+                for clip in clips[:max(1, max_crops)]:
+                    max_side = max(clip.width, clip.height)
+                    if max_side <= 1:
+                        continue
+                    # Cap rendered crop to <= 1200px longest side (~4MB RAM max!)
+                    scale = min(1200.0 / max_side, 2.5)
+                    pix = page.get_pixmap(
+                        matrix=fitz.Matrix(scale, scale),
+                        clip=clip,
+                        colorspace=fitz.csRGB,
+                        alpha=False,
+                    )
+                    jpg_bytes = pix.tobytes("jpeg", jpg_quality=84)
+                    del pix
+                    if jpg_bytes:
+                        crops.append(jpg_bytes)
+    except Exception as exc:
+        print(f"[table_cropper] skipped ({drawing_type}): {exc}")
+        return []
+    finally:
+        release_memory()
+
+    return crops

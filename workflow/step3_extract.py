@@ -521,7 +521,15 @@ def _detect_image_mime(img_bytes: bytes) -> str:
     return "image/png"
 
 
-async def _ask_ai_with_retry(img_bytes: bytes, full_prompt: str, mgr, force_reextract: bool = False) -> str:
+async def _ask_ai_with_retry(
+    img_bytes: bytes,
+    full_prompt: str,
+    mgr,
+    force_reextract: bool = False,
+    extra_images: list | None = None,
+    use_thinking: bool = False,
+    thinking_budget: int = 1024,
+) -> str:
     import hashlib
     import os
     import json
@@ -552,7 +560,7 @@ async def _ask_ai_with_retry(img_bytes: bytes, full_prompt: str, mgr, force_reex
             print(f"Cache read error: {cache_ex}")
             
     import random
-    from utils.key_manager import is_zero_quota_error
+    from utils.key_manager import is_zero_quota_error, build_thinking_config
 
     last_err = ""
     key_count = max(1, mgr.key_count())
@@ -563,6 +571,14 @@ async def _ask_ai_with_retry(img_bytes: bytes, full_prompt: str, mgr, force_reex
     zero_quota_skips = 0
     transient_hits = 0
     mime_type = _detect_image_mime(img_bytes)
+    crop_list = [b for b in (extra_images or []) if isinstance(b, (bytes, bytearray)) and len(b) > 0][:2]
+    prompt_with_crops = full_prompt
+    if crop_list:
+        prompt_with_crops += (
+            "\n\n[ZOOMED SCHEDULE CROPS ATTACHED]\n"
+            "Additional high-resolution zoomed crop image(s) of the schedule/table region are attached after the full sheet. "
+            "Read exact numbers, marks, dimensions, and counts primarily from the zoomed crop(s)."
+        )
     
     while consecutive_failures < max_attempts and zero_quota_skips < max_zero_quota_skips:
         current_key, current_model = mgr.get_key_and_model()
@@ -578,14 +594,23 @@ async def _ask_ai_with_retry(img_bytes: bytes, full_prompt: str, mgr, force_reex
             
         try:
             def _call_model():
-                client = genai.Client(api_key=current_key, http_options={'timeout': 90.0})
-                return client.models.generate_content(
-                    model=current_model,
-                    contents=[
-                        types.Part.from_bytes(data=img_bytes, mime_type=mime_type),
-                        full_prompt,
-                    ],
-                )
+                http_to = 60.0 if use_thinking else 75.0
+                client = genai.Client(api_key=current_key, http_options={'timeout': http_to})
+                parts = [types.Part.from_bytes(data=img_bytes, mime_type=mime_type)]
+                for cb in crop_list:
+                    parts.append(types.Part.from_bytes(data=cb, mime_type=_detect_image_mime(cb)))
+                parts.append(prompt_with_crops)
+                call_kw = {"model": current_model, "contents": parts}
+                think_cfg = build_thinking_config(current_model, budget=thinking_budget) if use_thinking else None
+                if think_cfg is not None:
+                    call_kw["config"] = think_cfg
+                try:
+                    return client.models.generate_content(**call_kw)
+                except Exception as cfg_err:
+                    if think_cfg is not None and "thinking" in str(cfg_err).lower():
+                        call_kw.pop("config", None)
+                        return client.models.generate_content(**call_kw)
+                    raise
 
             resp = await asyncio.to_thread(_call_model)
             if hasattr(mgr, "mark_success"):
@@ -622,7 +647,7 @@ async def _ask_ai_with_retry(img_bytes: bytes, full_prompt: str, mgr, force_reex
 
             if is_not_found:
                 if hasattr(mgr, "mark_model_unavailable"):
-                    mgr.mark_model_unavailable(current_model)
+                    mgr.mark_model_unavailable(current_model, key=current_key)
                 zero_quota_skips += 1
                 continue
 
@@ -710,6 +735,21 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
     import os
     import re
 
+    # Smart Table Crop & Zoom (<10MB RAM under PDF_RENDER_LOCK) for schedule/table sheets & re-zoom retries
+    table_crops: list[bytes] = []
+    if pdf_path and internal_page_idx is not None:
+        try:
+            from workflow.table_cropper import render_smart_table_crops
+            table_crops = render_smart_table_crops(
+                pdf_path,
+                internal_page_idx,
+                drawing_type,
+                max_crops=2,
+                force_zoom=force_reextract,
+            )
+        except Exception:
+            table_crops = []
+
     # Removed static api_key fallback as the KeyManager handles all keys dynamically
     if drawing_type in COLUMN_TYPES:
         full_prompt = COLUMN_PROMPT
@@ -747,7 +787,7 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                 p1 += txt; p2 += txt
                 
             t1 = _ask_ai_with_retry(img_bytes, p1, mgr, force_reextract=force_reextract)
-            t2 = _ask_ai_with_retry(img_bytes, p2, mgr, force_reextract=force_reextract)
+            t2 = _ask_ai_with_retry(img_bytes, p2, mgr, force_reextract=force_reextract, extra_images=table_crops, use_thinking=True, thinking_budget=1024)
             r1, r2 = await asyncio.gather(t1, t2)
             
             d1 = parse_json(r1)
@@ -816,7 +856,7 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                 txt = f"\n\n--- RAW TEXT ---\n{page_texts}\n-----------------"
                 p1 += txt; p2 += txt
             t1 = _ask_ai_with_retry(img_bytes, p1, mgr, force_reextract=force_reextract)
-            t2 = _ask_ai_with_retry(img_bytes, p2, mgr, force_reextract=force_reextract)
+            t2 = _ask_ai_with_retry(img_bytes, p2, mgr, force_reextract=force_reextract, extra_images=table_crops, use_thinking=True, thinking_budget=1024)
             r1, r2 = await asyncio.gather(t1, t2)
             
             d1 = parse_json(r1)
@@ -880,7 +920,7 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                 txt = f"\n\n--- RAW TEXT ---\n{page_texts}\n-----------------"
                 p1 += txt; p2 += txt
             t1 = _ask_ai_with_retry(img_bytes, p1, mgr, force_reextract=force_reextract)
-            t2 = _ask_ai_with_retry(img_bytes, p2, mgr, force_reextract=force_reextract)
+            t2 = _ask_ai_with_retry(img_bytes, p2, mgr, force_reextract=force_reextract, extra_images=table_crops, use_thinking=True, thinking_budget=1024)
             r1, r2 = await asyncio.gather(t1, t2)
             
             d1 = parse_json(r1)
@@ -1132,7 +1172,7 @@ Return ONLY this JSON structure (null for not found):
     last_err = ""
     key_count = max(1, mgr.key_count())
     import random, time
-    from utils.key_manager import is_zero_quota_error
+    from utils.key_manager import is_zero_quota_error, build_thinking_config
     max_attempts = min(18, max(10, key_count))
     max_zero_quota_skips = max(24, key_count * 3)
     cooldown_waits = 0
@@ -1140,6 +1180,19 @@ Return ONLY this JSON structure (null for not found):
     zero_quota_skips = 0
     transient_hits = 0
     mime_type = _detect_image_mime(img_bytes)
+    _sync_thinking = (
+        drawing_type in COLUMN_TYPES
+        or drawing_type in SCHEDULE_TYPES
+        or drawing_type in BEAM_SLAB_SCHEDULE_TYPES
+        or force_reextract
+    )
+    _sync_prompt = full_prompt
+    if table_crops:
+        _sync_prompt += (
+            "\n\n[ZOOMED SCHEDULE CROPS ATTACHED]\n"
+            "High-resolution zoomed crop image(s) of the schedule/table region are attached after the full sheet. "
+            "Read exact marks, dimensions, and counts primarily from the zoomed crop(s)."
+        )
     
     while consecutive_failures < max_attempts and zero_quota_skips < max_zero_quota_skips:
         current_key, current_model = mgr.get_key_and_model()
@@ -1155,15 +1208,24 @@ Return ONLY this JSON structure (null for not found):
             continue
             
         try:
-            # 90s per call: generous for dense drawings while avoiding 5-minute hung sockets.
-            client = genai.Client(api_key=current_key, http_options={'timeout': 90.0})
-            resp = client.models.generate_content(
-                model=current_model,
-                contents=[
-                    types.Part.from_bytes(data=img_bytes, mime_type=mime_type),
-                    full_prompt,
-                ],
-            )
+            http_to = 60.0 if _sync_thinking else 75.0
+            client = genai.Client(api_key=current_key, http_options={'timeout': http_to})
+            parts = [types.Part.from_bytes(data=img_bytes, mime_type=mime_type)]
+            for cb in table_crops[:2]:
+                parts.append(types.Part.from_bytes(data=cb, mime_type=_detect_image_mime(cb)))
+            parts.append(_sync_prompt)
+            call_kw = {"model": current_model, "contents": parts}
+            think_cfg = build_thinking_config(current_model, budget=1024) if _sync_thinking else None
+            if think_cfg is not None:
+                call_kw["config"] = think_cfg
+            try:
+                resp = client.models.generate_content(**call_kw)
+            except Exception as cfg_err:
+                if think_cfg is not None and "thinking" in str(cfg_err).lower():
+                    call_kw.pop("config", None)
+                    resp = client.models.generate_content(**call_kw)
+                else:
+                    raise
             if hasattr(mgr, "mark_success"):
                 mgr.mark_success(current_model)
             raw  = re.sub(r"```json|```", "", resp.text).strip()
@@ -1262,7 +1324,7 @@ Return ONLY this JSON structure (null for not found):
 
             if is_not_found:
                 if hasattr(mgr, "mark_model_unavailable"):
-                    mgr.mark_model_unavailable(current_model)
+                    mgr.mark_model_unavailable(current_model, key=current_key)
                 zero_quota_skips += 1
                 continue
 

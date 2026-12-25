@@ -97,6 +97,23 @@ def is_zero_quota_error(err_text: str) -> bool:
         )
     )
 
+def build_thinking_config(model: str, budget: int = 1024):
+    """Build a strictly capped Gemini 2.5 Flash ThinkingConfig (1024-2048 max) for the
+    4 critical reasoning steps ONLY. Returns None for models/SDKs without ThinkingConfig."""
+    if not model or not model.startswith("gemini-2.5-flash") or "lite" in model:
+        return None
+    try:
+        from google.genai import types
+        if hasattr(types, "ThinkingConfig") and hasattr(types, "GenerateContentConfig"):
+            capped = max(256, min(2048, int(budget)))
+            return types.GenerateContentConfig(
+                thinking_config=types.ThinkingConfig(thinking_budget=capped)
+            )
+    except Exception:
+        return None
+    return None
+
+
 class KeyManager:
     """
     يدير مصفوفة ثنائية الأبعاد (نموذج × مفتاح) ويدور بينها.
@@ -121,6 +138,7 @@ class KeyManager:
         self._model_503_streak: dict[str, int] = {}
         self._model_cooldown_until: dict[str, float] = {}
         self._model_zero_quota_keys: dict[str, set] = {}
+        self._model_404_keys: dict[str, set] = {}
         for k, m in self._combinations:
             self._usage[(k, m)] = {"count": 0, "date": date.today(), "exhausted": False, "exhausted_at": 0, "permanent": False}
 
@@ -181,10 +199,20 @@ class KeyManager:
                         u["exhausted_at"] = now
                         u["permanent"] = True
 
-    def mark_model_unavailable(self, model: str):
-        """استدعِ هذا عند استقبال 404 لنموذج غير متاح — يعطّل النموذج لبقية اليوم."""
+    def mark_model_unavailable(self, model: str, key: str | None = None):
+        """استدعِ هذا عند استقبال 404 لنموذج غير متاح — يعطّل التركيبة فوراً ويعطّل النموذج كله إذا تكرر 404 على مفتاحين أو بدون مفتاح."""
         with self._lock:
             now = time.time()
+            if key:
+                combo = (key, model)
+                if combo in self._usage:
+                    self._usage[combo]["exhausted"] = True
+                    self._usage[combo]["exhausted_at"] = now
+                    self._usage[combo]["permanent"] = True
+                seen = self._model_404_keys.setdefault(model, set())
+                seen.add(key)
+                if len(seen) < 2:
+                    return
             for combo, u in self._usage.items():
                 if combo[1] == model:
                     u["exhausted"] = True

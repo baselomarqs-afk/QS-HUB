@@ -99,7 +99,27 @@ export default function App() {
         console.error(err);
       }
     })();
-    return () => { active = false; };
+
+    // Auto-refresh session token every 20 minutes so long QTO runs never hit 401 Session Expired
+    const refreshId = setInterval(async () => {
+      const curTok = localStorage.getItem('qto_token');
+      if (!curTok) return;
+      try {
+        const r = await fetch("/api/auth/refresh", {
+          method: "POST",
+          headers: { 'Authorization': `Bearer ${curTok}` }
+        });
+        if (r.ok) {
+          const j = await r.json();
+          if (j?.token && active) {
+            localStorage.setItem('qto_token', j.token);
+            setToken(j.token);
+          }
+        }
+      } catch { /* ignore transient network hiccup */ }
+    }, 20 * 60 * 1000);
+
+    return () => { active = false; clearInterval(refreshId); };
   }, [token, handleLogout]);
 
   useEffect(() => {

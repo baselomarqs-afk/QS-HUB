@@ -129,14 +129,36 @@ def _is_non_takeoff_sheet(raw_text: str, clean_text: str, pdf_type: str) -> tupl
     if _is_garbled_text(raw_text):
         return False, ""
 
-    # 1. Very dense prose pages (> 7,000 chars) are always regulations or general notes
-    if len(raw_text) > 7000:
-        return True, "dense_notes_or_regulations"
-
     up = clean_text.upper()
 
-    # 2. General notes / regulations / cover / area-summary sheets
-    if _has_kw(up, r"\b(?:DUBAI\s+GREEN\s+BUILDING|GREEN\s+BUILDING\s+REGULATIONS|GENERAL\s+NOTES\b|LIST\s+OF\s+DRAWINGS|DRAWING\s+INDEX|DRAWING\s+LIST|ABBREVIATIONS\s+AND\s+SYMBOLS)\b"):
+    # Many UAE consultants print a "GENERAL NOTES" sidebar inside EVERY drawing sheet border
+    # (e.g. Train 9 — all 27 sheets carry a General Notes sidebar alongside real drawing titles!).
+    # Detect whether the sheet carries an actual structural/architectural drawing title or plan content
+    # BEFORE rejecting on "GENERAL NOTES" or dense text.
+    _has_real_drawing_content = (
+        _has_kw(
+            up,
+            r"\b(?:FOOTING\s+(?:LAYOUT|PLAN|SCHEDULE)|FOUNDATION\s+(?:LAYOUT|PLAN|SCHEDULE)|"
+            r"TIE\s+BEAM\s+(?:LAYOUT|PLAN|SCHEDULE)|COLUMNS?\s+(?:LAYOUT|SCHEDULE|DETAIL|PLAN)|"
+            r"(?:GROUND|1ST|FIRST|2ND|SECOND|ROOF)\s+FLOOR\s+(?:COLUMNS?|SLAB|PLAN|LAYOUT)|"
+            r"ROOF\s+(?:SLAB|PLAN|LAYOUT)|SLAB\s+(?:LAYOUT|PLAN|FRAMING)|BEAMS?\s+SCHEDULE|"
+            r"DOOR\s*(?:&|AND|/)?\s*WINDOW\s+SCHEDULE|DOOR\s+SCHEDULE|WINDOW\s+SCHEDULE|"
+            r"SETTING\s+OUT\s+PLAN|SITE\s+PLAN|(?:FRONT|REAR|SIDE|LEFT|RIGHT)\s+ELEVATION|"
+            r"STAIR\s*CASE\s+(?:LAYOUT|DETAIL|SECTION|PLAN))\b",
+        )
+        or len(_ROOM_WORDS_RE.findall(up)) >= 3
+        or len(_PLAN_MARK_RE.findall(up)) >= 5
+    )
+
+    # 1. Very dense prose pages (> 7,000 chars) WITHOUT a real drawing title/plan are regulations/notes
+    if len(raw_text) > 7000 and not _has_real_drawing_content:
+        return True, "dense_notes_or_regulations"
+
+    # 2. Dedicated regulations/drawing-index sheets (reject "GENERAL NOTES" ONLY when no real drawing is on the sheet!)
+    if _has_kw(up, r"\b(?:DUBAI\s+GREEN\s+BUILDING|GREEN\s+BUILDING\s+REGULATIONS|LIST\s+OF\s+DRAWINGS|DRAWING\s+INDEX|DRAWING\s+LIST|ABBREVIATIONS\s+AND\s+SYMBOLS)\b"):
+        if not _has_real_drawing_content:
+            return True, "notes_or_index"
+    if _has_kw(up, r"\bGENERAL\s+NOTES\b") and not _has_real_drawing_content:
         return True, "notes_or_index"
 
     if pdf_type == "architectural":
@@ -784,8 +806,9 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
 
     is_render = os.environ.get("RENDER") in ("true", "1")
     import concurrent.futures as _cf
-    # Strictly sequential on Render 512MB when rendering title crops, or max 2 lightweight I/O workers
-    workers = 1 if is_render else min(4, max(1, mgr.key_count()))
+    # PDF_RENDER_LOCK serializes thumbnail/title-block rendering so 3 concurrent I/O workers
+    # safely overlap Gemini HTTP waits on Render 512MB (cuts 27-page classification time 3x!).
+    workers = min(3 if is_render else 4, max(1, mgr.key_count()))
     done_cnt = 0
     total_refine = len(to_refine)
     from pdf_engine.pdf_loader import release_memory

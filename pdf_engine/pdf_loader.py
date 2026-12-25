@@ -12,9 +12,10 @@ from PIL import Image
 import io
 from typing import List
 
-# Global lock shared across upload, classify, extract, and openings_counter so
-# 512MB hosts (Render) NEVER render two heavy PDF pixmaps in RAM simultaneously.
-PDF_RENDER_LOCK = threading.Lock()
+# Re-entrant global lock shared across upload, classify, extract, and openings_counter so
+# 512MB hosts (Render) NEVER render two heavy PDF pixmaps in RAM simultaneously and
+# nested callers on the same worker thread NEVER self-deadlock.
+PDF_RENDER_LOCK = threading.RLock()
 
 # Cap MuPDF's internal C-level stream cache on 512MB Render hosts (default is 256MB,
 # which NEVER frees on doc.close()/gc.collect() and causes OOM kills around page 13!).

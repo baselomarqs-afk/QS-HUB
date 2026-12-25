@@ -361,10 +361,10 @@ def _normalize_vision_mark(raw_mark: str) -> str | None:
     return None
 
 
-def read_sizes_via_vision(doc, schedule_pages) -> dict:
-    """{mark -> (w_m, h_m)} read VISUALLY off the schedule sheet image."""
+def read_sizes_via_vision(doc, schedule_pages, max_seconds: float = 35.0) -> dict:
+    """{mark -> (w_m, h_m)} read VISUALLY off the schedule sheet image (strictly time-bounded)."""
     try:
-        from utils.key_manager import get_key_manager
+        from utils.key_manager import get_key_manager, is_zero_quota_error
         from google import genai
         from google.genai import types
         import json as _json
@@ -374,15 +374,20 @@ def read_sizes_via_vision(doc, schedule_pages) -> dict:
     import time as _time
     mgr = get_key_manager()
     out: dict = {}
+    t_deadline = _time.monotonic() + max_seconds
     for idx in schedule_pages:
+        if _time.monotonic() >= t_deadline:
+            break
         png = _page_png_bytes(doc, idx)
         mime = "image/jpeg" if png[:2] == b"\xff\xd8" else "image/png"
-        for attempt in range(6):
+        zero_skips = 0
+        attempts = 0
+        while attempts < 6 and zero_skips < 18 and _time.monotonic() < t_deadline:
             api_key, model = mgr.get_key_and_model()
             if not api_key or api_key == "NO_API_KEY_FOUND":
                 return out
             try:
-                client = genai.Client(api_key=api_key, http_options={"timeout": 60.0})
+                client = genai.Client(api_key=api_key, http_options={"timeout": 25.0})
                 resp = client.models.generate_content(
                     model=model,
                     contents=[
@@ -403,7 +408,6 @@ def read_sizes_via_vision(doc, schedule_pages) -> dict:
                         w /= 1000.0
                     if h > 20:
                         h /= 1000.0
-                    # Villa openings & double-height facade glass panels can reach 12m
                     if 0.2 <= w <= 12.0 and 0.2 <= h <= 12.0 and key not in out:
                         out[key] = (round(w, 2), round(h, 2))
                 break  # page done
@@ -412,18 +416,26 @@ def read_sizes_via_vision(doc, schedule_pages) -> dict:
                 low = err.lower()
                 if "404" in low or "no longer available" in low:
                     if hasattr(mgr, "mark_model_unavailable"):
-                        mgr.mark_model_unavailable(model)
+                        mgr.mark_model_unavailable(model, key=api_key)
+                    zero_skips += 1
                     continue
+                if is_zero_quota_error(err):
+                    if hasattr(mgr, "mark_zero_quota"):
+                        mgr.mark_zero_quota(api_key, model)
+                    zero_skips += 1
+                    continue
+                attempts += 1
                 transient = any(k in low for k in ("429", "503", "unavailable", "resource_exhausted", "overloaded"))
                 if transient:
                     try:
                         mgr.mark_rate_limited(api_key, model)
                     except Exception:
                         pass
-                    _time.sleep(0.5)
+                    _time.sleep(0.4)
                     continue
                 print(f"[openings_counter vision] {err}")
                 break
+        del png
     return out
 
 

@@ -51,7 +51,7 @@ def test_render_caps_extraction_workers_and_serializes_heavy_memory(monkeypatch)
         assert ext_mod._extraction_page_workers() == 1
 
     with patch("utils.key_manager.get_key_manager", return_value=KeyManager([f"k{i}" for i in range(10)])):
-        assert ext_mod._extraction_page_workers() == 1
+        assert ext_mod._extraction_page_workers() == 3
 
 
 def test_bloated_cad_vector_stream_guard_skips_get_drawings(monkeypatch):
@@ -925,5 +925,110 @@ def test_dxf_streaming_extractor_and_exact_layer_override(tmp_path):
     assert cad["compound_length"] == 110.0
     assert cad["sources"]["compound_length"] == "DXF CAD Layer (Exact)"
     assert "compound_length" not in cad["field_warnings"]
+
+
+def test_part1_rlock_no_deadlock_and_train9_general_notes_sidebar():
+    """Part 1 fixes: PDF_RENDER_LOCK is re-entrant (no 80% deadlock) & General Notes sidebar never blocks Train 9 sheets."""
+    from pdf_engine.pdf_loader import PDF_RENDER_LOCK
+    from workflow.step2_classify import _classify_single
+
+    # Nested acquire on the same thread MUST succeed immediately (would deadlock with threading.Lock!)
+    with PDF_RENDER_LOCK:
+        acquired_nested = PDF_RENDER_LOCK.acquire(blocking=False)
+        assert acquired_nested is True
+        PDF_RENDER_LOCK.release()
+
+    # Train 9 exact pattern: every drawing sheet carries a GENERAL NOTES sidebar alongside real titles!
+    str_col = "GENERAL NOTES\n1. ALL CONCRETE C40.\nCOLUMNS DETAIL\nCOLUMNS DETAIL\nSR-01\nClient: Ahmed"
+    str_ftg = "GENERAL NOTES\n1. SAFE BEARING CAPACITY 200 KN/M2.\nFOOTING LAYOUT PLAN\nSR-04"
+    arch_1f = "GENERAL NOTES\nALL DIMENSIONS IN MM.\nDN\nMASTER BEDROOM\nBEDROOM 01\nBATHROOM\nDRESSING\n+4.30M F.F.L"
+    pure_notes = "GENERAL NOTES\n1. ALL CONCRETE SHALL CONFORM TO BS8110.\n2. COVER TO REINFORCEMENT 50MM."
+
+    assert _classify_single(str_col, "structural")["detected_type"] == "upper_columns"
+    assert _classify_single(str_ftg, "structural")["detected_type"] == "foundations"
+    assert _classify_single(arch_1f, "architectural")["detected_type"] == "first_floor_plan"
+    # A dedicated notes-only sheet with NO drawing title/rooms MUST still be skipped cleanly
+    assert _classify_single(pure_notes, "structural")["detected_type"] == "unknown"
+
+
+def test_part2_smart_table_cropper_thinking_cap_and_cross_sheet_auditor(tmp_path, monkeypatch):
+    """Part 2: Smart Table Crop & Zoom (<10MB RAM), Thinking budget cap (<=2048), and Cross-Sheet Auditor (no silent guessing)."""
+    import fitz
+    from workflow.table_cropper import render_smart_table_crops
+    from utils.key_manager import build_thinking_config, KeyManager
+    from workflow.cross_sheet_auditor import run_cross_sheet_audit
+
+    # 1. Create synthetic A1 sheet with a Footing Schedule table in the bottom-right corner
+    pdf_p = tmp_path / "foundations_a1.pdf"
+    doc = fitz.open()
+    pg = doc.new_page(width=1684, height=1190)
+    pg.insert_text((100, 100), "FOOTING LAYOUT PLAN", fontsize=18)
+    for r_i, line in enumerate([
+        "SCHEDULE OF FOOTINGS",
+        "MARK  SIZE  DEPTH  REINFORCEMENT",
+        "F1  1.80x1.80  0.50  T16@150",
+        "F2  2.20x2.00  0.60  T16@125",
+    ]):
+        pg.insert_text((1050, 720 + r_i * 30), line, fontsize=12)
+    doc.save(str(pdf_p))
+    doc.close()
+
+    crops = render_smart_table_crops(str(pdf_p), 0, "foundations", max_crops=2)
+    assert len(crops) >= 1
+    assert crops[0][:2] == b"\xff\xd8"  # valid JPEG crop
+
+    # 2. Thinking config strictly capped (<= 2048) and ONLY enabled on gemini-2.5-flash (not lite/other)
+    cfg = build_thinking_config("gemini-2.5-flash", budget=9999)
+    if cfg is not None:
+        assert cfg.thinking_config.thinking_budget <= 2048
+    assert build_thinking_config("gemini-2.5-flash-lite", budget=1024) is None
+    assert build_thinking_config("gemini-3.5-flash", budget=1024) is None
+
+    # 3. Cross-Sheet AI Auditor returns structured audit_flags and NEVER mutates confirmed quantities
+    confirmed = {
+        "gf_area": 180.0,
+        "longest_length": 15.0,
+        "longest_width": 14.0,
+        "openings": {"totals": {"door_count": 3, "window_area": 42.0}},
+        "schedules": {"foundation": {"footings": [{"mark": "F1", "count": 14}]}},
+    }
+    fake_resp = MagicMock()
+    fake_resp.text = '{"audit_flags":[{"field":"door_count","drawing_type":"schedules","reason":"Only 3 doors vs 14 rooms","should_rezoom":true}]}'
+    fake_client = MagicMock()
+    fake_client.models.generate_content.return_value = fake_resp
+
+    with patch("utils.key_manager.get_key_manager", return_value=KeyManager(["test_key"])), \
+         patch("google.genai.Client", return_value=fake_client):
+        audit = run_cross_sheet_audit(confirmed, {"p1": {"_ok": True, "drawing_type": "schedules"}})
+    assert audit["_ok"] is True
+    assert len(audit["audit_flags"]) == 1
+    assert audit["audit_flags"][0]["field"] == "door_count"
+    assert audit["audit_flags"][0]["should_rezoom"] is True
+    # Strict guardrail: confirmed quantities untouched!
+    assert confirmed["openings"]["totals"]["door_count"] == 3
+
+
+def test_auth_refresh_issues_fresh_24h_token(monkeypatch):
+    """Part 1 Fix #2: POST /api/auth/refresh issues a fresh 24h session token for active users."""
+    import time
+    import pandas as pd
+    from fastapi.testclient import TestClient
+    from api.main import app
+    from api import auth as auth_mod
+
+    tok = auth_mod.generate_session_token(42, "user", 0)
+    # Verify 24h expiry (> 23h from now)
+    exp = int(tok.split(":")[3])
+    assert exp - time.time() > 23 * 3600
+
+    fake_user_df = pd.DataFrame([{"email": "qs@example.com", "name": "QS", "role": "user", "tv": 0}])
+    monkeypatch.setattr(auth_mod, "safe_query", lambda *a, **kw: fake_user_df)
+    client = TestClient(app)
+    res = client.post("/api/auth/refresh", headers={"Authorization": f"Bearer {tok}"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["token"].startswith("42:user:0:")
+    assert body["expires_in_seconds"] == 24 * 3600
+
 
 

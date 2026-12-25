@@ -90,7 +90,7 @@ async def upload_drawings(
                     try: os.remove(os.path.join(project_cache, f))
                     except: pass
 
-        # Helper function to process file and save page images
+        # Helper function to stream uploaded PDF directly to disk in 1MB chunks (zero RAM spike on 512MB Render!)
         def process_file(file_obj, prefix, start_idx):
             # Validate type & size before doing any work
             fname = (file_obj.filename or "").lower()
@@ -102,44 +102,58 @@ async def upload_drawings(
             plan = get_plan_for_user(current_user["id"], current_user.get("role"))
             max_mb = plan.max_file_mb if (plan and plan.max_file_mb > 0) else 100
             cap = min(max_mb * 1024 * 1024, MAX_UPLOAD_BYTES)
-            content = file_obj.file.read(cap + 1)
-            if len(content) > cap:
-                raise HTTPException(status_code=413, detail=f"File too large. Your plan allows up to {max_mb} MB per file.")
-            
-            # Save to permanent storage (best-effort)
-            try:
-                save_file(current_user["id"], file_obj.filename, content, "application/pdf", project_id)
-            except Exception as ex:
-                print(f"save_file warning: {ex}")
-            
-            # Save the original PDF locally in cache FIRST
+
             pdf_cache_path = os.path.join(project_cache, f"{prefix}_{start_idx}.pdf")
-            with open(pdf_cache_path, "wb") as f:
-                f.write(content)
-                
-            # FREE the massive byte array from memory before PyMuPDF processes it
-            del content
-            import gc
-            gc.collect()
-            
+            written = 0
             try:
-                # Load texts for classification directly from disk using mmap (virtually 0 RAM)
-                texts = extract_page_text(pdf_cache_path)
-                
-                # Instantly get page count without rendering
+                with open(pdf_cache_path, "wb") as out_f:
+                    while True:
+                        chunk = file_obj.file.read(1024 * 1024)  # 1MB streaming chunks
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > cap:
+                            out_f.close()
+                            try:
+                                os.remove(pdf_cache_path)
+                            except OSError:
+                                pass
+                            raise HTTPException(status_code=413, detail=f"File too large. Your plan allows up to {max_mb} MB per file.")
+                        out_f.write(chunk)
+            except HTTPException:
+                raise
+            except Exception as write_err:
+                raise HTTPException(status_code=400, detail=f"Failed to save uploaded PDF ({file_obj.filename}): {write_err}")
+
+            # Save to permanent storage only off-Render (avoids duplicating 20MB+ buffers on 512MB hosts)
+            is_render = os.environ.get("RENDER") in ("true", "1")
+            if not is_render:
+                try:
+                    with open(pdf_cache_path, "rb") as rf:
+                        save_file(current_user["id"], file_obj.filename, rf.read(), "application/pdf", project_id)
+                except Exception as ex:
+                    print(f"save_file warning: {ex}")
+
+            try:
                 import fitz
+                from pdf_engine.pdf_loader import fast_save_pdf_pages, release_memory
                 with fitz.open(pdf_cache_path) as doc:
                     page_count = len(doc)
-                
+                    # On Render 512MB skip synchronous full-text extraction here (execute_project_classification
+                    # reads full text asynchronously in the background worker so /upload returns in <2s!).
+                    texts = ["" for _ in range(page_count)] if is_render else [
+                        (doc[i].get_text() or "").strip() for i in range(page_count)
+                    ]
+                release_memory()
+
                 # Fast Native Image Extraction pushed to Background Task to prevent 502 Proxy Timeouts
-                from pdf_engine.pdf_loader import fast_save_pdf_pages
                 background_tasks.add_task(fast_save_pdf_pages, pdf_cache_path, project_id, prefix, start_idx)
             except HTTPException:
                 raise
             except Exception as pdf_err:
                 print(f"[upload] PDF Processing error for {file_obj.filename}: {pdf_err}")
                 raise HTTPException(status_code=400, detail=f"Error reading PDF file ({file_obj.filename}): {str(pdf_err)}")
-                
+
             return page_count, texts
 
         str_count = 0

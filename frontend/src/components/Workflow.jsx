@@ -451,11 +451,24 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
       const maxWaitMs = 15 * 60 * 1000;
       const startedAt = Date.now();
 
+      const getActiveToken = () => localStorage.getItem('qto_token') || token;
+      // Proactively refresh session token before starting classification polling
+      try {
+        const refRes = await fetch('/api/auth/refresh', {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${getActiveToken()}` },
+        });
+        if (refRes.ok) {
+          const refJson = await refRes.json();
+          if (refJson?.token) localStorage.setItem('qto_token', refJson.token);
+        }
+      } catch { /* ignore */ }
+
       while (Date.now() - startedAt < maxWaitMs) {
         await new Promise((r) => setTimeout(r, pollDelayMs));
         try {
           const stRes = await fetch(`${API_URL}/classify/status/${jobId}`, {
-            headers: { 'Authorization': `Bearer ${token}` },
+            headers: { 'Authorization': `Bearer ${getActiveToken()}` },
           });
           if (!stRes.ok) {
             if (stRes.status === 429 || stRes.status === 502 || stRes.status === 503) {
@@ -739,11 +752,24 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
       const startedAt = Date.now();
       let pollDelayMs = 4000; // Poll every 4s (prevents 429/503 flooding)
 
+      const getActiveToken = () => localStorage.getItem('qto_token') || token;
+      // Proactively refresh session token before starting extraction polling (prevents 401 mid-run)
+      try {
+        const refRes = await fetch('/api/auth/refresh', {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${getActiveToken()}` },
+        });
+        if (refRes.ok) {
+          const refJson = await refRes.json();
+          if (refJson?.token) localStorage.setItem('qto_token', refJson.token);
+        }
+      } catch { /* ignore */ }
+
       while (Date.now() - startedAt < maxWaitMs) {
         await new Promise((r) => setTimeout(r, pollDelayMs));
         try {
           const stRes = await fetch(`${API_URL}/extract/status/${jobId}`, {
-            headers: { 'Authorization': `Bearer ${token}` },
+            headers: { 'Authorization': `Bearer ${getActiveToken()}` },
           });
           if (!stRes.ok) {
             if (stRes.status === 429 || stRes.status === 502 || stRes.status === 503) {

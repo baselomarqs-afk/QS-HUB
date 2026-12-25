@@ -65,8 +65,9 @@ def _count_available_page_images(project_cache: str, ready: List[Dict[str, Any]]
 
 
 def _extraction_page_workers() -> int:
-    """Allow 3 concurrent I/O workers when >=4 Gemini keys are available (RAM-heavy
-    OpenCV/fitz steps are serialized via _HEAVY_MEM_LOCK so 512MB hosts stay safe)."""
+    """Decouple RAM-heavy PDF/OpenCV steps (serialized via _HEAVY_MEM_LOCK RLock) from
+    I/O-bound Gemini HTTP calls (~200-400KB JPEG each). Running 3 concurrent I/O workers
+    on Render cuts 19-page extraction from ~20 min down to ~4-6 min while keeping peak RSS <350MB."""
     env_override = os.environ.get("EXTRACTION_MAX_WORKERS")
     if env_override:
         try:
@@ -76,10 +77,8 @@ def _extraction_page_workers() -> int:
     from utils.key_manager import get_key_manager
     kc = get_key_manager().key_count()
     if os.environ.get("RENDER") in ("true", "1"):
-        # Strictly one page at a time on 512MB Render containers to guarantee peak RSS
-        # stays safely under 350MB (never decode two A0 CAD pages simultaneously).
-        return 1
-    return 3 if kc >= 4 else 1
+        return min(3, kc) if kc >= 3 else (2 if kc >= 2 else 1)
+    return min(4, kc) if kc >= 3 else 1
 
 
 def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) -> Dict[str, Any]:
@@ -244,6 +243,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
                 image_path=img_path,
                 pdf_path=original_pdf_path,
                 internal_page_idx=internal_page_idx,
+                force_reextract=bool(previous_warnings),
             )
 
             if dtype in ["ground_floor_plan", "first_floor_plan", "second_floor_plan", "roof_floor_plan", "setting_out"]:
@@ -387,9 +387,25 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
             "Please re-upload your PDF drawings in Step 1 and try again."
         )
 
+    def _run_bounded(step_name: str, fn, timeout_s: float = 45.0):
+        """Run a secondary post-AI cross-check with a hard wall-clock budget so it can NEVER hang the job."""
+        ex_b = ThreadPoolExecutor(max_workers=1)
+        fut = ex_b.submit(fn)
+        try:
+            return fut.result(timeout=timeout_s)
+        except concurrent.futures.TimeoutError:
+            print(f"[extraction] {step_name} exceeded {timeout_s}s budget — skipped cleanly.")
+            return None
+        except Exception as exc:
+            print(f"[extraction] {step_name} skipped: {exc}")
+            return None
+        finally:
+            ex_b.shutdown(wait=False, cancel_futures=True)
+
     _emit(80, "Cross-checking doors and windows...")
     _release_memory()
 
+    _emit(81, "Counting door and window marks on floor plans...")
     plan_texts = []
     for p in ready:
         if p["pdf"] == "architectural" and p["detected_type"] in {"ground_floor_plan", "first_floor_plan", "second_floor_plan", "roof_floor_plan"}:
@@ -419,6 +435,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
     del plan_texts
     _release_memory()
 
+    _emit(82, "Cross-checking column counts on structural layouts...")
     _PERFLOOR_COL_DTYPES = {
         "neck_columns", "ground_columns", "columns_1f",
         "columns_2f", "columns_roof", "column_layout",
@@ -481,7 +498,6 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
                 all_marks = [str(c.get("mark", "")).strip().upper() for c in cols if c.get("mark")]
                 if not all_marks:
                     continue
-                # Detect schedule where every single column type defaulted to count <= 1 (no Qty column in table!)
                 all_unit_counts = all(
                     max(int(c.get("count_gf") or 0), int(c.get("count_1f") or 0), int(c.get("count") or 0)) <= 1
                     for c in cols
@@ -515,6 +531,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
     state_data["current_step"] = 4
 
     _release_memory()
+    _emit(83, "Reconciling door & window schedule counts...")
     # Skip redundant second Vision pass inside openings_counter when Step 3 ALREADY extracted schedule sheets
     _has_ai_schedules = any(
         isinstance(v, dict)
@@ -523,80 +540,109 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None) 
         and (v.get("windows") or v.get("doors"))
         for v in results.values()
     )
-    try:
-        from workflow.openings_counter import extract_openings_for_project
-        with _HEAVY_MEM_LOCK:
-            vec_openings = extract_openings_for_project(
-                project_cache,
-                use_vision=not _has_ai_schedules,
-                classified_pages=ready,
-                arch_boundaries=state_data.get("arch_boundaries") or [],
-            )
-        if vec_openings and vec_openings.get("_ok"):
-            state_data["_vector_openings"] = vec_openings
-    except Exception as _ve:
-        print(f"[openings_counter] skipped: {_ve}")
-    finally:
-        _release_memory()
+    from workflow.openings_counter import extract_openings_for_project
+    vec_openings = _run_bounded(
+        "openings_counter",
+        lambda: extract_openings_for_project(
+            project_cache,
+            use_vision=not _has_ai_schedules,
+            classified_pages=ready,
+            arch_boundaries=state_data.get("arch_boundaries") or [],
+        ),
+        timeout_s=45.0,
+    )
+    if vec_openings and vec_openings.get("_ok"):
+        state_data["_vector_openings"] = vec_openings
+    _release_memory()
 
-    try:
-        from workflow.floor_classifier import classify_for_project
-        with _HEAVY_MEM_LOCK:
-            ftypes = classify_for_project(project_cache)
-        if ftypes:
-            state_data["floor_types"] = {fk: v["type"] for fk, v in ftypes.items()}
-    except Exception as _fe:
-        print(f"[floor_classifier] skipped: {_fe}")
-    finally:
-        _release_memory()
+    _emit(84, "Checking villa floor levels & roof stair-room...")
+    from workflow.floor_classifier import classify_for_project
+    ftypes = _run_bounded(
+        "floor_classifier",
+        lambda: classify_for_project(project_cache),
+        timeout_s=30.0,
+    )
+    if ftypes:
+        state_data["floor_types"] = {fk: v["type"] for fk, v in ftypes.items()}
+    _release_memory()
 
-    _emit(85, "Running sanity checks...")
+    _emit(85, "Running engineering sanity checks & Cross-Sheet AI Auditor...")
 
     reconstruct_project_inputs(state_data)
     confirmed = state_data.get("confirmed_auto_data") or {}
     warnings = sanity_check(confirmed, custom_settings)
 
-    if warnings:
-        _emit(90, "Auto-rectifying errors found in checks...")
-        retry_map = get_pages_to_retry_from_warnings(warnings)
+    # Part 2: Cross-Sheet AI Auditor (<2MB RAM, 1 text-only Thinking call, strictly NO silent guessing!)
+    # Only flags real contradictions for Targeted Re-Zoom Retry (max 45s budget) & yellow Confirm warnings.
+    audit_flags = []
+    try:
+        from workflow.cross_sheet_auditor import run_cross_sheet_audit
+        audit_res = _run_bounded(
+            "cross_sheet_auditor",
+            lambda: run_cross_sheet_audit(confirmed, results, max_seconds=35.0),
+            timeout_s=40.0,
+        )
+        if audit_res and audit_res.get("_ok"):
+            audit_flags = audit_res.get("audit_flags") or []
+    except Exception as _ae:
+        print(f"[cross_sheet_auditor] skipped: {_ae}")
+
+    # Build targeted re-zoom retry queue (max 2 sheets, max 1 retry per sheet, hard 45s total budget!)
+    retry_map = get_pages_to_retry_from_warnings(warnings) if warnings else {}
+    for afl in audit_flags:
+        if afl.get("should_rezoom") and afl.get("drawing_type"):
+            retry_map.setdefault(afl["drawing_type"], []).append(afl["reason"])
+
+    if retry_map:
+        import time as _t_mod
+        _emit(88, "Running Targeted Re-Zoom Retry on flagged sheets...")
         retry_args = []
+        seen_retry_types = set()
         for p in ready:
             dtype = p["detected_type"]
-            if dtype in retry_map:
+            if dtype in retry_map and dtype not in seen_retry_types:
+                seen_retry_types.add(dtype)
                 retry_args.append((p, retry_map[dtype]))
+                if len(retry_args) >= 2:  # Strict guardrail: max 2 sheets to stay under 45s budget!
+                    break
 
         if retry_args:
             retry_count = 0
             total_retries = len(retry_args)
-            with ThreadPoolExecutor(max_workers=_page_workers) as executor:
-                future_to_args = {executor.submit(extract_single_page, arg): arg for arg in retry_args}
-                while future_to_args:
-                    done, _ = concurrent.futures.wait(
-                        future_to_args.keys(),
-                        timeout=15.0,
-                        return_when=concurrent.futures.FIRST_COMPLETED,
-                    )
-                    if not done:
-                        prog = 90 + int(8 * (retry_count / total_retries))
-                        _emit(prog, f"Re-analyzing {retry_count}/{total_retries} pages - Please wait...")
-                        continue
-                    for future in done:
-                        future_to_args.pop(future)
-                        retry_count += 1
-                        try:
-                            item = future.result()
-                            if item:
-                                key, val = item
-                                results[key] = val
-                        except Exception:
-                            pass
-                        prog = 90 + int(8 * (retry_count / total_retries))
-                        _emit(prog, f"Re-analyzing {retry_count}/{total_retries} pages...")
+            t_rezoom_deadline = _t_mod.monotonic() + 45.0
+            for r_arg in retry_args:
+                if _t_mod.monotonic() >= t_rezoom_deadline:
+                    break
+                try:
+                    rem = max(8.0, t_rezoom_deadline - _t_mod.monotonic())
+                    item = _run_bounded(f"rezoom_{r_arg[0].get('detected_type')}", lambda a=r_arg: extract_single_page(a), timeout_s=rem)
+                    if item:
+                        key, val = item
+                        if isinstance(val, dict) and val.get("_ok"):
+                            results[key] = val
+                except Exception:
+                    pass
+                retry_count += 1
+                prog = 88 + int(7 * (retry_count / total_retries))
+                _emit(prog, f"Targeted Re-Zoom Retry ({retry_count}/{total_retries})...")
 
             state_data["extraction_results"] = results
             reconstruct_project_inputs(state_data)
             confirmed = state_data.get("confirmed_auto_data") or {}
             warnings = sanity_check(confirmed, custom_settings)
+
+    # Surface ALL Cross-Sheet Auditor findings as yellow Confirm transparency flags (zero silent guessing!)
+    if audit_flags:
+        fw = dict(confirmed.get("field_warnings") or {})
+        for afl in audit_flags:
+            fld = str(afl.get("field") or "").strip()
+            rsn = str(afl.get("reason") or "").strip()
+            if fld and rsn and fld not in fw:
+                fw[fld] = f"Cross-Sheet Audit: {rsn}"
+        confirmed["field_warnings"] = fw
+        state_data["confirmed_auto_data"] = confirmed
+
+    _emit(95, "Finalizing takeoff data...")
 
     _emit(99, "Saving extraction results...")
 

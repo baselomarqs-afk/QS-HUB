@@ -75,7 +75,7 @@ class ResendVerificationReq(BaseModel):
     email: EmailStr
 
 def generate_session_token(user_id: int, role: str, token_version: int = 0) -> str:
-    expiry = int(time.time()) + 8 * 3600  # 8 hours session
+    expiry = int(time.time()) + 24 * 3600  # 24 hours session (prevents 401 mid-run on long QTO projects)
     msg = f"{user_id}:{role}:{token_version}:{expiry}"
     sig = hmac.new(SECRET_KEY.encode(), msg.encode(), hashlib.sha256).hexdigest()
     return f"{msg}:{sig}"
@@ -130,6 +130,19 @@ def get_optional_current_user(request: Request, authorization: Optional[str] = H
         return verify_session_token(token)
     except Exception:
         return None
+
+@router.post("/refresh")
+async def refresh_session(current_user: dict = Depends(get_current_user)):
+    """Issue a fresh 24-hour session token for an active authenticated user (keeps long QTO runs alive)."""
+    df = safe_query(
+        "SELECT COALESCE(token_version, 0) as tv, role FROM qto_users WHERE id=%s",
+        (current_user["id"],),
+    )
+    tv = int(df.iloc[0]["tv"]) if not df.empty else 0
+    role = str(df.iloc[0]["role"]) if not df.empty else current_user.get("role", "user")
+    new_token = generate_session_token(int(current_user["id"]), role, tv)
+    return {"token": new_token, "expires_in_seconds": 24 * 3600}
+
 
 @router.post("/register")
 async def register(req: UserRegister, background_tasks: BackgroundTasks):
