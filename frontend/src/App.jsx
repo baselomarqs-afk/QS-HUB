@@ -173,7 +173,9 @@ export default function App() {
       return (
         <LandingPage 
           isArabic={isArabic} 
-          setIsArabic={setIsArabic} 
+          setIsArabic={setIsArabic}
+          isDark={isDark}
+          setIsDark={setIsDark}
           onGetStarted={() => setShowAuth(true)}
           onOpenReviews={(tab) => setGuestReviewsTab(tab || 'reviews')} 
         />

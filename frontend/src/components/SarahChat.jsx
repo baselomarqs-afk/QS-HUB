@@ -93,29 +93,43 @@ export default function CustomerSupportChat({ token, isArabic }) {
       ];
 
   return (
-    <div style={{ position: 'fixed', bottom: '28px', right: '28px', zIndex: 999999, fontFamily: 'var(--font-main)' }}>
+    <div style={{
+      position: 'fixed',
+      bottom: '28px',
+      right: isArabic ? 'auto' : '28px',
+      left: isArabic ? '28px' : 'auto',
+      zIndex: 999999,
+      fontFamily: 'var(--font-main)',
+      direction: isArabic ? 'rtl' : 'ltr',
+    }}>
       {!isOpen && (
         <button
           onClick={() => setIsOpen(true)}
           title={isArabic ? 'خدمة العملاء' : 'Customer Support'}
           style={{
-            width: '62px',
-            height: '62px',
+            width: '56px',
+            height: '56px',
             borderRadius: '50%',
-            background: 'var(--primary))',
-            color: 'white',
-            border: 'none',
+            backgroundColor: 'var(--primary)',
+            color: '#ffffff',
+            border: '1px solid rgba(255, 255, 255, 0.14)',
             cursor: 'pointer',
-            boxShadow: '0 8px 24px rgba(37, 99, 235, 0.4)',
+            boxShadow: 'var(--shadow-lg)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            transition: 'transform 0.2s ease',
+            transition: 'transform 0.18s ease, background-color 0.18s ease',
           }}
-          onMouseEnter={(e) => { e.currentTarget.style.transform = 'scale(1.08) translateY(-3px)'; }}
-          onMouseLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; }}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.backgroundColor = 'var(--primary-hover)';
+            e.currentTarget.style.transform = 'scale(1.05)';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.backgroundColor = 'var(--primary)';
+            e.currentTarget.style.transform = 'scale(1)';
+          }}
         >
-          <MessageCircle size={27} />
+          <MessageCircle size={25} />
         </button>
       )}
 
@@ -133,8 +147,8 @@ export default function CustomerSupportChat({ token, isArabic }) {
           {/* Header */}
           <div style={{
             padding: '14px 18px',
-            background: 'var(--primary))',
-            color: 'white',
+            backgroundColor: 'var(--primary)',
+            color: '#ffffff',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',

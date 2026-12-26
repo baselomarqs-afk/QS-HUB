@@ -14,12 +14,14 @@ import {
   ShieldCheck,
   Upload,
   CheckSquare,
-  Layers
+  Layers,
+  Sun,
+  Moon
 } from 'lucide-react';
 import logoImg from '../assets/logo.png';
 import { PrivacyModal, TermsModal, RefundModal } from './LegalModals';
 
-export default function LandingPage({ isArabic, setIsArabic, onGetStarted, onOpenReviews }) {
+export default function LandingPage({ isArabic, setIsArabic, isDark, setIsDark, onGetStarted, onOpenReviews }) {
   const [activeModal, setActiveModal] = useState(null);
   const [featuredReviews, setFeaturedReviews] = useState([]);
 
@@ -265,6 +267,17 @@ export default function LandingPage({ isArabic, setIsArabic, onGetStarted, onOpe
               >
                 <Star size={14} style={{ color: 'var(--accent)' }} />
                 {isArabic ? 'المراجعات والدعم' : 'Reviews & Support'}
+              </button>
+            )}
+            {setIsDark && (
+              <button
+                className="btn btn-secondary"
+                onClick={() => setIsDark(!isDark)}
+                style={{ padding: '7px 10px', fontSize: '0.82rem' }}
+                title={isDark ? (isArabic ? 'التبديل إلى الوضع الفاتح' : 'Switch to Light Mode') : (isArabic ? 'التبديل إلى الوضع الداكن' : 'Switch to Dark Mode')}
+                aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              >
+                {isDark ? <Sun size={14} /> : <Moon size={14} />}
               </button>
             )}
             <button
