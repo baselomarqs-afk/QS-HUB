@@ -337,7 +337,7 @@ export default function App() {
                 flexShrink: 0
               }}>{user.email.substring(0, 2).toUpperCase()}</div>
               <div style={{ overflow: 'hidden' }}>
-                <p style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.email}</p>
+                <p style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.name || user.email}</p>
                 <p className="mono" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{user.plan?.name || 'Free Plan'}</p>
               </div>
             </div>
@@ -375,6 +375,7 @@ export default function App() {
             onNavigate={handleNavigate}
             onStartModuleProject={handleStartModuleProject}
             user={user}
+            onUserUpdate={(updated) => setUser(updated)}
           />
         )}
         {page === 'projects' && (

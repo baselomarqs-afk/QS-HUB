@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Plus, ShieldAlert, Play, CalendarDays, Wallet, AlertTriangle, RotateCcw, Trash2, ArrowRight, ArrowLeft, CheckCircle2 } from 'lucide-react';
+import { Plus, ShieldAlert, Play, CalendarDays, Wallet, AlertTriangle, RotateCcw, Trash2, ArrowRight, ArrowLeft, CheckCircle2, Pencil, Check, X } from 'lucide-react';
 
-export default function Dashboard({ token, isArabic, onSelectProject, onNavigate, onStartModuleProject, user }) {
+export default function Dashboard({ token, isArabic, onSelectProject, onNavigate, onStartModuleProject, user, onUserUpdate }) {
   const [qtoProjName, setQtoProjName] = useState('');
   const [programmeProjName, setProgrammeProjName] = useState('');
   const [cashflowProjName, setCashflowProjName] = useState('');
@@ -12,6 +12,9 @@ export default function Dashboard({ token, isArabic, onSelectProject, onNavigate
   const [cashflowAccess, setCashflowAccess] = useState(null);
   const [paymentMsg, setPaymentMsg] = useState('');
   const [paymentTone, setPaymentTone] = useState('info');
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [editedName, setEditedName] = useState('');
+  const [savingName, setSavingName] = useState(false);
 
   const fetchSubscriptionDetails = useCallback(async () => {
     try {
@@ -210,6 +213,41 @@ export default function Dashboard({ token, isArabic, onSelectProject, onNavigate
   const displayUserName = rawName ? rawName.charAt(0).toUpperCase() + rawName.slice(1) : '';
   const StartIcon = isArabic ? ArrowLeft : ArrowRight;
 
+  const handleStartEditName = () => {
+    setEditedName(rawName);
+    setIsEditingName(true);
+  };
+
+  const handleSaveName = async (e) => {
+    if (e) e.preventDefault();
+    const trimmed = editedName.trim();
+    if (!trimmed || savingName) return;
+    setSavingName(true);
+    try {
+      const res = await fetch('/api/auth/profile', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ name: trimmed })
+      });
+      if (res.ok) {
+        if (onUserUpdate && user) {
+          onUserUpdate({ ...user, name: trimmed });
+        }
+        setIsEditingName(false);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        alert(data.detail || (isArabic ? 'تعذّر تحديث الاسم' : 'Failed to update username'));
+      }
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSavingName(false);
+    }
+  };
+
   const toolCards = [
     {
       key: 'qto',
@@ -326,9 +364,64 @@ export default function Dashboard({ token, isArabic, onSelectProject, onNavigate
         <div className="eyebrow-label" style={{ marginBottom: '6px' }}>
           {isArabic ? 'مساحة العمل الهندسية' : 'WORKSPACE OVERVIEW'}
         </div>
-        <h2 style={{ fontSize: '1.65rem', fontWeight: 700, margin: 0 }}>
-          {isArabic ? `مرحباً، م. ${displayUserName}` : `Welcome, Eng. ${displayUserName}`}
-        </h2>
+        {isEditingName ? (
+          <form onSubmit={handleSaveName} style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '4px' }}>
+            <span style={{ fontSize: '1.45rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+              {isArabic ? 'مرحباً م.' : 'Welcome Eng.'}
+            </span>
+            <input
+              type="text"
+              className="form-input"
+              value={editedName}
+              onChange={(e) => setEditedName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setIsEditingName(false);
+              }}
+              placeholder={isArabic ? 'اكتب اسمك...' : 'Enter username...'}
+              maxLength={60}
+              autoFocus
+              style={{ width: '220px', padding: '6px 10px', fontSize: '0.95rem', fontWeight: 600 }}
+            />
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={savingName || !editedName.trim()}
+              style={{ padding: '6px 12px', fontSize: '0.82rem' }}
+              title={isArabic ? 'حفظ الاسم' : 'Save username'}
+            >
+              <Check size={14} />
+              {savingName ? (isArabic ? 'جاري الحفظ...' : 'Saving...') : (isArabic ? 'حفظ' : 'Save')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setIsEditingName(false)}
+              disabled={savingName}
+              style={{ padding: '6px 10px', fontSize: '0.82rem' }}
+              title={isArabic ? 'إلغاء' : 'Cancel'}
+            >
+              <X size={14} />
+            </button>
+          </form>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <h2 style={{ fontSize: '1.65rem', fontWeight: 700, margin: 0 }}>
+              {isArabic ? `مرحباً م. ${displayUserName}` : `Welcome Eng. ${displayUserName}`}
+            </h2>
+            {user && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleStartEditName}
+                style={{ padding: '4px 9px', fontSize: '0.75rem', gap: '5px' }}
+                title={isArabic ? 'تعديل الاسم' : 'Edit username'}
+              >
+                <Pencil size={12} />
+                {isArabic ? 'تعديل' : 'Edit'}
+              </button>
+            )}
+          </div>
+        )}
         <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', marginTop: '4px' }}>
           {isArabic
             ? 'ابدأ مشروعاً جديداً في إحدى الأدوات أدناه أو استكمل عملك المحفوظ.'
