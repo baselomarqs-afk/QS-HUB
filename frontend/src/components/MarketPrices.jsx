@@ -146,7 +146,7 @@ export default function MarketPrices({ token, isArabic, user }) {
           </div>
           {marketNote && (
             <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              📊 {marketNote}
+              {marketNote}
             </p>
           )}
         </div>
@@ -285,7 +285,7 @@ export default function MarketPrices({ token, isArabic, user }) {
         gap: '6px',
       }}>
         <h5 style={{ fontWeight: 700, color: 'var(--warning)', fontSize: '0.95rem', margin: 0 }}>
-          ⚠️ {isArabic ? 'إخلاء مسؤولية مهني' : 'Professional QS Disclaimer'}
+          {isArabic ? 'إخلاء مسؤولية مهني' : 'Professional QS Disclaimer'}
         </h5>
         <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', lineHeight: '1.5', margin: 0 }}>
           {isArabic

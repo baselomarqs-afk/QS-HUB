@@ -227,7 +227,7 @@ export default function DrawingUpload({ drawings, setDrawings, isArabic, cfg, se
     <div style={{ marginBottom: 16 }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
         <label className="btn btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <span>📎</span>
+          <span></span>
           <span>{t('Attach & Analyze Drawings (PDF / Images)', 'إرفاق وتحليل مخططات المشروع (PDF / صور)')}</span>
           <input
             type="file"
@@ -276,7 +276,7 @@ export default function DrawingUpload({ drawings, setDrawings, isArabic, cfg, se
 
       {analysis && !analysis._success && (
         <p style={{ color: 'var(--error)', background: 'rgba(239, 68, 68, 0.1)', padding: 10, borderRadius: 8, marginTop: 10, fontSize: '0.84rem' }}>
-          ⚠️ {analysis._error}
+          {analysis._error}
         </p>
       )}
 
@@ -284,7 +284,7 @@ export default function DrawingUpload({ drawings, setDrawings, isArabic, cfg, se
         <div style={{ marginTop: 14, padding: 14, borderRadius: 10, background: 'var(--bg-primary)', border: '1px solid var(--primary)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
             <strong style={{ fontSize: '0.9rem', color: 'var(--text-primary)' }}>
-              🔍 {t('Detected from Uploaded Drawings', 'البيانات المستخرجة من المخططات المرفقة')}
+              {t('Detected from Uploaded Drawings', 'البيانات المستخرجة من المخططات المرفقة')}
             </strong>
             <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
               {t(`Scanned ${analysis.totalPages || 0} pages (${analysis.visualPagesAnalyzed || 0} inspected visually) • Confidence: ${analysis.confidence}`,
@@ -393,7 +393,7 @@ export default function DrawingUpload({ drawings, setDrawings, isArabic, cfg, se
                     color: 'var(--text-muted)',
                   }}
                 >
-                  📄
+                  
                 </div>
               )}
               <div

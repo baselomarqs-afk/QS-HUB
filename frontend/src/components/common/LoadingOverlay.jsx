@@ -3,98 +3,122 @@ import ReactDOM from 'react-dom';
 export default function LoadingOverlay({ isLoading, text, subtext, progress, isArabic }) {
   if (!isLoading) return null;
 
+  const hasProgress = progress !== null && progress !== undefined;
+  const clamped = hasProgress ? Math.max(0, Math.min(100, Math.round(progress))) : 0;
+
   return ReactDOM.createPortal(
     <div style={{
       position: 'fixed',
-      top: 0, left: 0, right: 0, bottom: 0,
-      backgroundColor: 'rgba(15, 23, 42, 0.85)',
-      backdropFilter: 'blur(8px)',
+      inset: 0,
+      backgroundColor: 'rgba(13, 15, 18, 0.72)',
       display: 'flex',
-      flexDirection: 'column',
       justifyContent: 'center',
       alignItems: 'center',
+      padding: '20px',
       zIndex: 999999,
-      color: 'white',
-      fontFamily: 'Inter, system-ui, sans-serif'
+      fontFamily: 'var(--font-main)',
+      direction: isArabic ? 'rtl' : 'ltr'
     }}>
-      {/* Sleek Spinner / Radar */}
-      <div style={{
-        width: '80px',
-        height: '80px',
-        border: '4px solid rgba(59, 130, 246, 0.2)',
-        borderTopColor: '#3b82f6',
-        borderRadius: '50%',
-        animation: 'spin-loading 1s linear infinite',
-        marginBottom: '20px',
-        boxShadow: '0 0 15px rgba(59, 130, 246, 0.5)'
-      }} />
-
       <style>
         {`
-          @keyframes spin-loading {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-          }
-          @keyframes pulse-loading {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.5; }
-          }
-          @keyframes progress-indeterminate-loading {
-            0% { left: -40%; }
-            100% { left: 100%; }
+          @keyframes qshub-indeterminate {
+            0% { transform: translateX(-100%); }
+            100% { transform: translateX(350%); }
           }
         `}
       </style>
 
-      <h2 style={{
-        fontSize: '1.5rem',
-        fontWeight: 700,
-        margin: '0 0 10px 0',
-        animation: 'pulse-loading 2s cubic-bezier(0.4, 0, 0.6, 1) infinite'
-      }}>
-        {text || (isArabic ? 'جاري المعالجة...' : 'Processing...')}
-      </h2>
-      
-      {subtext && (
-        <p style={{
-          fontSize: '0.95rem',
-          color: '#94a3b8',
-          margin: 0,
-          maxWidth: '400px',
-          textAlign: 'center',
-          minHeight: '44px' // prevent jittering if text wraps
-        }}>
-          {subtext}
-        </p>
-      )}
-
-      {/* Progress Bar Track */}
       <div style={{
-        width: '300px',
-        height: '6px',
-        backgroundColor: 'rgba(255, 255, 255, 0.1)',
-        borderRadius: '10px',
-        marginTop: '30px',
-        overflow: 'hidden',
-        position: 'relative'
+        width: '100%',
+        maxWidth: '420px',
+        backgroundColor: 'var(--bg-secondary)',
+        border: '1px solid var(--border-strong)',
+        borderRadius: '8px',
+        padding: '24px 26px',
+        boxShadow: 'var(--shadow-premium)',
+        color: 'var(--text-primary)'
       }}>
         <div style={{
-          position: 'absolute',
-          top: 0, left: 0, bottom: 0,
-          width: progress !== null && progress !== undefined ? `${progress}%` : '40%',
-          backgroundColor: '#3b82f6',
-          borderRadius: '10px',
-          animation: progress !== null && progress !== undefined ? 'none' : 'progress-indeterminate-loading 1.5s ease-in-out infinite',
-          boxShadow: '0 0 10px #3b82f6',
-          transition: 'width 0.3s ease-out'
-        }} />
-      </div>
-      
-      {progress !== null && progress !== undefined && (
-        <div style={{ marginTop: '10px', fontSize: '0.9rem', fontWeight: 600, color: '#3b82f6' }}>
-          {progress}%
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '12px',
+          marginBottom: '10px'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+            <div
+              className="spin-anim"
+              style={{
+                width: '16px',
+                height: '16px',
+                border: '2px solid var(--border-strong)',
+                borderTopColor: 'var(--primary)',
+                borderRadius: '50%',
+                flexShrink: 0
+              }}
+            />
+            <h3 style={{
+              fontSize: '0.98rem',
+              fontWeight: 600,
+              margin: 0,
+              color: 'var(--text-primary)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap'
+            }}>
+              {text || (isArabic ? 'جاري المعالجة...' : 'Processing...')}
+            </h3>
+          </div>
+
+          {hasProgress && (
+            <span className="mono" style={{
+              fontSize: '0.84rem',
+              fontWeight: 600,
+              color: 'var(--text-primary)',
+              flexShrink: 0
+            }}>
+              {clamped}%
+            </span>
+          )}
         </div>
-      )}
+
+        <div style={{
+          width: '100%',
+          height: '4px',
+          backgroundColor: 'var(--bg-elevated)',
+          borderRadius: '2px',
+          overflow: 'hidden',
+          position: 'relative',
+          marginBottom: subtext ? '12px' : 0
+        }}>
+          {hasProgress ? (
+            <div style={{
+              height: '100%',
+              width: `${clamped}%`,
+              backgroundColor: 'var(--primary)',
+              transition: 'width 0.3s ease-out'
+            }} />
+          ) : (
+            <div style={{
+              height: '100%',
+              width: '32%',
+              backgroundColor: 'var(--primary)',
+              animation: 'qshub-indeterminate 1.4s ease-in-out infinite'
+            }} />
+          )}
+        </div>
+
+        {subtext && (
+          <p style={{
+            fontSize: '0.82rem',
+            color: 'var(--text-secondary)',
+            margin: 0,
+            lineHeight: 1.5
+          }}>
+            {subtext}
+          </p>
+        )}
+      </div>
     </div>,
     document.body
   );

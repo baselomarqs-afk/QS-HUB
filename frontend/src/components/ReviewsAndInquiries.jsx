@@ -390,7 +390,7 @@ export default function ReviewsAndInquiries({ isArabic, user, onBack, initialTab
                       width: '42px',
                       height: '42px',
                       borderRadius: '50%',
-                      background: 'linear-gradient(135deg, var(--primary) 0%, #6366f1 100%)',
+                      background: 'var(--primary)',
                       color: 'white',
                       display: 'flex',
                       alignItems: 'center',

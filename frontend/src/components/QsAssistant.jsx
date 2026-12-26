@@ -87,17 +87,17 @@ export default function QsAssistant({ token, isArabic }) {
   };
 
   const quickQuestions = isArabic ? [
-    { label: '⚖️ FIDIC: شروط مطالبة EOT (بند 20.1)', q: 'اشرح لي شروط تقديم مطالبة تمديد الوقت (EOT) وإشعار الـ 28 يوماً وفق عقد FIDIC 1999 و2017 مع مثال عملي لفيلا في دبي.' },
-    { label: '📊 تحليل سعر متر اللياسة والبلوك', q: 'اعمل لي Rate Build-Up (تحليل سعر تفصيلي بالدرهم الإماراتي) لمتر مربع لياسة داخلية سماكة 20 مم ومتر مربع طابوق عازل 200 مم حسب أسعار السوق الإماراتي الحالية.' },
-    { label: '🏗️ نسب الحديد kg/m³ في الفلل', q: 'ما هي نسب حديد التسليح القياسية (kg/m³) لكل عنصر إنشائي في فلل الإمارات (قواعد، ميدات، أعمدة، بلاطات) وكيف نحسب تكلفتها بالأسعار الحالية؟' },
-    { label: '🧾 ضريبة 5% FTA على المستخلصات', q: 'كيف تُحسب ضريبة القيمة المضافة الإماراتية 5% (FTA VATP011) على الدفعة المقدمة والمستخلصات الشهرية وإفراج المحتجزات؟ أعطني مثالاً رقمياً.' },
-    { label: '💰 أسعار الحديد والخرسانة اليوم بالإمارات', q: 'ما هي أحدث أسعار حديد التسليح والخرسانة الجاهزة C30/C40 والبلوك حالياً في دبي وأبوظبي والشارقة؟' },
+    { label: 'FIDIC: شروط مطالبة EOT (بند 20.1)', q: 'اشرح لي شروط تقديم مطالبة تمديد الوقت (EOT) وإشعار الـ 28 يوماً وفق عقد FIDIC 1999 و2017 مع مثال عملي لفيلا في دبي.' },
+    { label: 'تحليل سعر متر اللياسة والبلوك', q: 'اعمل لي Rate Build-Up (تحليل سعر تفصيلي بالدرهم الإماراتي) لمتر مربع لياسة داخلية سماكة 20 مم ومتر مربع طابوق عازل 200 مم حسب أسعار السوق الإماراتي الحالية.' },
+    { label: 'نسب الحديد kg/m³ في الفلل', q: 'ما هي نسب حديد التسليح القياسية (kg/m³) لكل عنصر إنشائي في فلل الإمارات (قواعد، ميدات، أعمدة، بلاطات) وكيف نحسب تكلفتها بالأسعار الحالية؟' },
+    { label: 'ضريبة 5% FTA على المستخلصات', q: 'كيف تُحسب ضريبة القيمة المضافة الإماراتية 5% (FTA VATP011) على الدفعة المقدمة والمستخلصات الشهرية وإفراج المحتجزات؟ أعطني مثالاً رقمياً.' },
+    { label: 'أسعار الحديد والخرسانة اليوم بالإمارات', q: 'ما هي أحدث أسعار حديد التسليح والخرسانة الجاهزة C30/C40 والبلوك حالياً في دبي وأبوظبي والشارقة؟' },
   ] : [
-    { label: '⚖️ FIDIC EOT & 28-Day Notice (Cl. 20.1)', q: 'Explain Extension of Time (EOT) and the 28-day notice time-bar under FIDIC 1999 vs 2017 Red Book, and how UAE Civil Code affects time-bar clauses.' },
-    { label: '📊 Rate Build-Up: Plaster & Blockwork', q: 'Prepare a detailed UAE AED Rate Build-Up (Material + Waste + Labor + OH&P) per m² for 20mm internal plaster and 200mm thermal blockwork using current UAE market rates.' },
-    { label: '🏗️ Villa Rebar Ratios (kg/m³)', q: 'What are standard UAE villa rebar ratios (kg/m³) for footings, tie beams, columns, and slabs, and estimate total steel cost for 180 m³ of concrete at live Dubai rates?' },
-    { label: '🧾 UAE FTA 5% VAT on IPCs & Retention', q: 'How does UAE FTA VAT (VATP011) apply to Advance Payment, pro-rata recovery, monthly IPCs, and PC/DLP retention releases? Give a worked numeric example.' },
-    { label: '💰 Live UAE Rebar & Concrete Rates', q: 'What are the current UAE market rates for Emirates Steel rebar, C30/C40 ready-mix concrete, and villa turnkey AED/m² across Dubai and Abu Dhabi?' },
+    { label: 'FIDIC EOT & 28-Day Notice (Cl. 20.1)', q: 'Explain Extension of Time (EOT) and the 28-day notice time-bar under FIDIC 1999 vs 2017 Red Book, and how UAE Civil Code affects time-bar clauses.' },
+    { label: 'Rate Build-Up: Plaster & Blockwork', q: 'Prepare a detailed UAE AED Rate Build-Up (Material + Waste + Labor + OH&P) per m² for 20mm internal plaster and 200mm thermal blockwork using current UAE market rates.' },
+    { label: 'Villa Rebar Ratios (kg/m³)', q: 'What are standard UAE villa rebar ratios (kg/m³) for footings, tie beams, columns, and slabs, and estimate total steel cost for 180 m³ of concrete at live Dubai rates?' },
+    { label: 'UAE FTA 5% VAT on IPCs & Retention', q: 'How does UAE FTA VAT (VATP011) apply to Advance Payment, pro-rata recovery, monthly IPCs, and PC/DLP retention releases? Give a worked numeric example.' },
+    { label: 'Live UAE Rebar & Concrete Rates', q: 'What are the current UAE market rates for Emirates Steel rebar, C30/C40 ready-mix concrete, and villa turnkey AED/m² across Dubai and Abu Dhabi?' },
   ];
 
   return (

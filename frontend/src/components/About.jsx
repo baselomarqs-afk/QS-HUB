@@ -74,7 +74,7 @@ export default function About({ isArabic, onNavigate }) {
       {/* Hero */}
       <div className="glass-panel" style={{ padding: '32px', marginBottom: 28, borderLeft: isArabic ? 'none' : '4px solid var(--primary)', borderRight: isArabic ? '4px solid var(--primary)' : 'none' }}>
         <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '2rem', fontWeight: 800, color: 'var(--text-primary)', margin: '0 0 10px' }}>
-          {t('THE QS HUB 🏗️', 'THE QS HUB 🏗️')}
+          {t('THE QS HUB ', 'THE QS HUB ')}
         </h1>
         <p style={{ ...p, fontSize: '1.05rem', margin: 0 }}>
           {t(

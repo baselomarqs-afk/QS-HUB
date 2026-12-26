@@ -1,38 +1,74 @@
-import { Info } from 'lucide-react';
+import { Play, Layers, Ruler, DoorOpen, ShieldCheck } from 'lucide-react';
 
 export default function ExtractStep({
   loading,
   isArabic,
   handleRunExtraction
 }) {
+  const stages = isArabic
+    ? [
+        { icon: Layers, title: 'الجداول الإنشائية', desc: 'القواعد، الميدات، الأعمدة، البلاطات والكمرات' },
+        { icon: Ruler, title: 'الأبعاد والمساحات المعمارية', desc: 'مساحات الأدوار، المحيط، الجدران الداخلية والارتفاعات' },
+        { icon: DoorOpen, title: 'جداول الأبواب والشبابيك', desc: 'قراءة المقاسات وعدّ الرموز على المساقط الأفقية' },
+        { icon: ShieldCheck, title: 'التدقيق الهندسي المتقاطع', desc: 'مطابقة البصمة الإنشائية مع المعمارية وتمييز البنود للمراجعة' }
+      ]
+    : [
+        { icon: Layers, title: 'Structural Schedules', desc: 'Footings, tie beams, columns, suspended slabs & framing beams' },
+        { icon: Ruler, title: 'Architectural Geometry', desc: 'Floor plates, perimeters, partition walls, wet zones & heights' },
+        { icon: DoorOpen, title: 'Openings Reconciliation', desc: 'Door & window schedule dimensions cross-checked against floor plans' },
+        { icon: ShieldCheck, title: 'Cross-Sheet Audit', desc: 'Footprint & schedule consistency verification with review flags' }
+      ];
+
   return (
-    <div className="glass-panel" style={{ padding: '30px', maxWidth: '600px', margin: '0 auto', textAlign: 'center' }}>
-      <h3 style={{ fontSize: '1.3rem', fontWeight: 800, marginBottom: '8px' }}>
-        {isArabic ? '3. استخراج البيانات بالذكاء الاصطناعي' : '3. AI Quantity Data Extraction'}
-      </h3>
-      <div style={{ padding: '15px 20px', backgroundColor: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', borderRadius: '8px', display: 'flex', alignItems: 'flex-start', gap: '12px', marginBottom: '25px', textAlign: isArabic ? 'right' : 'left' }}>
-        <div style={{ color: '#3b82f6', marginTop: '2px' }}><Info size={20} /></div>
+    <div className="glass-panel" style={{ padding: '28px', maxWidth: '720px', margin: '0 auto', textAlign: isArabic ? 'right' : 'left' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', paddingBottom: '18px', borderBottom: '1px solid var(--border-color)', marginBottom: '20px' }}>
         <div>
-          <h4 style={{ fontWeight: 700, color: 'var(--text-primary)', marginBottom: '4px', fontSize: '0.95rem' }}>
-            {isArabic ? 'ما المطلوب في هذه الخطوة؟' : 'What to do in this step?'}
-          </h4>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0, lineHeight: '1.5' }}>
-            {isArabic 
-              ? 'كل ما عليك فعله هنا هو الضغط على زر التشغيل. ستقوم خوارزميات الذكاء الاصطناعي والرؤية الحاسوبية بقراءة الجداول الهندسية، استخراج مقاسات القواعد والأعمدة والأبواب بدقة عالية وتجهيزها لك.'
-              : 'Simply click the run button. The AI and Computer Vision algorithms will automatically read the engineering schedules, extract dimensions for footings, columns, doors, and prepare the takeoff data.'}
-          </p>
+          <div className="eyebrow-label" style={{ marginBottom: '6px' }}>
+            {isArabic ? 'الخطوة 03 / الاستخراج الآلي' : 'STEP 03 / AUTOMATED TAKEOFF'}
+          </div>
+          <h3 style={{ fontSize: '1.2rem', fontWeight: 700, margin: 0 }}>
+            {isArabic ? 'استخراج الكميات والمقاسات من اللوحات' : 'Quantity & Dimension Extraction'}
+          </h3>
         </div>
       </div>
 
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px', marginBottom: '24px' }}>
+        {stages.map((st, idx) => {
+          const Icon = st.icon;
+          return (
+            <div key={idx} style={{
+              padding: '14px',
+              borderRadius: '6px',
+              border: '1px solid var(--border-color)',
+              backgroundColor: 'var(--bg-primary)',
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '10px'
+            }}>
+              <Icon size={16} style={{ color: 'var(--text-secondary)', marginTop: '2px', flexShrink: 0 }} />
+              <div>
+                <div style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '2px' }}>{st.title}</div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>{st.desc}</div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
       {loading ? (
-        <div style={{ padding: '30px 0' }}>
-          <div className="spin-anim" style={{ width: '45px', height: '45px', border: '4px solid var(--border-color)', borderTopColor: 'var(--primary)', borderRadius: '50%', margin: '0 auto 15px' }}></div>
-          <p style={{ fontWeight: 600 }}>{isArabic ? 'جاري استخراج وتحليل المقاسات عبر الذكاء الاصطناعي...' : 'Extracting dimensions and door schedules via AI Vision...'}</p>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '12px', padding: '16px', borderRadius: '6px', border: '1px solid var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
+          <div className="spin-anim" style={{ width: '18px', height: '18px', border: '2px solid var(--border-strong)', borderTopColor: 'var(--primary)', borderRadius: '50%' }} />
+          <span style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+            {isArabic ? 'جاري قراءة اللوحات واستخراج الجداول الهندسية...' : 'Reading classified sheets and extracting schedule data...'}
+          </span>
         </div>
       ) : (
-        <button className="btn btn-primary" onClick={handleRunExtraction} style={{ width: '100%', padding: '12px' }}>
-          {isArabic ? 'تشغيل استخراج البيانات الهندسية' : 'Run AI Takeoff Extraction'}
-        </button>
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button className="btn btn-primary" onClick={handleRunExtraction} style={{ padding: '10px 22px', fontSize: '0.9rem' }}>
+            <Play size={15} />
+            {isArabic ? 'بدء استخراج الكميات' : 'Run Quantity Extraction'}
+          </button>
+        </div>
       )}
     </div>
   );

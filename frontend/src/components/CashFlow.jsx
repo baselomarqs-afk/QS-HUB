@@ -207,7 +207,7 @@ function CashFlowTool({
 
   return (
     <div style={{ padding: '28px clamp(16px, 4vw, 40px)', maxWidth: 1280, margin: '0 auto' }}>
-      <h1 style={{ color: 'var(--text-primary)', marginBottom: 4 }}>💰 {t('Cash-Flow Forecast', 'توقع التدفق النقدي')}</h1>
+      <h1 style={{ color: 'var(--text-primary)', marginBottom: 4 }}>{t('Cash-Flow Forecast', 'توقع التدفق النقدي')}</h1>
       <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
         {t('Flow: (1) Enter project and financial parameters, (2) attach & analyze drawings, (3) press Process to calculate the UAE FTA-compliant cash flow & S-Curve.',
            'خطوات العمل: (١) أدخل البيانات الهندسية والمالية للمشروع، (٢) أرفق المخططات لتحليلها، (٣) اضغط معالجة لإنشاء التدفق النقدي ومنحنى S-Curve وفق نظام الضريبة الإماراتي.')}
@@ -291,19 +291,19 @@ function CashFlowTool({
 
           <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 14 }}>
             <label style={{ color: 'var(--text-secondary)', display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' }}>
-              <input type="checkbox" checked={!!cfg.hasBoundaryWall} onChange={(e) => patch({ hasBoundaryWall: e.target.checked })} /> 🧱 {t('Boundary Wall & Gates', 'السور الخارجي والبوابات')}
+              <input type="checkbox" checked={!!cfg.hasBoundaryWall} onChange={(e) => patch({ hasBoundaryWall: e.target.checked })} /> {t('Boundary Wall & Gates', 'السور الخارجي والبوابات')}
             </label>
             <label style={{ color: 'var(--text-secondary)', display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' }}>
-              <input type="checkbox" checked={!!cfg.hasExternalLandscape} onChange={(e) => patch({ hasExternalLandscape: e.target.checked })} /> 🌴 {t('External Paving & Landscape', 'الرصف وتنسيق الحدائق')}
+              <input type="checkbox" checked={!!cfg.hasExternalLandscape} onChange={(e) => patch({ hasExternalLandscape: e.target.checked })} /> {t('External Paving & Landscape', 'الرصف وتنسيق الحدائق')}
             </label>
             <label style={{ color: 'var(--text-secondary)', display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' }}>
-              <input type="checkbox" checked={!!cfg.hasPool} onChange={(e) => patch({ hasPool: e.target.checked })} /> 🏊 {t('Pool', 'مسبح')}
+              <input type="checkbox" checked={!!cfg.hasPool} onChange={(e) => patch({ hasPool: e.target.checked })} /> {t('Pool', 'مسبح')}
             </label>
             <label style={{ color: 'var(--text-secondary)', display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' }}>
-              <input type="checkbox" checked={!!cfg.hasRoofGarden} onChange={(e) => patch({ hasRoofGarden: e.target.checked })} /> 🌿 {t('Roof Garden', 'حديقة سطح')}
+              <input type="checkbox" checked={!!cfg.hasRoofGarden} onChange={(e) => patch({ hasRoofGarden: e.target.checked })} /> {t('Roof Garden', 'حديقة سطح')}
             </label>
             <label style={{ color: 'var(--text-secondary)', display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' }}>
-              <input type="checkbox" checked={!!cfg.hasDemolition} onChange={(e) => patch({ hasDemolition: e.target.checked })} /> 🧨 {t('Demolition', 'هدم')}
+              <input type="checkbox" checked={!!cfg.hasDemolition} onChange={(e) => patch({ hasDemolition: e.target.checked })} /> {t('Demolition', 'هدم')}
             </label>
           </div>
 
@@ -333,14 +333,14 @@ function CashFlowTool({
 
           <h3 style={{ marginTop: 22, color: 'var(--text-primary)' }}>④ {t('Run Process', 'تشغيل المعالجة')}</h3>
           {handoverInvalid && (
-            <p style={{ color: 'var(--error)', marginTop: 14 }}>⚠️ {t('Handover date must be after the start date.', 'يجب أن يكون تاريخ التسليم بعد تاريخ البدء.')}</p>
+            <p style={{ color: 'var(--error)', marginTop: 14 }}>{t('Handover date must be after the start date.', 'يجب أن يكون تاريخ التسليم بعد تاريخ البدء.')}</p>
           )}
           {missing.length > 0 && (
-            <p style={{ color: 'var(--warning, #d97706)', marginTop: 14 }}>⚠️ {t('Please fill required fields', 'يرجى تعبئة الحقول المطلوبة')}: {missing.join('، ')}</p>
+            <p style={{ color: 'var(--warning, #d97706)', marginTop: 14 }}>{t('Please fill required fields', 'يرجى تعبئة الحقول المطلوبة')}: {missing.join('، ')}</p>
           )}
           {processError && (
             <p style={{ color: 'var(--error)', background: 'rgba(239, 68, 68, 0.1)', padding: 12, borderRadius: 8, marginTop: 14, fontWeight: 600 }}>
-              ⚠️ {processError}
+              {processError}
             </p>
           )}
 
@@ -385,7 +385,7 @@ function CashFlowTool({
 
           <div style={card}>
             <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-              <h3 style={{ margin: 0, color: 'var(--text-primary)' }}>📈 {cfg.projectName} — {cfg.villaType}</h3>
+              <h3 style={{ margin: 0, color: 'var(--text-primary)' }}>{cfg.projectName} — {cfg.villaType}</h3>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button className="btn btn-primary" onClick={exportExcel}>
                   <Download size={15} /> {t('Export Excel', 'تصدير إكسل')}
@@ -416,7 +416,7 @@ function CashFlowTool({
             </p>
             {result.summary.hasDoubleDip && (
               <p style={{ color: 'var(--warning, #d97706)', marginTop: 10, fontSize: '0.85rem', marginBottom: 0 }}>
-                ⚠️ {t(
+                {t(
                   `Double dip: a second financing trough of ${fmtAed(Math.abs(result.summary.secondTroughCashflow))} AED occurs around month ${result.summary.secondTroughMonth}. Prepare working capital for both periods.`,
                   `هبوط مزدوج: عجز مالي ثانٍ بقيمة ${fmtAed(Math.abs(result.summary.secondTroughCashflow))} درهم يظهر حول الشهر ${result.summary.secondTroughMonth}. جهّز رأس المال للفترتين.`,
                 )}

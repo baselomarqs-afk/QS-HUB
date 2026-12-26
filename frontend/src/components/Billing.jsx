@@ -212,7 +212,7 @@ export default function Billing({ token, isArabic, user, onLogout, paymentSucces
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', textAlign: 'center', padding: '40px' }}>
         <div style={{ width: '80px', height: '80px', border: '6px solid var(--border-color)', borderTopColor: 'var(--primary)', borderRadius: '50%', animation: 'spin 1s linear infinite', marginBottom: '30px' }} />
         <h2 style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '12px' }}>
-          {isArabic ? '⚡ جاري تفعيل اشتراكك...' : '⚡ Activating your subscription...'}
+          {isArabic ? 'جاري تفعيل اشتراكك...' : 'Activating your subscription...'}
         </h2>
         <p style={{ color: 'var(--text-secondary)', fontSize: '1rem', maxWidth: '400px' }}>
           {isArabic
@@ -234,7 +234,7 @@ export default function Billing({ token, isArabic, user, onLogout, paymentSucces
           <Check size={50} color="white" strokeWidth={3} />
         </div>
         <h2 style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--success)', marginBottom: '12px' }}>
-          {isArabic ? '🎉 تم تفعيل اشتراكك!' : '🎉 Subscription Activated!'}
+          {isArabic ? 'تم تفعيل اشتراكك!' : 'Subscription Activated!'}
         </h2>
         <p style={{ color: 'var(--text-secondary)', fontSize: '1.1rem', marginBottom: '8px' }}>
           {isArabic ? `خطتك الجديدة: ${activatedPlan.plan}` : `Your plan: ${activatedPlan.plan}`}
@@ -247,7 +247,7 @@ export default function Billing({ token, isArabic, user, onLogout, paymentSucces
           className="btn btn-primary"
           style={{ padding: '14px 40px', fontSize: '1rem', fontWeight: 700, borderRadius: '12px' }}
         >
-          {isArabic ? 'ابدأ الآن! 🚀' : 'Start Now! 🚀'}
+          {isArabic ? 'ابدأ الآن! ' : 'Start Now! '}
         </button>
       </div>
     );
@@ -459,7 +459,7 @@ export default function Billing({ token, isArabic, user, onLogout, paymentSucces
                       boxShadow: '0 4px 10px rgba(16, 185, 129, 0.3)',
                       zIndex: 10
                     }}>
-                      🌟 {isArabic ? 'شهر مجاني!' : '1 Month Free!'}
+                      {isArabic ? 'شهر مجاني!' : '1 Month Free!'}
                       <div style={{ fontSize: '0.75rem', textAlign: 'center', marginTop: '2px', opacity: 0.95 }}>
                         {isArabic ? 'مشروعين للشهر الأول' : '2 Projects 1st Month'}
                       </div>
@@ -479,7 +479,7 @@ export default function Billing({ token, isArabic, user, onLogout, paymentSucces
                       padding: '2px 8px',
                       borderRadius: '10px'
                     }}>
-                      🔥 50% OFF
+                      50% OFF
                       <div style={{ fontSize: '0.55rem', textAlign: 'center', marginTop: '2px', opacity: 0.9 }}>Code: QTO2026</div>
                     </div>
                   )}

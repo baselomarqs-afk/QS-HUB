@@ -116,7 +116,7 @@ export default function SpecPrefill({ cfg, setCfg, isArabic, token, feature }) {
           gap: 6
         }}
       >
-        <span>🪄</span>
+        <span></span>
         <span>{open ? t('▾ Hide AI Specification Pre-fill', '▾ إخفاء التعبئة التلقائية الذكية') : t('▸ Show AI Specification Pre-fill', '▸ إظهار التعبئة التلقائية الذكية')}</span>
       </button>
 
@@ -127,7 +127,7 @@ export default function SpecPrefill({ cfg, setCfg, isArabic, token, feature }) {
                'قم برفع وثيقة مواصفات المشروع (PDF أو نص). سيقوم الذكاء الاصطناعي بقراءتها واقتراح الحقول المناسبة.')}
           </p>
           <label className="btn btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span>📄</span>
+            <span></span>
             <span>{t('Upload Specification Document', 'رفع ملف المواصفات')}</span>
             <input 
               type="file" 
@@ -141,7 +141,7 @@ export default function SpecPrefill({ cfg, setCfg, isArabic, token, feature }) {
 
           {result && !result._success && (
             <p style={{ color: 'var(--error)', background: 'rgba(239, 68, 68, 0.1)', padding: 10, borderRadius: 8, marginTop: 10, fontSize: '0.85rem' }}>
-              ⚠️ {result._error}
+              {result._error}
             </p>
           )}
 

@@ -161,23 +161,26 @@ export default function Auth({ onLoginSuccess, isArabic }) {
       alignItems: 'center',
       justifyContent: 'center',
       minHeight: '100vh',
-      padding: '12px',
-      background: 'linear-gradient(135deg, var(--bg-primary), rgba(59, 130, 246, 0.05))',
+      padding: '16px',
+      backgroundColor: 'var(--bg-primary)',
     }}>
       <div className="glass-panel auth-panel" style={{
         width: '100%',
-        maxWidth: '440px',
-        padding: '40px 30px',
+        maxWidth: '420px',
+        padding: '34px 30px',
         textAlign: isArabic ? 'right' : 'left',
         direction: isArabic ? 'rtl' : 'ltr',
       }}>
         {/* Brand Header */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '15px', marginBottom: '35px', justifyContent: 'center' }}>
-          <img src={logo} alt="The QS Hub Logo" style={{ height: '45px', objectFit: 'contain' }} />
-          <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '1.6rem', fontWeight: 800 }}>THE QS HUB</h2>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '28px' }}>
+          <img src={logo} alt="The QS Hub" style={{ width: '32px', height: '32px', borderRadius: '6px', objectFit: 'cover', border: '1px solid var(--border-color)' }} />
+          <div>
+            <div style={{ fontFamily: 'var(--font-display)', fontSize: '1.05rem', fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1.1 }}>THE QS HUB</div>
+            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>UAE Quantity Surveying Suite</div>
+          </div>
         </div>
 
-        <h3 style={{ marginBottom: '20px', fontSize: '1.3rem', fontWeight: 700 }}>
+        <h3 style={{ marginBottom: '20px', fontSize: '1.15rem', fontWeight: 700 }}>
           {isVerify ? (isArabic ? 'تأكيد البريد الإلكتروني' : 'Verify Your Email') :
            isForgot ? (isArabic ? 'استعادة كلمة المرور' : 'Forgot Password') :
            isLogin ? (isArabic ? 'تسجيل الدخول للمنصة' : 'Sign In to Platform') :

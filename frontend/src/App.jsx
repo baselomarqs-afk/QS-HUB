@@ -222,386 +222,144 @@ export default function App() {
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        padding: '25px 20px',
+        padding: '18px 14px',
         height: '100vh',
         position: 'sticky',
         top: 0,
         overflowY: 'auto'
       }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '30px' }}>
-          {/* Logo Brand */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <img 
-              src={logoImg} 
-              alt="THE QS HUB" 
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          {/* Brand Header */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '4px 6px' }}>
+            <img
+              src={logoImg}
+              alt="THE QS HUB"
               style={{
-                width: '42px',
-                height: '42px',
-                borderRadius: '50%',
+                width: '32px',
+                height: '32px',
+                borderRadius: '6px',
                 objectFit: 'cover',
-                border: '1.5px solid rgba(59, 130, 246, 0.3)'
-              }} 
+                border: '1px solid var(--border-color)'
+              }}
             />
-            <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '1.25rem', fontWeight: 800, color: 'var(--text-primary)' }}>THE QS HUB</h2>
+            <div>
+              <div style={{ fontFamily: 'var(--font-display)', fontSize: '0.96rem', fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-0.02em', lineHeight: 1.15 }}>THE QS HUB</div>
+              <div className="mono" style={{ fontSize: '0.64rem', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>UAE QS SUITE</div>
+            </div>
           </div>
 
           {/* Language Switch */}
-          <button 
-            className="btn btn-secondary" 
+          <button
+            className="btn btn-secondary"
             onClick={() => setIsArabic(!isArabic)}
-            style={{ width: '100%', gap: '8px', fontSize: '0.88rem', padding: '8px 12px' }}
+            style={{ width: '100%', gap: '7px', fontSize: '0.8rem', padding: '7px 10px' }}
           >
             <Globe size={14} />
             {isArabic ? 'English' : 'العربية'}
           </button>
 
-          {/* Nav List */}
-          <nav style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', padding: '0 8px 4px' }}>
-              {isArabic ? 'القائمة الرئيسية' : 'Main Menu'}
+          {/* Navigation List */}
+          <nav style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+            <span className="mono" style={{ fontSize: '0.66rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', padding: '4px 10px 6px' }}>
+              {isArabic ? 'القائمة الرئيسية' : 'Navigation'}
             </span>
 
-            {/* Dashboard Link */}
-            <button 
-              onClick={() => { handleNavigate('dashboard'); setMobileMenuOpen(false); }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                width: '100%',
-                padding: '12px 15px',
-                borderRadius: '8px',
-                border: 'none',
-                background: page === 'dashboard' ? 'var(--primary-glow)' : 'transparent',
-                color: page === 'dashboard' ? 'var(--primary)' : 'var(--text-secondary)',
-                fontWeight: page === 'dashboard' ? 700 : 500,
-                fontSize: '0.92rem',
-                cursor: 'pointer',
-                textAlign: isArabic ? 'right' : 'left',
-                transition: 'all 0.2s ease',
-              }}
-            >
-              <LayoutDashboard size={18} />
-              {isArabic ? 'لوحة التحكم' : 'Dashboard'}
-            </button>
-
-            {/* About / Overview Link */}
-            <button
-              onClick={() => { handleNavigate('about'); setMobileMenuOpen(false); }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                width: '100%',
-                padding: '12px 15px',
-                borderRadius: '8px',
-                border: 'none',
-                background: page === 'about' ? 'var(--primary-glow)' : 'transparent',
-                color: page === 'about' ? 'var(--primary)' : 'var(--text-secondary)',
-                fontWeight: page === 'about' ? 700 : 500,
-                fontSize: '0.92rem',
-                cursor: 'pointer',
-                textAlign: isArabic ? 'right' : 'left',
-                transition: 'all 0.2s ease',
-              }}
-            >
-              <Info size={18} />
-              {isArabic ? 'نبذة عن المنصة' : 'About'}
-            </button>
-
-            {/* Projects Link */}
-            <button 
-              onClick={() => { handleNavigate('projects'); setMobileMenuOpen(false); }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                width: '100%',
-                padding: '12px 15px',
-                borderRadius: '8px',
-                border: 'none',
-                background: page === 'projects' ? 'var(--primary-glow)' : 'transparent',
-                color: page === 'projects' ? 'var(--primary)' : 'var(--text-secondary)',
-                fontWeight: page === 'projects' ? 700 : 500,
-                fontSize: '0.92rem',
-                cursor: 'pointer',
-                textAlign: isArabic ? 'right' : 'left',
-                transition: 'all 0.2s ease',
-              }}
-            >
-              <Folder size={18} />
-              {isArabic ? 'المشاريع' : 'Projects'}
-            </button>
-
-            {/* Workflow Link */}
-            <button 
-              onClick={() => {
-                if (isWorkflowActive) {
-                  handleNavigate('workflow');
-                  setMobileMenuOpen(false);
-                }
-              }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                width: '100%',
-                padding: '12px 15px',
-                borderRadius: '8px',
-                border: 'none',
-                background: page === 'workflow' ? 'var(--primary-glow)' : 'transparent',
-                color: page === 'workflow' ? 'var(--primary)' : 'var(--text-secondary)',
-                fontWeight: page === 'workflow' ? 700 : 500,
-                fontSize: '0.92rem',
-                cursor: isWorkflowActive ? 'pointer' : 'not-allowed',
-                opacity: isWorkflowActive ? 1 : 0.5,
-                textAlign: isArabic ? 'right' : 'left',
-                transition: 'all 0.2s ease',
-              }}
-              disabled={!isWorkflowActive}
-            >
-              <Play size={18} />
-              {isArabic ? 'مسار حصر الكميات' : 'QTO Workflow'}
-            </button>
-
-            {/* Work Programme Link */}
-            <button
-              onClick={() => {
-                if (isProgrammeActive) {
-                  handleNavigate('programme');
-                  setMobileMenuOpen(false);
-                }
-              }}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '12px', width: '100%', padding: '12px 15px',
-                borderRadius: '8px', border: 'none',
-                background: page === 'programme' ? 'var(--primary-glow)' : 'transparent',
-                color: page === 'programme' ? 'var(--primary)' : 'var(--text-secondary)',
-                fontWeight: page === 'programme' ? 700 : 500, fontSize: '0.92rem',
-                cursor: isProgrammeActive ? 'pointer' : 'not-allowed',
-                opacity: isProgrammeActive ? 1 : 0.5,
-                textAlign: isArabic ? 'right' : 'left', transition: 'all 0.2s ease',
-              }}
-              disabled={!isProgrammeActive}
-            >
-              <CalendarDays size={18} />
-              {isArabic ? 'جدول زمني' : 'Work Programme'}
-            </button>
-
-            {/* Cash Flow Link */}
-            <button
-              onClick={() => {
-                if (isCashflowActive) {
-                  handleNavigate('cashflow');
-                  setMobileMenuOpen(false);
-                }
-              }}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '12px', width: '100%', padding: '12px 15px',
-                borderRadius: '8px', border: 'none',
-                background: page === 'cashflow' ? 'var(--primary-glow)' : 'transparent',
-                color: page === 'cashflow' ? 'var(--primary)' : 'var(--text-secondary)',
-                fontWeight: page === 'cashflow' ? 700 : 500, fontSize: '0.92rem',
-                cursor: isCashflowActive ? 'pointer' : 'not-allowed',
-                opacity: isCashflowActive ? 1 : 0.5,
-                textAlign: isArabic ? 'right' : 'left', transition: 'all 0.2s ease',
-              }}
-              disabled={!isCashflowActive}
-            >
-              <Wallet size={18} />
-              {isArabic ? 'التدفق النقدي' : 'Cash Flow'}
-            </button>
-
-            {/* Drawing Compare Link */}
-            <button
-              onClick={() => { handleNavigate('compare'); setMobileMenuOpen(false); }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                width: '100%',
-                padding: '12px 15px',
-                borderRadius: '8px',
-                border: 'none',
-                background: page === 'compare' ? 'var(--primary-glow)' : 'transparent',
-                color: page === 'compare' ? 'var(--primary)' : 'var(--text-secondary)',
-                fontWeight: page === 'compare' ? 700 : 500,
-                fontSize: '0.92rem',
-                cursor: 'pointer',
-                textAlign: isArabic ? 'right' : 'left',
-                transition: 'all 0.2s ease',
-              }}
-            >
-              <Eye size={18} />
-              {isArabic ? 'مقارنة المخططات' : 'Plan Comparison'}
-            </button>
-
-            {/* Market Prices Link */}
-            <button 
-              onClick={() => { handleNavigate('market'); setMobileMenuOpen(false); }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                width: '100%',
-                padding: '12px 15px',
-                borderRadius: '8px',
-                border: 'none',
-                background: page === 'market' ? 'var(--primary-glow)' : 'transparent',
-                color: page === 'market' ? 'var(--primary)' : 'var(--text-secondary)',
-                fontWeight: page === 'market' ? 700 : 500,
-                fontSize: '0.92rem',
-                cursor: 'pointer',
-                textAlign: isArabic ? 'right' : 'left',
-                transition: 'all 0.2s ease',
-              }}
-            >
-              <BarChart2 size={18} />
-              {isArabic ? 'أسعار السوق' : 'Market Prices'}
-            </button>
-
-            {/* Billing Link */}
-            <button 
-              onClick={() => { handleNavigate('billing'); setMobileMenuOpen(false); }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                width: '100%',
-                padding: '12px 15px',
-                borderRadius: '8px',
-                border: 'none',
-                background: page === 'billing' ? 'var(--primary-glow)' : 'transparent',
-                color: page === 'billing' ? 'var(--primary)' : 'var(--text-secondary)',
-                fontWeight: page === 'billing' ? 700 : 500,
-                fontSize: '0.92rem',
-                cursor: 'pointer',
-                textAlign: isArabic ? 'right' : 'left',
-                transition: 'all 0.2s ease',
-              }}
-            >
-              <CreditCard size={18} />
-              {isArabic ? 'الاشتراكات والفواتير' : 'Billing & Subscription'}
-            </button>
-
-            {/* QS Assistant Link */}
-            <button 
-              onClick={() => { handleNavigate('qs_assistant'); setMobileMenuOpen(false); }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                width: '100%',
-                padding: '12px 15px',
-                borderRadius: '8px',
-                border: 'none',
-                background: page === 'qs_assistant' ? 'var(--primary-glow)' : 'transparent',
-                color: page === 'qs_assistant' ? 'var(--primary)' : 'var(--text-secondary)',
-                fontWeight: page === 'qs_assistant' ? 700 : 500,
-                fontSize: '0.92rem',
-                cursor: 'pointer',
-                textAlign: isArabic ? 'right' : 'left',
-                transition: 'all 0.2s ease',
-              }}
-            >
-              <Bot size={18} />
-              {isArabic ? 'مساعد الكميات الذكي' : 'QS Assistant'}
-            </button>
-
-            {/* Reviews & Inquiries Link */}
-            <button 
-              onClick={() => { handleNavigate('reviews'); setMobileMenuOpen(false); }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                width: '100%',
-                padding: '12px 15px',
-                borderRadius: '8px',
-                border: 'none',
-                background: page === 'reviews' ? 'var(--primary-glow)' : 'transparent',
-                color: page === 'reviews' ? 'var(--primary)' : 'var(--text-secondary)',
-                fontWeight: page === 'reviews' ? 700 : 500,
-                fontSize: '0.92rem',
-                cursor: 'pointer',
-                textAlign: isArabic ? 'right' : 'left',
-                transition: 'all 0.2s ease',
-              }}
-            >
-              <Star size={18} color="#eab308" />
-              {isArabic ? 'المراجعات والاستفسارات' : 'Reviews & Inquiries'}
-            </button>
-
-            {/* Admin Dashboard Link */}
-            {user && user.role === 'admin' && (
-              <button 
-                onClick={() => { handleNavigate('admin'); setMobileMenuOpen(false); }}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '12px',
-                  width: '100%',
-                  padding: '12px 15px',
-                  borderRadius: '8px',
-                  border: 'none',
-                  background: page === 'admin' ? 'var(--primary-glow)' : 'transparent',
-                  color: page === 'admin' ? 'var(--primary)' : 'var(--text-secondary)',
-                  fontWeight: page === 'admin' ? 700 : 500,
-                  fontSize: '0.92rem',
-                  cursor: 'pointer',
-                  textAlign: isArabic ? 'right' : 'left',
-                  transition: 'all 0.2s ease',
-                }}
-              >
-                <Shield size={18} />
-                {isArabic ? 'لوحة تحكم المسؤول' : 'Admin Panel'}
-              </button>
-            )}
-
+            {[
+              { id: 'dashboard', icon: LayoutDashboard, label: isArabic ? 'لوحة التحكم' : 'Dashboard' },
+              { id: 'about', icon: Info, label: isArabic ? 'نبذة عن المنصة' : 'About' },
+              { id: 'projects', icon: Folder, label: isArabic ? 'المشاريع' : 'Projects' },
+              { id: 'workflow', icon: Play, label: isArabic ? 'مسار حصر الكميات' : 'QTO Workflow', disabled: !isWorkflowActive },
+              { id: 'programme', icon: CalendarDays, label: isArabic ? 'البرنامج الزمني' : 'Work Programme', disabled: !isProgrammeActive },
+              { id: 'cashflow', icon: Wallet, label: isArabic ? 'التدفق النقدي' : 'Cash Flow', disabled: !isCashflowActive },
+              { id: 'compare', icon: Eye, label: isArabic ? 'مقارنة المخططات' : 'Plan Comparison' },
+              { id: 'market', icon: BarChart2, label: isArabic ? 'أسعار السوق' : 'Market Prices' },
+              { id: 'billing', icon: CreditCard, label: isArabic ? 'الاشتراكات والفواتير' : 'Billing & Plans' },
+              { id: 'qs_assistant', icon: Bot, label: isArabic ? 'مساعد الكميات' : 'QS Assistant' },
+              { id: 'reviews', icon: Star, label: isArabic ? 'المراجعات والدعم' : 'Reviews & Support' },
+              ...(user && user.role === 'admin' ? [{ id: 'admin', icon: Shield, label: isArabic ? 'لوحة المسؤول' : 'Admin Panel' }] : []),
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = page === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    if (!item.disabled) {
+                      handleNavigate(item.id);
+                      setMobileMenuOpen(false);
+                    }
+                  }}
+                  disabled={item.disabled}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    width: '100%',
+                    padding: '9px 10px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    borderLeft: !isArabic ? (active ? '2px solid var(--primary)' : '2px solid transparent') : 'none',
+                    borderRight: isArabic ? (active ? '2px solid var(--primary)' : '2px solid transparent') : 'none',
+                    background: active ? 'var(--bg-elevated)' : 'transparent',
+                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    fontWeight: active ? 600 : 500,
+                    fontSize: '0.855rem',
+                    cursor: item.disabled ? 'not-allowed' : 'pointer',
+                    opacity: item.disabled ? 0.42 : 1,
+                    textAlign: isArabic ? 'right' : 'left',
+                    transition: 'background-color 0.12s ease, color 0.12s ease',
+                  }}
+                >
+                  <Icon size={16} style={{ color: active ? 'var(--primary)' : 'var(--text-muted)', flexShrink: 0 }} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
+                </button>
+              );
+            })}
           </nav>
         </div>
 
         {/* Sidebar Footer (Profile / Theme / Logout) */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
-          {/* User profile details */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', borderTop: '1px solid var(--border-color)', paddingTop: '12px' }}>
           {user && (
-            <div style={{ padding: '8px 10px', display: 'flex', alignItems: 'center', gap: '10px', borderTop: '1px solid var(--border-color)', paddingTop: '15px' }}>
-              <div style={{
-                width: '34px',
-                height: '34px',
-                borderRadius: '50%',
-                backgroundColor: 'var(--primary-glow)',
-                color: 'var(--primary)',
+            <div style={{ padding: '4px 6px', display: 'flex', alignItems: 'center', gap: '9px' }}>
+              <div className="mono" style={{
+                width: '30px',
+                height: '30px',
+                borderRadius: '6px',
+                backgroundColor: 'var(--bg-elevated)',
+                border: '1px solid var(--border-strong)',
+                color: 'var(--text-primary)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                fontWeight: 700,
-                fontSize: '0.88rem'
+                fontWeight: 600,
+                fontSize: '0.76rem',
+                flexShrink: 0
               }}>{user.email.substring(0, 2).toUpperCase()}</div>
               <div style={{ overflow: 'hidden' }}>
-                <p style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.email}</p>
-                <p style={{ fontSize: '0.75rem', color: 'var(--success)', fontWeight: 600 }}>{user.plan?.name || 'Free Plan'}</p>
+                <p style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.email}</p>
+                <p className="mono" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{user.plan?.name || 'Free Plan'}</p>
               </div>
             </div>
           )}
 
-          <div style={{ display: 'flex', gap: '8px' }}>
-            {/* Theme Toggle */}
-            <button 
-              className="btn btn-secondary" 
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <button
+              className="btn btn-secondary"
               onClick={() => setIsDark(!isDark)}
-              style={{ flex: 1, padding: '8px', borderRadius: '8px' }}
+              style={{ flex: 1, padding: '7px', fontSize: '0.78rem' }}
+              title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             >
-              {isDark ? <Sun size={15} /> : <Moon size={15} />}
+              {isDark ? <Sun size={14} /> : <Moon size={14} />}
             </button>
 
-            {/* Logout */}
-            <button 
-              className="btn btn-secondary" 
+            <button
+              className="btn btn-secondary"
               onClick={handleLogout}
-              style={{ flex: 1, padding: '8px', borderRadius: '8px', color: 'var(--error)', borderColor: 'rgba(239, 68, 68, 0.2)' }}
+              style={{ flex: 1, padding: '7px', color: 'var(--error)' }}
+              title={isArabic ? 'تسجيل الخروج' : 'Sign Out'}
             >
-              <LogOut size={15} />
+              <LogOut size={14} />
             </button>
           </div>
         </div>

@@ -1,59 +1,70 @@
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Cairo:wght@300;400;500;600;700;800&family=Outfit:wght@300;400;600;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
 
 :root {
-  --font-main: 'Plus Jakarta Sans', 'Cairo', sans-serif;
-  --font-display: 'Outfit', 'Cairo', sans-serif;
+  --font-main: 'IBM Plex Sans', 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'IBM Plex Sans', 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  /* Light Theme Variables */
-  --bg-primary: #f8fafc;
+  /* Light Theme — Architectural Drafting Paper */
+  --bg-primary: #f6f6f4;
   --bg-secondary: #ffffff;
-  --bg-card: rgba(255, 255, 255, 0.85);
-  --border-color: rgba(226, 232, 240, 0.8);
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #94a3b8;
-  
-  --primary: #3b82f6;
-  --primary-hover: #2563eb;
-  --primary-glow: rgba(59, 130, 246, 0.15);
-  
-  --success: #10b981;
-  --success-glow: rgba(16, 185, 129, 0.15);
-  --warning: #f59e0b;
-  --error: #ef4444;
-  
-  --shadow-sm: 0 1px 3px rgba(0,0,0,0.05);
-  --shadow-md: 0 4px 6px -1px rgba(0,0,0,0.05), 0 2px 4px -1px rgba(0,0,0,0.03);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.05), 0 4px 6px -2px rgba(0, 0, 0, 0.02);
-  --shadow-premium: 0 20px 25px -5px rgba(0,0,0,0.05), 0 10px 10px -5px rgba(0,0,0,0.03);
-  
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-xl: 24px;
+  --bg-elevated: #eff0ec;
+  --bg-card: #ffffff;
+  --border-color: #e2e4e8;
+  --border-strong: #c9cdd6;
+  --text-primary: #111318;
+  --text-secondary: #4b5563;
+  --text-muted: #71717a;
+
+  --primary: #0f4c81;
+  --primary-hover: #0b3a63;
+  --primary-glow: rgba(15, 76, 129, 0.10);
+  --primary-subtle: rgba(15, 76, 129, 0.06);
+
+  --accent: #b45309;
+  --success: #15803d;
+  --success-glow: rgba(21, 128, 61, 0.12);
+  --warning: #b45309;
+  --error: #b91c1c;
+
+  --shadow-sm: 0 1px 2px rgba(17, 19, 24, 0.04);
+  --shadow-md: 0 2px 6px rgba(17, 19, 24, 0.06);
+  --shadow-lg: 0 6px 18px rgba(17, 19, 24, 0.07);
+  --shadow-premium: 0 12px 32px rgba(17, 19, 24, 0.10);
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
 }
 
 body.dark-mode {
-  /* Dark Theme Variables */
-  --bg-primary: #090d16;
-  --bg-secondary: #111827;
-  --bg-card: rgba(17, 24, 39, 0.8);
-  --border-color: rgba(255, 255, 255, 0.07);
-  --text-primary: #f8fafc;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-  
-  --primary: #3b82f6;
-  --primary-hover: #60a5fa;
-  --primary-glow: rgba(59, 130, 246, 0.3);
-  
-  --success: #10b981;
-  --success-glow: rgba(16, 185, 129, 0.3);
-  
-  --shadow-sm: 0 1px 3px rgba(0,0,0,0.3);
-  --shadow-md: 0 4px 6px -1px rgba(0,0,0,0.4);
-  --shadow-lg: 0 10px 15px -3px rgba(0,0,0,0.5);
-  --shadow-premium: 0 20px 25px -5px rgba(0,0,0,0.6);
+  /* Dark Theme — Graphite Engineering Studio */
+  --bg-primary: #0d0f12;
+  --bg-secondary: #14171c;
+  --bg-elevated: #1b1f26;
+  --bg-card: #14171c;
+  --border-color: #252a33;
+  --border-strong: #353c49;
+  --text-primary: #f1f3f5;
+  --text-secondary: #9aa3b2;
+  --text-muted: #6c7687;
+
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --primary-glow: rgba(37, 99, 235, 0.16);
+  --primary-subtle: rgba(37, 99, 235, 0.09);
+
+  --accent: #d97706;
+  --success: #16a34a;
+  --success-glow: rgba(22, 163, 74, 0.16);
+  --warning: #d97706;
+  --error: #dc2626;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.32);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --shadow-premium: 0 16px 40px rgba(0, 0, 0, 0.55);
 }
 
 * {
@@ -62,21 +73,41 @@ body.dark-mode {
   padding: 0;
 }
 
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
 body {
   font-family: var(--font-main);
   background-color: var(--bg-primary);
   color: var(--text-primary);
+  line-height: 1.5;
   overflow-x: hidden;
-  transition: background-color 0.3s ease, color 0.3s ease;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
-/* Glassmorphism Classes */
+h1, h2, h3, h4, h5 {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+/* Tabular monospace alignment for all engineering numbers, dimensions, BOQ quantities & prices */
+.mono,
+.num-cell,
+input[type="number"],
+td.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Matte Architectural Surfaces (replaces translucent glassmorphism) */
 .glass-panel {
-  background: var(--bg-card);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-sm);
   border-radius: var(--radius-lg);
 }
 
@@ -85,20 +116,32 @@ body {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   padding: 20px;
-  box-shadow: var(--shadow-sm);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  box-shadow: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .glass-card:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-md);
+  border-color: var(--border-strong);
 }
 
 .pricing-tier-card {
-  border: 2px solid var(--primary) !important;
+  border: 1.5px solid var(--primary) !important;
 }
 
-/* Custom Styled Tables for BOQ and Prices */
+/* Engineering Section Label (e.g. "01 / QUANTITY TAKEOFF") */
+.eyebrow-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* Engineering Data Tables (BOQ, Schedules, Market Prices) */
 .premium-table-container {
   overflow-x: auto;
   border-radius: var(--radius-md);
@@ -109,134 +152,178 @@ body {
 .premium-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.95rem;
+  font-size: 0.875rem;
   text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+[dir="rtl"] .premium-table {
+  text-align: right;
 }
 
 .premium-table th {
-  background-color: var(--primary-glow);
-  color: var(--text-primary);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
   font-weight: 600;
-  padding: 14px 16px;
-  border-bottom: 2px solid var(--border-color);
+  font-size: 0.74rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-strong);
+  white-space: nowrap;
 }
 
 .premium-table td {
-  padding: 12px 16px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--border-color);
-  color: var(--text-secondary);
+  color: var(--text-primary);
+  vertical-align: middle;
 }
 
 .premium-table tr.header-row {
-  background-color: rgba(59, 130, 246, 0.05);
+  background-color: var(--bg-elevated);
   font-weight: 700;
-  color: var(--primary);
 }
 
 .premium-table tr.header-row td {
-  color: var(--primary);
+  color: var(--text-primary);
   font-weight: 700;
-  font-family: var(--font-display);
+  font-size: 0.82rem;
+  letter-spacing: 0.02em;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
 }
 
-.premium-table tr:hover:not(.header-row) {
-  background-color: rgba(0, 0, 0, 0.02);
+.premium-table tbody tr:hover:not(.header-row) {
+  background-color: rgba(128, 128, 128, 0.05);
 }
 
-body.dark-mode .premium-table tr:hover:not(.header-row) {
-  background-color: rgba(255, 255, 255, 0.02);
-}
-
-/* Custom Scrollbars */
+/* Scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--text-muted);
-  border-radius: 4px;
+  background: var(--border-strong);
+  border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-secondary);
+  background: var(--text-muted);
 }
 
-/* Buttons */
+/* Flat Crisp Buttons (zero gradient wash, zero neon drop-shadow) */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 10px 20px;
+  gap: 7px;
+  padding: 9px 16px;
   border-radius: var(--radius-md);
+  font-family: var(--font-main);
   font-weight: 600;
+  font-size: 0.875rem;
+  line-height: 1.25;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
   border: 1px solid transparent;
-  font-size: 0.95rem;
+  text-decoration: none;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--primary), var(--primary-hover));
-  color: white;
-  box-shadow: 0 4px 12px var(--primary-glow);
+  background-color: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary);
 }
 
-.btn-primary:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 8px 18px var(--primary-glow);
-  filter: brightness(1.1);
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 
 .btn-secondary {
-  background-color: transparent;
+  background-color: var(--bg-secondary);
   border-color: var(--border-color);
   color: var(--text-primary);
 }
 
-.btn-secondary:hover {
-  background-color: rgba(0, 0, 0, 0.03);
-}
-
-body.dark-mode .btn-secondary:hover {
-  background-color: rgba(255, 255, 255, 0.03);
+.btn-secondary:hover:not(:disabled) {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-strong);
 }
 
 .btn-success {
   background-color: var(--success);
-  color: white;
-  box-shadow: 0 4px 12px var(--success-glow);
+  color: #ffffff;
+  border-color: var(--success);
 }
 
-.btn-success:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.1);
+.btn-success:hover:not(:disabled) {
+  filter: brightness(0.94);
 }
 
-/* Inputs */
+/* Crisp Form Inputs */
 .form-input {
   width: 100%;
-  padding: 12px 16px;
+  padding: 9px 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-color);
   background-color: var(--bg-secondary);
   color: var(--text-primary);
+  font-family: var(--font-main);
+  font-size: 0.875rem;
   outline: none;
-  font-size: 0.95rem;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.form-input:hover:not(:disabled) {
+  border-color: var(--border-strong);
 }
 
 .form-input:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-glow);
+  box-shadow: 0 0 0 2px var(--primary-glow);
+}
+
+/* Status Pill (crisp, non-glowing) */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+
+/* Spinner animation (used sparingly in inline loading states) */
+@keyframes spin-anim {
+  to { transform: rotate(360deg); }
+}
+
+.spin-anim {
+  animation: spin-anim 0.85s linear infinite;
 }
 
 /* Layout Grid */
 .dashboard-grid {
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: 244px 1fr;
   min-height: 100vh;
 }
 
@@ -249,9 +336,9 @@ body.dark-mode .btn-secondary:hover {
   top: 12px;
   left: 12px;
   z-index: 1100;
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border-color);
   background: var(--bg-secondary);
   color: var(--text-primary);
@@ -259,11 +346,11 @@ body.dark-mode .btn-secondary:hover {
   align-items: center;
   justify-content: center;
   box-shadow: var(--shadow-md);
-  transition: all 0.2s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .mobile-menu-btn:active {
-  transform: scale(0.92);
+  background: var(--bg-elevated);
 }
 
 /* Mobile Overlay */
@@ -272,16 +359,14 @@ body.dark-mode .btn-secondary:hover {
   position: fixed;
   inset: 0;
   z-index: 999;
-  background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: rgba(0, 0, 0, 0.5);
 }
 
 /* ========================= */
-/* Sidebar base (for mobile) */
+/* Sidebar base              */
 /* ========================= */
 .sidebar {
-  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 /* Utility Classes for Responsive Grids */
@@ -294,28 +379,23 @@ body.dark-mode .btn-secondary:hover {
 /* Mobile (768px and below)  */
 /* ========================= */
 @media (max-width: 768px) {
-
-  /* Dashboard layout: single column */
   .dashboard-grid {
     grid-template-columns: 1fr;
   }
 
-  /* Show hamburger */
   .mobile-menu-btn {
     display: flex;
   }
 
-  /* Show overlay when menu open */
   .mobile-overlay {
     display: block;
   }
 
-  /* Sidebar: fixed, slide out left by default */
   .sidebar {
     position: fixed !important;
     top: 0 !important;
     left: 0;
-    width: 280px;
+    width: 272px;
     height: 100vh !important;
     z-index: 1050;
     transform: translateX(-100%);
@@ -327,7 +407,6 @@ body.dark-mode .btn-secondary:hover {
     transform: translateX(0);
   }
 
-  /* RTL sidebar: slide from right */
   [dir="rtl"] .sidebar {
     left: auto;
     right: 0;
@@ -343,160 +422,97 @@ body.dark-mode .btn-secondary:hover {
     right: 12px;
   }
 
-  /* Main content: full width, add top padding for hamburger */
   .dashboard-grid > main {
-    padding-top: 60px;
+    padding-top: 56px;
   }
 
-  /* Auth panel responsive */
   .auth-panel {
     padding: 28px 18px !important;
     margin: 0 4px;
-    border-radius: 14px !important;
+    border-radius: var(--radius-lg) !important;
   }
 
   .auth-panel h2 {
-    font-size: 1.3rem !important;
+    font-size: 1.25rem !important;
   }
 
   .auth-panel h3 {
-    font-size: 1.1rem !important;
+    font-size: 1.05rem !important;
   }
 
-  /* Landing page hero responsive */
   .landing-hero h1 {
     font-size: 2rem !important;
   }
 
   .landing-hero p {
-    font-size: 1rem !important;
+    font-size: 0.98rem !important;
   }
 
-  .landing-hero img {
-    width: 100px !important;
-    height: 100px !important;
-  }
-
-  /* Fix feature grid to single column */
   .features-grid {
     grid-template-columns: 1fr !important;
   }
 
-  /* Pricing grid to 2 cols on small */
   .pricing-grid {
     grid-template-columns: repeat(2, 1fr) !important;
   }
 
-  /* Glass panel spacing */
   .glass-panel {
     padding: 16px;
   }
 
-  /* Glass card spacing */
   .glass-card {
-    padding: 14px;
+    padding: 16px;
   }
 
-  /* Buttons touch-friendly size */
   .btn {
-    min-height: 44px;
-    font-size: 0.88rem;
+    min-height: 40px;
+    font-size: 0.85rem;
   }
 
-  /* Form inputs touch-friendly */
   .form-input {
-    min-height: 44px;
-    font-size: 1rem;
+    min-height: 40px;
+    font-size: 0.95rem;
   }
 
-  /* Dashboard content padding */
   .dashboard-content {
     padding: 16px !important;
   }
 
   .dashboard-content h2 {
-    font-size: 1.5rem !important;
+    font-size: 1.4rem !important;
   }
 
-  /* Landing page footer links wrap */
   footer > div {
     flex-wrap: wrap;
     gap: 10px !important;
   }
-  
-  /* Responsive Grids */
+
   .grid-cols-2, .grid-cols-3, .grid-cols-4, .grid-cols-classify {
     grid-template-columns: 1fr !important;
   }
-}
 
-/* ========================= */
-/* Small phones (480px)      */
-/* ========================= */
-@media (max-width: 480px) {
-
-  .pricing-grid {
-    grid-template-columns: 1fr !important;
-  }
-
-  .auth-panel {
-    padding: 22px 14px !important;
-  }
-
-  .landing-hero h1 {
-    font-size: 1.6rem !important;
-  }
-
-  /* Premium table mobile scroll hint */
-  .premium-table-container {
-    position: relative;
-  }
-
-  .premium-table {
-    font-size: 0.82rem;
-  }
-
-  .premium-table th,
-  .premium-table td {
-    padding: 8px 10px;
-  }
-
-  .dashboard-content {
-    padding: 12px !important;
-  }
-
-  .dashboard-content h2 {
-    font-size: 1.25rem !important;
-  }
-}
-
-/* --- COMPREHENSIVE MOBILE OVERRIDES INJECTED --- */
-@media (max-width: 768px) {
-  /* Prevent horizontal scrolling on body */
   body, html {
     overflow-x: hidden !important;
     width: 100vw !important;
     max-width: 100% !important;
   }
-  
-  /* Make all tables scrollable instead of overflowing the page */
-  .table-container, 
-  div[style*="overflow-x: auto"], 
+
+  .table-container,
+  div[style*="overflow-x: auto"],
   div[style*="overflowX: auto"] {
     width: 100% !important;
     max-width: 100vw !important;
     display: block !important;
     overflow-x: auto !important;
     -webkit-overflow-scrolling: touch;
-    margin-bottom: 20px;
-  }
-  
-  table {
-    min-width: 600px !important; /* Force tables to stretch inside their scroll container */
+    margin-bottom: 16px;
   }
 
-  /* Fix horizontal Stepper overflowing */
-  .glass-panel[style*="overflow-x: auto"], 
+  table {
+    min-width: 600px !important;
+  }
+
+  .glass-panel[style*="overflow-x: auto"],
   .glass-panel[style*="overflowX: auto"] {
     width: calc(100vw - 20px) !important;
     margin: 10px auto !important;
@@ -507,25 +523,49 @@ body.dark-mode .btn-secondary:hover {
     -webkit-overflow-scrolling: touch;
     justify-content: flex-start !important;
   }
-  
-  .glass-panel[style*="overflow-x: auto"] > div, 
+
+  .glass-panel[style*="overflow-x: auto"] > div,
   .glass-panel[style*="overflowX: auto"] > div {
     min-width: 120px !important;
     scroll-snap-align: start;
     flex-shrink: 0;
   }
 
-  /* Fix the content area padding that pushes things out */
   .dashboard-grid > main > div[style*="padding: 0 30px"] {
     padding: 0 10px 30px !important;
   }
+}
 
-  /* Make sure the FAB is positioned properly and doesn't block text */
-  [data-testid="stVerticalBlock"] > div:has(.support-fab-anchor) + div button,
-  div:has(.support-fab-anchor) + div button {
-    bottom: 15px !important;
-    right: 15px !important;
-    width: 50px !important;
-    height: 50px !important;
+/* ========================= */
+/* Small phones (480px)      */
+/* ========================= */
+@media (max-width: 480px) {
+  .pricing-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .auth-panel {
+    padding: 22px 14px !important;
+  }
+
+  .landing-hero h1 {
+    font-size: 1.65rem !important;
+  }
+
+  .premium-table {
+    font-size: 0.8rem;
+  }
+
+  .premium-table th,
+  .premium-table td {
+    padding: 7px 9px;
+  }
+
+  .dashboard-content {
+    padding: 12px !important;
+  }
+
+  .dashboard-content h2 {
+    font-size: 1.2rem !important;
   }
 }

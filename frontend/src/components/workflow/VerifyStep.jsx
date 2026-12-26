@@ -284,7 +284,7 @@ export default function VerifyStep({
   const renderFieldWarnHint = (fieldKey) =>
     fieldWarnings[fieldKey] ? (
       <div style={{ fontSize: '0.73rem', color: '#d97706', marginTop: '4px', lineHeight: 1.35 }}>
-        ⚠ {fieldWarnings[fieldKey]}
+        {fieldWarnings[fieldKey]}
       </div>
     ) : null;
 
@@ -297,7 +297,7 @@ export default function VerifyStep({
           <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.8)', zIndex: 9999, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
             <div style={{ background: '#1e293b', padding: '15px', borderRadius: '8px', width: '100%', maxWidth: '1200px', maxHeight: '95vh', display: 'flex', flexDirection: 'column' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                <h3 style={{ color: 'white', margin: 0 }}>👁️ Auto-Coloring Takeoff Viewer (OpenCV)</h3>
+                <h3 style={{ color: 'white', margin: 0 }}>Auto-Coloring Takeoff Viewer (OpenCV)</h3>
                 <button onClick={() => setMarkupImage(null)} style={{ background: '#ef4444', color: 'white', border: 'none', padding: '8px 16px', borderRadius: '4px', cursor: 'pointer' }}>Close</button>
               </div>
               <div style={{ flex: 1, overflow: 'auto', background: '#000', borderRadius: '4px', display: 'flex', flexDirection: 'column', gap: '20px', padding: '20px' }}>
@@ -336,7 +336,7 @@ export default function VerifyStep({
             onClick={() => setMarkupImage('show')}
             style={{ fontSize: '0.9rem', background: '#3b82f6', color: 'white', padding: '6px 12px', borderRadius: '4px', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px' }}
           >
-            👁️ {isArabic ? 'عرض التلوين التلقائي' : 'View CV Takeoffs'}
+            {isArabic ? 'عرض التلوين التلقائي' : 'View CV Takeoffs'}
           </button>
         </h3>
       <div style={{ padding: '15px 20px', backgroundColor: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', borderRadius: '8px', display: 'flex', alignItems: 'flex-start', gap: '12px', marginBottom: '25px', textAlign: isArabic ? 'right' : 'left' }}>
@@ -357,7 +357,7 @@ export default function VerifyStep({
         {extractionResults && Object.values(extractionResults).filter(res => res._ok === false).length > 0 && (
           <div style={{ backgroundColor: '#fff1f2', borderLeft: '4px solid #e11d48', padding: '15px', marginBottom: '20px', borderRadius: '4px', boxShadow: 'var(--shadow-sm)' }}>
             <h4 style={{ color: '#be123c', fontSize: '1rem', fontWeight: 700, marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              🚨 {isArabic ? 'تنبيه: انخفاض جودة بعض المخططات' : 'Alert: Low Clarity on Some Pages'}
+              {isArabic ? 'تنبيه: انخفاض جودة بعض المخططات' : 'Alert: Low Clarity on Some Pages'}
             </h4>
             <p style={{ margin: '0 0 10px 0', color: '#9f1239', fontSize: '0.9rem' }}>
               {isArabic 
@@ -378,7 +378,7 @@ export default function VerifyStep({
         {fieldWarnEntries.length > 0 && (
           <div style={{ backgroundColor: 'rgba(245, 158, 11, 0.12)', borderLeft: '4px solid #f59e0b', padding: '14px 16px', marginBottom: '18px', borderRadius: '6px' }}>
             <h4 style={{ color: '#d97706', fontSize: '0.95rem', fontWeight: 700, margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              🟡 {isArabic
+              {isArabic
                 ? `حقول غير موجودة بوضوح في المخططات (${fieldWarnEntries.length}) — يرجى التحقق السريع`
                 : `Not Found Clearly in Drawings (${fieldWarnEntries.length} fields) — Please Verify`}
             </h4>
@@ -395,7 +395,7 @@ export default function VerifyStep({
         {sanityWarnings && sanityWarnings.length > 0 && (
           <div style={{ backgroundColor: '#fee2e2', borderLeft: '4px solid #ef4444', padding: '15px', marginBottom: '20px', borderRadius: '4px' }}>
             <h4 style={{ color: '#b91c1c', fontSize: '1rem', fontWeight: 700, marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              ⚠️ {isArabic ? 'تحذيرات هندسية' : 'Engineering Warnings'}
+              {isArabic ? 'تحذيرات هندسية' : 'Engineering Warnings'}
             </h4>
             <ul style={{ margin: 0, paddingLeft: '20px', color: '#991b1b', fontSize: '0.9rem' }}>
               {sanityWarnings.map((warn, i) => (
@@ -600,7 +600,7 @@ export default function VerifyStep({
           {(confirmedData.openings?.windows?.length > 0 || confirmedData.openings?.doors?.length > 0) && (
             <div style={{ marginTop: '10px', background: 'rgba(15,23,42,0.03)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '16px', textAlign: isArabic ? 'right' : 'left' }}>
               <h4 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                🪟 {isArabic ? 'تفصيل النوافذ والأبواب (لكل نوع)' : 'Windows & Doors Breakdown (per type)'}
+                {isArabic ? 'تفصيل النوافذ والأبواب (لكل نوع)' : 'Windows & Doors Breakdown (per type)'}
                 {confirmedData.openings?._source === 'vector_text' && (
                   <span style={{ fontSize: '0.7rem', background: '#dcfce7', color: '#166534', padding: '2px 8px', borderRadius: '10px', fontWeight: 600 }}>
                     {isArabic ? '✓ قراءة دقيقة من المخطط' : '✓ Read from drawing'}
@@ -608,7 +608,7 @@ export default function VerifyStep({
                 )}
                 {confirmedData.openings?._needs_size_review && (
                   <span style={{ fontSize: '0.7rem', background: '#fef3c7', color: '#b45309', padding: '2px 8px', borderRadius: '10px', fontWeight: 600 }}>
-                    {isArabic ? '⚠ بعض المقاسات تحتاج مراجعة' : '⚠ Some sizes need review'}
+                    {isArabic ? 'بعض المقاسات تحتاج مراجعة' : 'Some sizes need review'}
                   </span>
                 )}
               </h4>
@@ -637,10 +637,10 @@ export default function VerifyStep({
                             <td style={{ padding: '5px 4px' }}>
                               {(wm > 0 && hm > 0) ? `${wm.toFixed(2)} × ${hm.toFixed(2)}` : (isArabic ? '— غير موجود، أدخل المقاس' : '— Not found, please verify')}
                               {missingDim && (
-                                <span title={isArabic ? 'تعذّر قراءة المقاس — يُرجى إدخاله' : 'size could not be read — please enter it'} style={{ color: '#d97706', marginInlineStart: '5px' }}>⚠</span>
+                                <span title={isArabic ? 'تعذّر قراءة المقاس — يُرجى إدخاله' : 'size could not be read — please enter it'} style={{ color: '#d97706', marginInlineStart: '5px' }}></span>
                               )}
                               {w.size_source === 'vision' && wm > 0 && hm > 0 && (
-                                <span title={isArabic ? 'مقاس مقروء بصرياً من الجدول — يُفضّل التأكد' : 'size read visually from the schedule — best to verify'} style={{ color: '#3b82f6', marginInlineStart: '5px', fontSize: '0.7rem' }}>📷</span>
+                                <span title={isArabic ? 'مقاس مقروء بصرياً من الجدول — يُفضّل التأكد' : 'size read visually from the schedule — best to verify'} style={{ color: '#3b82f6', marginInlineStart: '5px', fontSize: '0.7rem' }}></span>
                               )}
                             </td>
                             <td style={{ padding: '5px 4px' }}>{c}</td>
@@ -707,7 +707,7 @@ export default function VerifyStep({
               onClick={() => setShowTableEditor(true)}
               style={{ background: '#3b82f6', color: 'white', border: 'none', padding: '10px 20px', borderRadius: '6px', fontSize: '0.95rem', cursor: 'pointer', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px', boxShadow: '0 4px 6px rgba(59, 130, 246, 0.3)' }}
             >
-              📝 {isArabic ? 'محرر الجداول الهندسية (بديل الإدخال اليدوي)' : 'Engineering Schedules Editor (Manual Input)'}
+              {isArabic ? 'محرر الجداول الهندسية (بديل الإدخال اليدوي)' : 'Engineering Schedules Editor (Manual Input)'}
             </button>
             <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '8px' }}>
               {isArabic ? 'استخدم هذا المحرر لإدخال جداول القواعد والأعمدة إذا فشل الذكاء الاصطناعي في التعرف عليها بدلاً من الاعتماد على الفرضيات.' : 'Use this editor to manually input footings and columns if AI extraction failed, instead of relying on assumptions.'}
@@ -729,7 +729,7 @@ export default function VerifyStep({
           {/* Engineering Assumptions Section */}
           <div style={{ marginTop: '20px', borderTop: '1px solid #e5e7eb', paddingTop: '20px' }}>
             <h4 style={{ fontSize: '1rem', fontWeight: 600, marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              ⚙️ {isArabic ? 'الافتراضات الهندسية (أبعاد ونسب تقديرية قابلة للتعديل)' : 'Engineering Assumptions & Estimators (Editable)'}
+              {isArabic ? 'الافتراضات الهندسية (أبعاد ونسب تقديرية قابلة للتعديل)' : 'Engineering Assumptions & Estimators (Editable)'}
             </h4>
             <div className="grid-cols-2" style={{ gap: '15px' }}>
               <div>
@@ -838,7 +838,7 @@ export default function VerifyStep({
                 alignItems: 'center',
                 gap: '8px'
               }}>
-                <span>⚠️</span>
+                <span></span>
                 <span>
                   {isArabic 
                     ? 'تم تقدير بعض القيم المميزة باللون الأصفر تلقائياً بناءً على قواعد هندسية تقريبية لعدم توفرها بالملفات. يرجى مراجعتها وتأكيدها.' 

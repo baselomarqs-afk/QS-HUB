@@ -20,8 +20,8 @@ export default function Admin({ token, isArabic }) {
     {
       role: 'assistant',
       content: isArabic
-        ? 'أهلاً بك يا منشئ المنصة! 👑\n\nأنا **المدير التنفيذي ومشرف العمليات (AI Operations Director)** للمنصة بالكامل. أملك صلاحية مباشرة على قاعدة البيانات والمبيعات والدعم الفني وأسعار السوق — اختر أمراً سريعاً أدناه أو اكتب ما تريد تنفيذه.'
-        : 'Welcome Founder! 👑\n\nI am the **AI Operations Director & Platform Supervisor**. I have live operational tools over users, real MRR revenue, per-tool subscriptions & credits, complaints, feedback, live UAE market prices, and system health. Pick a quick command below or ask directly.'
+        ? 'أهلاً بك يا منشئ المنصة! \n\nأنا **المدير التنفيذي ومشرف العمليات (AI Operations Director)** للمنصة بالكامل. أملك صلاحية مباشرة على قاعدة البيانات والمبيعات والدعم الفني وأسعار السوق — اختر أمراً سريعاً أدناه أو اكتب ما تريد تنفيذه.'
+        : 'Welcome Founder! \n\nI am the **AI Operations Director & Platform Supervisor**. I have live operational tools over users, real MRR revenue, per-tool subscriptions & credits, complaints, feedback, live UAE market prices, and system health. Pick a quick command below or ask directly.'
     }
   ]);
   const [chatLoading, setChatLoading] = useState(false);
@@ -258,7 +258,7 @@ export default function Admin({ token, isArabic }) {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '30px' }}>
         <div>
           <h1 style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--primary)', margin: 0 }}>
-            {isArabic ? 'لوحة تحكم المسؤول 👑' : 'Founder Admin Dashboard 👑'}
+            {isArabic ? 'لوحة تحكم المسؤول ' : 'Founder Admin Dashboard '}
           </h1>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem', marginTop: '5px' }}>
             {isArabic ? 'إدارة المستخدمين والاشتراكات وصحة النظام وعمليات الصيانة بالكامل.' : 'Oversee users, subscriptions, system health, and global rules.'}
@@ -276,15 +276,15 @@ export default function Admin({ token, isArabic }) {
         paddingBottom: '5px'
       }}>
         {[
-          { id: 'users', label: isArabic ? '👥 المستخدمين' : '👥 Users' },
-          { id: 'subscriptions', label: isArabic ? '💳 الاشتراكات' : '💳 Subscriptions' },
-          { id: 'system', label: isArabic ? '⚙️ حالة النظام' : '⚙️ System Health' },
-          { id: 'chat', label: isArabic ? '🤖 AI Manager' : '🤖 AI Manager' },
-          { id: 'rules', label: isArabic ? '🧠 قواعد التعلم' : '🧠 AI Learning' },
-          { id: 'complaints', label: isArabic ? '🚨 شكاوى العملاء' : '🚨 Complaints' },
+          { id: 'users', label: isArabic ? 'المستخدمين' : 'Users' },
+          { id: 'subscriptions', label: isArabic ? 'الاشتراكات' : 'Subscriptions' },
+          { id: 'system', label: isArabic ? 'حالة النظام' : 'System Health' },
+          { id: 'chat', label: isArabic ? 'AI Manager' : 'AI Manager' },
+          { id: 'rules', label: isArabic ? 'قواعد التعلم' : 'AI Learning' },
+          { id: 'complaints', label: isArabic ? 'شكاوى العملاء' : 'Complaints' },
           { id: 'feedback', label: isArabic ? '⭐ تقييمات الأدوات' : '⭐ Tool Feedback' },
-          { id: 'inquiries', label: isArabic ? '📩 الاستفسارات' : '📩 Inquiries' },
-          { id: 'reviews', label: isArabic ? '🌟 إدارة المراجعات' : '🌟 Reviews Moderation' }
+          { id: 'inquiries', label: isArabic ? 'الاستفسارات' : 'Inquiries' },
+          { id: 'reviews', label: isArabic ? 'إدارة المراجعات' : 'Reviews Moderation' }
         ].map(tab => (
 
           <button
@@ -439,7 +439,7 @@ export default function Admin({ token, isArabic }) {
 
                 {systemStats.analytics && (
                   <div style={{ marginBottom: '35px' }}>
-                    <h4 style={{ fontWeight: 700, marginBottom: '15px' }}>📊 {isArabic ? 'إحصائيات النشاط والزوار' : 'Live Activity & Visitor Analytics'}</h4>
+                    <h4 style={{ fontWeight: 700, marginBottom: '15px' }}>{isArabic ? 'إحصائيات النشاط والزوار' : 'Live Activity & Visitor Analytics'}</h4>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '15px', marginBottom: '20px' }}>
                       <div style={{ padding: '18px', background: 'var(--bg-secondary)', borderRadius: '12px', textAlign: 'center', borderTop: '3px solid #3b82f6' }}>
                         <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '5px' }}>{isArabic ? 'إجمالي الزوار (24س)' : 'Total Visitors (24h)'}</p>
@@ -505,13 +505,13 @@ export default function Admin({ token, isArabic }) {
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '30px', marginBottom: '30px' }}>
                   <div>
-                    <h4 style={{ fontWeight: 700, marginBottom: '15px' }}>🔑 {isArabic ? 'المتغيرات البيئية' : 'Environment Settings'}</h4>
+                    <h4 style={{ fontWeight: 700, marginBottom: '15px' }}>{isArabic ? 'المتغيرات البيئية' : 'Environment Settings'}</h4>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                       {Object.entries(systemStats.env_status).map(([env, configured]) => (
                         <div key={env} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 15px', background: 'var(--bg-secondary)', borderRadius: '8px' }}>
                           <code style={{ fontSize: '0.85rem' }}>{env}</code>
                           <span style={{ fontWeight: 700, color: configured ? 'var(--success)' : 'var(--error)' }}>
-                            {configured ? (isArabic ? '🟢 مهيأ' : 'Configured') : (isArabic ? '🔴 مفقود' : 'Missing')}
+                            {configured ? (isArabic ? 'مهيأ' : 'Configured') : (isArabic ? 'مفقود' : 'Missing')}
                           </span>
                         </div>
                       ))}
@@ -519,26 +519,26 @@ export default function Admin({ token, isArabic }) {
                   </div>
 
                   <div>
-                    <h4 style={{ fontWeight: 700, marginBottom: '15px' }}>🔌 {isArabic ? 'اتصال المحركات وقواعد البيانات' : 'Core Integration Pings'}</h4>
+                    <h4 style={{ fontWeight: 700, marginBottom: '15px' }}>{isArabic ? 'اتصال المحركات وقواعد البيانات' : 'Core Integration Pings'}</h4>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 15px', background: 'var(--bg-secondary)', borderRadius: '8px' }}>
                         <span>Database Connectivity (TiDB Cloud)</span>
                         <span style={{ fontWeight: 700, color: systemStats.db_ok ? 'var(--success)' : 'var(--error)' }}>
-                          {systemStats.db_ok ? '🟢 Success' : `🔴 Failed (${systemStats.db_error})`}
+                          {systemStats.db_ok ? 'Success' : `Failed (${systemStats.db_error})`}
                         </span>
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 15px', background: 'var(--bg-secondary)', borderRadius: '8px' }}>
                         <span>{isArabic ? 'محرك القراءة البصرية (AI Vision OCR)' : 'AI Vision OCR Engine (Gemini Multi-Key)'}</span>
                         <span style={{ fontWeight: 700, color: systemStats.ocr_ready ? 'var(--success)' : 'var(--error)' }}>
                           {systemStats.ocr_ready
-                            ? `🟢 Ready${systemStats.vision_ocr_keys ? ` (${systemStats.vision_ocr_keys} Keys)` : ''}`
-                            : '🔴 Missing'}
+                            ? `Ready${systemStats.vision_ocr_keys ? ` (${systemStats.vision_ocr_keys} Keys)` : ''}`
+                            : 'Missing'}
                         </span>
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 15px', background: 'var(--bg-secondary)', borderRadius: '8px' }}>
                         <span>PyMuPDF Blueprint Renderer</span>
                         <span style={{ fontWeight: 700, color: systemStats.pdf_ready ? 'var(--success)' : 'var(--error)' }}>
-                          {systemStats.pdf_ready ? '🟢 Ready' : '🔴 Missing'}
+                          {systemStats.pdf_ready ? 'Ready' : 'Missing'}
                         </span>
                       </div>
                     </div>
@@ -547,7 +547,7 @@ export default function Admin({ token, isArabic }) {
 
                 <hr style={{ border: 'none', height: '1px', backgroundColor: 'var(--border-color)', margin: '25px 0' }} />
 
-                <h4 style={{ fontWeight: 700, marginBottom: '15px' }}>💾 {isArabic ? 'طبقة التخزين المؤقت للمخططات' : 'Storage & Caching Layer'}</h4>
+                <h4 style={{ fontWeight: 700, marginBottom: '15px' }}>{isArabic ? 'طبقة التخزين المؤقت للمخططات' : 'Storage & Caching Layer'}</h4>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '20px' }}>
                   <div style={{ padding: '20px', background: 'var(--bg-secondary)', borderRadius: '12px', textAlign: 'center' }}>
                     <p style={{ color: 'var(--text-secondary)', fontSize: '0.82rem', marginBottom: '5px' }}>Cache Folder Status</p>
@@ -570,19 +570,19 @@ export default function Admin({ token, isArabic }) {
               <div style={{ height: '580px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
                   {(isArabic ? [
-                    { label: '📊 التقرير التنفيذي والإيرادات الحقيقية', q: 'أعطني التقرير التنفيذي الكامل والإيرادات الشهرية الحقيقية لكل أداة وحركة الزوار.' },
-                    { label: '🚨 شكاوى الدعم المفتوحة', q: 'اعرض لي جميع شكاوى وتذاكر خدمة العملاء المفتوحة حالياً.' },
+                    { label: 'التقرير التنفيذي والإيرادات الحقيقية', q: 'أعطني التقرير التنفيذي الكامل والإيرادات الشهرية الحقيقية لكل أداة وحركة الزوار.' },
+                    { label: 'شكاوى الدعم المفتوحة', q: 'اعرض لي جميع شكاوى وتذاكر خدمة العملاء المفتوحة حالياً.' },
                     { label: '⭐ تقييمات الأدوات الـ 3', q: 'اعرض ملخص تقييمات المستخدمين لأدوات المنصة الثلاث.' },
-                    { label: '📈 تحديث أسعار السوق الحي الآن', q: 'قم بتحديث أسعار السوق الإماراتي الآن عبر البحث الحي.' },
-                    { label: '⚙️ فحص صحة النظام ومفاتيح API', q: 'افحص صحة السيرفر وقاعدة البيانات وحالة جميع مفاتيح Gemini الـ 20.' },
-                    { label: '📁 أحدث مشاريع المنصة', q: 'اعرض أحدث المشاريع المنجزة عبر الأدوات الثلاث.' },
+                    { label: 'تحديث أسعار السوق الحي الآن', q: 'قم بتحديث أسعار السوق الإماراتي الآن عبر البحث الحي.' },
+                    { label: 'فحص صحة النظام ومفاتيح API', q: 'افحص صحة السيرفر وقاعدة البيانات وحالة جميع مفاتيح Gemini الـ 20.' },
+                    { label: 'أحدث مشاريع المنصة', q: 'اعرض أحدث المشاريع المنجزة عبر الأدوات الثلاث.' },
                   ] : [
-                    { label: '📊 Executive Briefing & Real MRR', q: 'Give me the live executive dashboard with real MRR breakdown per tool, users, projects & visitors.' },
-                    { label: '🚨 Open Support Tickets', q: 'List all open customer support complaints right now.' },
+                    { label: 'Executive Briefing & Real MRR', q: 'Give me the live executive dashboard with real MRR breakdown per tool, users, projects & visitors.' },
+                    { label: 'Open Support Tickets', q: 'List all open customer support complaints right now.' },
                     { label: '⭐ Tool Feedback Summary', q: 'Show me the tool feedback ratings and recent user comments.' },
-                    { label: '📈 Sync Live UAE Market Prices', q: 'Trigger a live Google Search sync of UAE market prices now.' },
-                    { label: '⚙️ System & 20-Key Pool Health', q: 'Run a live system health check including database, cache, and all 20 Gemini API keys.' },
-                    { label: '📁 Recent Projects (All 3 Tools)', q: 'List the latest projects across QTO, Work Programme, and Cash Flow.' },
+                    { label: 'Sync Live UAE Market Prices', q: 'Trigger a live Google Search sync of UAE market prices now.' },
+                    { label: 'System & 20-Key Pool Health', q: 'Run a live system health check including database, cache, and all 20 Gemini API keys.' },
+                    { label: 'Recent Projects (All 3 Tools)', q: 'List the latest projects across QTO, Work Programme, and Cash Flow.' },
                   ]).map((cmd, idx) => (
                     <button
                       key={idx}
@@ -629,7 +629,7 @@ export default function Admin({ token, isArabic }) {
                           borderLeft: msg.action_result.success ? '3px solid var(--success)' : '3px solid var(--error)'
                         }}>
                           <strong style={{ display: 'block', color: msg.action_result.success ? 'var(--success)' : 'var(--error)' }}>
-                            {msg.action_result.success ? '✓ Live Operation Executed:' : '⚠️ Operation Notice:'}
+                            {msg.action_result.success ? '✓ Live Operation Executed:' : 'Operation Notice:'}
                           </strong>
                           <span>{msg.action_result.message}</span>
                           {msg.action_result.data && (
@@ -672,7 +672,7 @@ export default function Admin({ token, isArabic }) {
             {activeTab === 'rules' && (
               <div>
                 <h3 style={{ fontSize: '1.2rem', fontWeight: 800, marginBottom: '8px' }}>
-                  🧠 {isArabic ? 'مراجعة وتأكيد قواعد التعلم التلقائي' : 'Global AI Learning Queue'}
+                  {isArabic ? 'مراجعة وتأكيد قواعد التعلم التلقائي' : 'Global AI Learning Queue'}
                 </h3>
                 <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '25px' }}>
                   {isArabic 
@@ -738,7 +738,7 @@ export default function Admin({ token, isArabic }) {
             {activeTab === 'complaints' && (
               <div>
                 <h3 style={{ fontSize: '1.2rem', fontWeight: 800, marginBottom: '20px' }}>
-                  🚨 {isArabic ? 'صندوق شكاوى العملاء' : 'Customer Support Escalated Complaints'}
+                  {isArabic ? 'صندوق شكاوى العملاء' : 'Customer Support Escalated Complaints'}
                 </h3>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
                   {complaints.length === 0 ? (
@@ -805,14 +805,14 @@ export default function Admin({ token, isArabic }) {
                         <div style={{ fontWeight: 800, fontSize: '1rem', marginBottom: '8px', color: 'var(--text-primary)' }}>{s.tool_name}</div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
                           <span style={{ fontSize: '1.6rem', fontWeight: 800, color: '#eab308' }}>{Number(s.avg_rating).toFixed(2)}</span>
-                          <span style={{ color: '#eab308', fontSize: '1.1rem' }}>★</span>
+                          <span style={{ color: '#eab308', fontSize: '1.1rem' }}></span>
                           <span style={{ color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
                             ({s.total} {isArabic ? 'تقييم' : 'ratings'})
                           </span>
                         </div>
                         <div style={{ display: 'flex', gap: '12px', fontSize: '0.8rem' }}>
-                          <span style={{ color: 'var(--success)' }}>👍 {s.positive}</span>
-                          <span style={{ color: 'var(--error)' }}>👎 {s.negative}</span>
+                          <span style={{ color: 'var(--success)' }}>{s.positive}</span>
+                          <span style={{ color: 'var(--error)' }}>{s.negative}</span>
                         </div>
                       </div>
                     ))}
@@ -841,7 +841,7 @@ export default function Admin({ token, isArabic }) {
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                               <span style={{ color: '#eab308', fontSize: '1rem', letterSpacing: '2px' }}>
-                                {'★'.repeat(f.rating)}{'☆'.repeat(5 - f.rating)}
+                                {''.repeat(f.rating)}{''.repeat(5 - f.rating)}
                               </span>
                               <span style={{
                                 padding: '2px 10px', borderRadius: '10px', fontSize: '0.75rem', fontWeight: 700,
@@ -873,7 +873,7 @@ export default function Admin({ token, isArabic }) {
             {activeTab === 'inquiries' && (
               <div>
                 <h3 style={{ fontSize: '1.2rem', fontWeight: 800, marginBottom: '20px' }}>
-                  📩 {isArabic ? 'صندوق الاستفسارات ورسائل الدعم' : 'Inquiries & Support Messages'}
+                  {isArabic ? 'صندوق الاستفسارات ورسائل الدعم' : 'Inquiries & Support Messages'}
                 </h3>
                 {inquiries.length === 0 ? (
                   <div style={{ padding: '25px', background: 'var(--bg-secondary)', borderRadius: '12px', textAlign: 'center', color: 'var(--text-secondary)' }}>
@@ -964,7 +964,7 @@ export default function Admin({ token, isArabic }) {
                             className="btn btn-secondary"
                             style={{ padding: '6px 14px', fontSize: '0.82rem', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                           >
-                            ✉️ {isArabic ? 'إرسال رد عبر الإيميل' : 'Reply via Email'}
+                            {isArabic ? 'إرسال رد عبر الإيميل' : 'Reply via Email'}
                           </a>
                         </div>
                       </div>
@@ -979,12 +979,12 @@ export default function Admin({ token, isArabic }) {
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>
                   <h3 style={{ fontSize: '1.2rem', fontWeight: 800 }}>
-                    🌟 {isArabic ? 'إدارة واعتماد مراجعات المستخدمين' : 'Reviews & Testimonials Moderation'}
+                    {isArabic ? 'إدارة واعتماد مراجعات المستخدمين' : 'Reviews & Testimonials Moderation'}
                   </h3>
                   <div style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
                     {isArabic 
-                      ? '⚠️ المراجعات الجديدة تتطلب موافقة الأدمن لتظهر على الموقع للعامة' 
-                      : '⚠️ New reviews require admin approval before appearing publicly'}
+                      ? 'المراجعات الجديدة تتطلب موافقة الأدمن لتظهر على الموقع للعامة' 
+                      : 'New reviews require admin approval before appearing publicly'}
                   </div>
                 </div>
 
@@ -1005,7 +1005,7 @@ export default function Admin({ token, isArabic }) {
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '10px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                             <span style={{ color: '#eab308', fontSize: '1.1rem', letterSpacing: '2px' }}>
-                              {'★'.repeat(r.rating)}{'☆'.repeat(5 - r.rating)}
+                              {''.repeat(r.rating)}{''.repeat(5 - r.rating)}
                             </span>
                             <span style={{ fontWeight: 800, fontSize: '1rem', color: 'var(--text-primary)' }}>
                               {r.user_name}
@@ -1040,7 +1040,7 @@ export default function Admin({ token, isArabic }) {
                                 background: 'rgba(59,130,246,0.15)',
                                 color: 'var(--primary)'
                               }}>
-                                🌟 {isArabic ? 'مميز' : 'Featured'}
+                                {isArabic ? 'مميز' : 'Featured'}
                               </span>
                             )}
                           </div>
@@ -1083,7 +1083,7 @@ export default function Admin({ token, isArabic }) {
                               className="btn btn-secondary"
                               style={{ padding: '6px 12px', fontSize: '0.82rem' }}
                             >
-                              {r.is_featured === 1 ? (isArabic ? 'إلغاء التمييز' : 'Unfeature') : (isArabic ? '🌟 تمييز في الواجهة' : '🌟 Set Featured')}
+                              {r.is_featured === 1 ? (isArabic ? 'إلغاء التمييز' : 'Unfeature') : (isArabic ? 'تمييز في الواجهة' : 'Set Featured')}
                             </button>
 
                             <button

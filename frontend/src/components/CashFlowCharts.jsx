@@ -74,7 +74,7 @@ export default function CashFlowCharts({ rows, summary, isArabic }) {
       <div style={boxStyle}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
           <strong style={{ color: 'var(--text-primary)', fontSize: '0.92rem' }}>
-            📈 {t('S-Curve — Cumulative Progress & Cash (AED)', 'منحنى S-Curve — الإنجاز والتدفق التراكمي (درهم)')}
+            {t('S-Curve — Cumulative Progress & Cash (AED)', 'منحنى S-Curve — الإنجاز والتدفق التراكمي (درهم)')}
           </strong>
           <div style={{ display: 'flex', gap: 10, fontSize: '0.72rem', color: 'var(--text-muted)' }}>
             <span style={{ color: '#3b82f6' }}>● {t('Planned', 'المخطط')}</span>
@@ -140,7 +140,7 @@ export default function CashFlowCharts({ rows, summary, isArabic }) {
       <div style={boxStyle}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
           <strong style={{ color: 'var(--text-primary)', fontSize: '0.92rem' }}>
-            💸 {t('Monthly Cash In / Out & Cumulative Cash Flow', 'التدفق الشهري (داخل/خارج) والرصيد التراكمي')}
+            {t('Monthly Cash In / Out & Cumulative Cash Flow', 'التدفق الشهري (داخل/خارج) والرصيد التراكمي')}
           </strong>
           <div style={{ display: 'flex', gap: 10, fontSize: '0.72rem', color: 'var(--text-muted)' }}>
             <span style={{ color: '#10b981' }}>■ {t('Cash In', 'وارد')}</span>

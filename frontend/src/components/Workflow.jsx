@@ -1047,38 +1047,37 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
       <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', direction: isArabic ? 'rtl' : 'ltr', textAlign: isArabic ? 'right' : 'left' }}>
       
       {/* 7-Step Header Indicator (maps to backend steps 1-6 and 8) */}
-      <div className="glass-panel" style={{ margin: '20px 30px', padding: '15px 20px', display: 'flex', justifyContent: 'space-between', gap: '8px', overflowX: 'auto' }}>
+      <div className="glass-panel" style={{ margin: '20px 30px 18px', padding: '10px 12px', display: 'flex', justifyContent: 'space-between', gap: '6px', overflowX: 'auto' }}>
         {[1, 2, 3, 4, 5, 6, 8].map((num, idx) => {
           const isActive = num === effectiveStep;
           const isDone = num < effectiveStep;
           const canJumpBack = isDone && effectiveStep < 8;
           return (
-            <div 
-              key={num} 
+            <div
+              key={num}
               onClick={() => canJumpBack && setCurrentStep(num)}
               style={{
                 flex: 1,
-                minWidth: '95px',
-                padding: '8px 4px',
-                borderRadius: '12px',
+                minWidth: '92px',
+                padding: '8px 8px',
+                borderRadius: '6px',
                 textAlign: 'center',
-                background: isActive ? 'linear-gradient(135deg, var(--primary), var(--primary-hover))' : isDone ? 'rgba(16, 185, 129, 0.08)' : 'var(--bg-primary)',
-                border: isActive ? 'none' : isDone ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid var(--border-color)',
-                color: isActive ? 'white' : isDone ? 'var(--success)' : 'var(--text-secondary)',
+                background: isActive ? 'var(--primary)' : isDone ? 'var(--bg-elevated)' : 'transparent',
+                border: isActive ? '1px solid var(--primary)' : isDone ? '1px solid var(--border-strong)' : '1px solid transparent',
+                color: isActive ? '#ffffff' : isDone ? 'var(--success)' : 'var(--text-muted)',
                 cursor: canJumpBack ? 'pointer' : 'default',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
-                gap: '4px',
-                boxShadow: isActive ? '0 4px 12px var(--primary-glow)' : 'none',
-                transition: 'all 0.3s ease'
+                gap: '3px',
+                transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                {isDone ? <CheckCircle size={14} /> : stepIcons[num]}
-                <span style={{ fontSize: '0.85rem', fontWeight: 700 }}>{idx + 1}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                {isDone ? <CheckCircle size={13} /> : stepIcons[num]}
+                <span className="mono" style={{ fontSize: '0.74rem', fontWeight: 600 }}>0{idx + 1}</span>
               </div>
-              <span style={{ fontSize: '0.72rem', fontWeight: 600, display: 'block', whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: '0.72rem', fontWeight: isActive ? 600 : 500, display: 'block', whiteSpace: 'nowrap', color: isActive ? '#ffffff' : isDone ? 'var(--text-primary)' : 'var(--text-muted)' }}>
                 {isArabic ? stepLabels[num].ar : stepLabels[num].en}
               </span>
             </div>

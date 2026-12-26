@@ -14,8 +14,8 @@ export default function CustomerSupportChat({ token, isArabic }) {
   const welcomeMsg = {
     sender: 'assistant',
     message: isArabic
-      ? 'أهلاً بك في **خدمة عملاء THE QS HUB** 👋\nكيف يمكننا مساعدتك اليوم؟ يمكنك الاستفسار عن اشتراكك ورصيد مشاريعك، أو طريقة استخدام أدوات حصر الكميات والجدول الزمني والتدفق النقدي، أو الإبلاغ عن أي مشكلة.'
-      : 'Welcome to **THE QS HUB Customer Support** 👋\nHow can we help you today? Ask about your active plans & remaining projects, how to use QTO / Work Programme / Cash Flow, or report an issue.',
+      ? 'أهلاً بك في **خدمة عملاء THE QS HUB** \nكيف يمكننا مساعدتك اليوم؟ يمكنك الاستفسار عن اشتراكك ورصيد مشاريعك، أو طريقة استخدام أدوات حصر الكميات والجدول الزمني والتدفق النقدي، أو الإبلاغ عن أي مشكلة.'
+      : 'Welcome to **THE QS HUB Customer Support** \nHow can we help you today? Ask about your active plans & remaining projects, how to use QTO / Work Programme / Cash Flow, or report an issue.',
   };
 
   useEffect(() => {
@@ -82,14 +82,14 @@ export default function CustomerSupportChat({ token, isArabic }) {
 
   const quickActions = isArabic
     ? [
-        { label: '📊 رصيدي واشتراكي', q: 'ما هي حالة اشتراكي الحالية وكم مشروع متبقٍ لي في كل أداة؟' },
-        { label: '🛠️ شرح الأدوات الـ 3', q: 'كيف أستخدم أدوات حصر الكميات والجدول الزمني والتدفق النقدي؟' },
-        { label: '🚨 الإبلاغ عن مشكلة', q: 'لدي مشكلة أرغب في فتح تذكرة دعم فني لها.' },
+        { label: 'رصيدي واشتراكي', q: 'ما هي حالة اشتراكي الحالية وكم مشروع متبقٍ لي في كل أداة؟' },
+        { label: 'شرح الأدوات الـ 3', q: 'كيف أستخدم أدوات حصر الكميات والجدول الزمني والتدفق النقدي؟' },
+        { label: 'الإبلاغ عن مشكلة', q: 'لدي مشكلة أرغب في فتح تذكرة دعم فني لها.' },
       ]
     : [
-        { label: '📊 My Plan & Credits', q: 'What is my current subscription status and how many projects do I have left per tool?' },
-        { label: '🛠️ How the 3 Tools Work', q: 'How do QTO Workflow, Work Programme, and Cash Flow work?' },
-        { label: '🚨 Report an Issue', q: 'I have an issue and want to log a support ticket.' },
+        { label: 'My Plan & Credits', q: 'What is my current subscription status and how many projects do I have left per tool?' },
+        { label: 'How the 3 Tools Work', q: 'How do QTO Workflow, Work Programme, and Cash Flow work?' },
+        { label: 'Report an Issue', q: 'I have an issue and want to log a support ticket.' },
       ];
 
   return (
@@ -102,7 +102,7 @@ export default function CustomerSupportChat({ token, isArabic }) {
             width: '62px',
             height: '62px',
             borderRadius: '50%',
-            background: 'linear-gradient(135deg, var(--primary), var(--primary-hover))',
+            background: 'var(--primary))',
             color: 'white',
             border: 'none',
             cursor: 'pointer',
@@ -133,7 +133,7 @@ export default function CustomerSupportChat({ token, isArabic }) {
           {/* Header */}
           <div style={{
             padding: '14px 18px',
-            background: 'linear-gradient(135deg, var(--primary), var(--primary-hover))',
+            background: 'var(--primary))',
             color: 'white',
             display: 'flex',
             alignItems: 'center',

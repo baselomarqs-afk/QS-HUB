@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, FileSpreadsheet, FileText, History, RotateCcw } from 'lucide-react';
+import { AlertTriangle, FileSpreadsheet, FileText, History, RotateCcw, CheckCircle2 } from 'lucide-react';
 
 export default function BoqStep({
   currentStep,
@@ -124,34 +124,40 @@ export default function BoqStep({
                   }
                   return (
                     <tr key={idx}>
-                      <td>{item["#"]}</td>
-                      <td>{item["Description (English)"]}</td>
-                      <td style={{ textAlign: 'right' }}>{item["البيان"] || item["الوصف"] || ""}</td>
-                      <td>{item["Unit"]}</td>
-                      <td style={item.has_error ? { backgroundColor: '#fee2e2' } : {}}>
+                      <td className="mono" style={{ fontSize: '0.78rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>{item["#"]}</td>
+                      <td style={{ fontWeight: 500 }}>{item["Description (English)"]}</td>
+                      <td style={{ textAlign: 'right', color: 'var(--text-secondary)' }}>{item["البيان"] || item["الوصف"] || ""}</td>
+                      <td className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', textAlign: 'center' }}>{item["Unit"]}</td>
+                      <td style={item.has_error ? { backgroundColor: 'rgba(185, 28, 28, 0.08)' } : {}}>
                         <input
                           type="number"
                           step="0.01"
-                          className="form-input"
+                          className="form-input mono"
                           value={item.has_error ? '' : (item["Quantity"] ?? '')}
                           onChange={(e) => handleQtyChange(idx, e.target.value)}
-                          placeholder={item.has_error ? '⚠️ Err' : '0.00'}
-                          style={{ width: '100%', padding: '5px', fontSize: '0.9rem', fontWeight: 600,
-                                   color: item.has_error ? '#ef4444' : 'var(--text-primary)' }}
+                          placeholder={item.has_error ? 'Err' : '0.00'}
+                          style={{
+                            width: '100%',
+                            padding: '5px 8px',
+                            fontSize: '0.84rem',
+                            fontWeight: 500,
+                            textAlign: 'right',
+                            color: item.has_error ? 'var(--error)' : 'var(--text-primary)'
+                          }}
                         />
                       </td>
                       <td>
                         <input
                           type="number"
                           step="0.01"
-                          className="form-input"
+                          className="form-input mono"
                           value={item["Unit Price"] ?? ''}
                           onChange={(e) => handlePriceChange(idx, e.target.value)}
                           placeholder="0.00"
-                          style={{ width: '100%', padding: '5px', fontSize: '0.9rem', fontWeight: 600 }}
+                          style={{ width: '100%', padding: '5px 8px', fontSize: '0.84rem', fontWeight: 500, textAlign: 'right' }}
                         />
                       </td>
-                      <td style={{ fontWeight: 'bold', color: 'var(--primary)' }}>
+                      <td className="mono" style={{ fontWeight: 600, color: 'var(--text-primary)', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         {((parseFloat(item["Quantity"]) || 0) * (parseFloat(item["Unit Price"]) || 0)).toFixed(2)}
                       </td>
                     </tr>
@@ -176,31 +182,49 @@ export default function BoqStep({
 
   if (currentStep === 8) {
     return (
-      <div className="glass-panel" style={{ padding: '40px', maxWidth: '650px', margin: '0 auto', textAlign: 'center' }}>
-        <div style={{ fontSize: '3.5rem', color: 'var(--success)', marginBottom: '15px' }}>✓</div>
-        <h3 style={{ fontSize: '1.4rem', fontWeight: 800, marginBottom: '8px' }}>
-          {isArabic ? '8. تم حصر كميات المشروع بنجاح!' : '8. Project Quantity Takeoff Completed Successfully!'}
-        </h3>
-        <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem', marginBottom: '35px' }}>
-          {isArabic 
-            ? 'يمكنك الآن تحميل جداول الكميات والتكلفة التفصيلية بصيغة Excel الاحترافية أو تقرير PDF المهندس.'
-            : 'You can now export and download the final itemized BOQ sheets in styled Excel formats or PDF reports.'}
+      <div className="glass-panel" style={{ padding: '32px', maxWidth: '640px', margin: '0 auto', textAlign: isArabic ? 'right' : 'left' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', paddingBottom: '18px', borderBottom: '1px solid var(--border-color)', marginBottom: '20px' }}>
+          <div style={{
+            width: '40px',
+            height: '40px',
+            borderRadius: '6px',
+            backgroundColor: 'var(--success-glow)',
+            color: 'var(--success)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0
+          }}>
+            <CheckCircle2 size={22} />
+          </div>
+          <div>
+            <div className="eyebrow-label">{isArabic ? 'الخطوة 07 / التصدير' : 'STEP 07 / EXPORT READY'}</div>
+            <h3 style={{ fontSize: '1.2rem', fontWeight: 700, margin: '2px 0 0' }}>
+              {isArabic ? 'اكتمل حصر كميات المشروع' : 'Project Quantity Takeoff Complete'}
+            </h3>
+          </div>
+        </div>
+
+        <p style={{ color: 'var(--text-secondary)', fontSize: '0.88rem', lineHeight: 1.6, marginBottom: '24px' }}>
+          {isArabic
+            ? 'يمكنك الآن تحميل ملف Excel المتكامل (متضمناً جدول الكميات وورقة الحسابات بالمعادلات الحية وجداول الفتحات) أو تقرير PDF.'
+            : 'Download the itemized Excel workbook (including BOQ, live-formula Calculation Backup, and Openings Schedules) or the formatted PDF report.'}
         </p>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '25px' }}>
-          <button className="btn btn-success" onClick={downloadExcel} style={{ padding: '15px 25px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <FileSpreadsheet size={32} />
-            <span style={{ fontSize: '1rem', fontWeight: 700 }}>{isArabic ? 'تحميل جدول Excel' : 'Download Excel Sheet'}</span>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '16px' }}>
+          <button className="btn btn-success" onClick={downloadExcel} style={{ padding: '14px 18px', gap: '10px' }}>
+            <FileSpreadsheet size={18} />
+            <span>{isArabic ? 'تحميل Excel (BOQ)' : 'Download Excel Workbook'}</span>
           </button>
 
-          <button className="btn btn-primary" onClick={downloadPDF} style={{ padding: '15px 25px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <FileText size={32} />
-            <span style={{ fontSize: '1rem', fontWeight: 700 }}>{isArabic ? 'تحميل تقرير PDF' : 'Download PDF Report'}</span>
+          <button className="btn btn-primary" onClick={downloadPDF} style={{ padding: '14px 18px', gap: '10px' }}>
+            <FileText size={18} />
+            <span>{isArabic ? 'تحميل تقرير PDF' : 'Download PDF Report'}</span>
           </button>
         </div>
 
         <button className="btn btn-secondary" onClick={() => onNavigate('dashboard')} style={{ width: '100%' }}>
-          {isArabic ? 'العودة للوحة التحكم الرئيسية' : 'Return to Dashboard'}
+          {isArabic ? 'العودة إلى لوحة التحكم' : 'Return to Dashboard'}
         </button>
       </div>
     );
