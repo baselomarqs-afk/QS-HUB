@@ -4,7 +4,7 @@
 // Complexity, Plot Number) via /api/modules/drawings/analyze, lets the QS review
 // & apply them in 1 click, and keeps reference metadata clean for Excel & DB save.
 import { useState } from 'react';
-import { Loader2, Sparkles, CheckCircle2 } from 'lucide-react';
+import { Loader2, Sparkles, CheckCircle2, Paperclip } from 'lucide-react';
 
 let _drawingIdSeq = 0;
 function makeDrawingId() {
@@ -227,7 +227,7 @@ export default function DrawingUpload({ drawings, setDrawings, isArabic, cfg, se
     <div style={{ marginBottom: 16 }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
         <label className="btn btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <span></span>
+          <Paperclip size={15} />
           <span>{t('Attach & Analyze Drawings (PDF / Images)', 'إرفاق وتحليل مخططات المشروع (PDF / صور)')}</span>
           <input
             type="file"

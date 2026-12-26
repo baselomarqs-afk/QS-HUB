@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Sparkles, Upload } from 'lucide-react';
 
 const LABEL_KEY = {
   projectName: ['Project Name', 'اسم المشروع'],
@@ -116,7 +117,7 @@ export default function SpecPrefill({ cfg, setCfg, isArabic, token, feature }) {
           gap: 6
         }}
       >
-        <span></span>
+        <Sparkles size={15} />
         <span>{open ? t('▾ Hide AI Specification Pre-fill', '▾ إخفاء التعبئة التلقائية الذكية') : t('▸ Show AI Specification Pre-fill', '▸ إظهار التعبئة التلقائية الذكية')}</span>
       </button>
 
@@ -127,7 +128,7 @@ export default function SpecPrefill({ cfg, setCfg, isArabic, token, feature }) {
                'قم برفع وثيقة مواصفات المشروع (PDF أو نص). سيقوم الذكاء الاصطناعي بقراءتها واقتراح الحقول المناسبة.')}
           </p>
           <label className="btn btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span></span>
+            <Upload size={15} />
             <span>{t('Upload Specification Document', 'رفع ملف المواصفات')}</span>
             <input 
               type="file" 

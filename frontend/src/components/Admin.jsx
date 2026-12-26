@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { 
-  AlertTriangle, Send, Loader, CheckCircle 
+  AlertTriangle, Send, Loader, CheckCircle, Star 
 } from 'lucide-react';
 
 export default function Admin({ token, isArabic }) {
@@ -805,7 +805,7 @@ export default function Admin({ token, isArabic }) {
                         <div style={{ fontWeight: 800, fontSize: '1rem', marginBottom: '8px', color: 'var(--text-primary)' }}>{s.tool_name}</div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
                           <span style={{ fontSize: '1.6rem', fontWeight: 800, color: '#eab308' }}>{Number(s.avg_rating).toFixed(2)}</span>
-                          <span style={{ color: '#eab308', fontSize: '1.1rem' }}></span>
+                          <Star size={16} fill="#eab308" color="#eab308" />
                           <span style={{ color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
                             ({s.total} {isArabic ? 'تقييم' : 'ratings'})
                           </span>

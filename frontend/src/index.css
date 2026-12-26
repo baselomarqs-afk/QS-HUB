@@ -296,21 +296,6 @@ td.num {
   box-shadow: 0 0 0 2px var(--primary-glow);
 }
 
-/* Status Pill (crisp, non-glowing) */
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 500;
-  border: 1px solid var(--border-color);
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
-}
-
 /* Spinner animation (used sparingly in inline loading states) */
 @keyframes spin-anim {
   to { transform: rotate(360deg); }
@@ -571,51 +556,111 @@ td.num {
 }
 
 /* ========================= */
-/* Landing Architectural UI  */
+/* Landing Page Layout       */
 /* ========================= */
-.landing-hero-surface {
-  position: relative;
+.lp-shell {
+  min-height: 100vh;
   background-color: var(--bg-primary);
-  background-image:
-    linear-gradient(to right, rgba(17, 19, 24, 0.036) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(17, 19, 24, 0.036) 1px, transparent 1px);
-  background-size: 28px 28px;
-  border-bottom: 1px solid var(--border-color);
-}
-
-body.dark-mode .landing-hero-surface {
-  background-image:
-    linear-gradient(to right, rgba(243, 244, 246, 0.038) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(243, 244, 246, 0.038) 1px, transparent 1px);
-}
-
-.landing-hero-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-  gap: 40px;
+  color: var(--text-primary);
+  font-family: var(--font-main);
+  padding: 40px 20px;
+  display: flex;
+  flex-direction: column;
   align-items: center;
 }
 
-.workflow-strip-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.hero-preview-table {
+.lp-header {
   width: 100%;
-  border-collapse: collapse;
-  min-width: 0 !important;
-  font-variant-numeric: tabular-nums;
+  max-width: 1200px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 50px;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
-@media (max-width: 960px) {
-  .landing-hero-split {
-    grid-template-columns: 1fr;
-    gap: 28px;
-  }
+.lp-hero {
+  width: 100%;
+  max-width: 1000px;
+  padding: 50px 25px;
+  text-align: center;
+  margin-bottom: 50px;
+  border-radius: 20px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+}
 
-  .workflow-strip-grid {
-    grid-template-columns: 1fr;
-  }
+.lp-section {
+  width: 100%;
+  max-width: 1000px;
+  margin-bottom: 60px;
+}
+
+.lp-section-title {
+  font-family: var(--font-display);
+  font-size: 1.8rem;
+  font-weight: 800;
+  text-align: center;
+  margin-bottom: 35px;
+  color: var(--text-primary);
+}
+
+.lp-feature-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 35px 25px;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--bg-secondary);
+  box-shadow: var(--shadow-md);
+}
+
+.lp-icon-box {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 20px;
+}
+
+.lp-pricing-card {
+  position: relative;
+  text-align: center;
+  padding: 25px 15px;
+  border: 1.5px solid var(--primary);
+  border-radius: 12px;
+  background: var(--bg-secondary);
+}
+
+.lp-divider {
+  border: none;
+  height: 1px;
+  background-color: var(--border-color);
+  margin: 15px 0;
+}
+
+.lp-footer {
+  width: 100%;
+  max-width: 1200px;
+  text-align: center;
+  padding: 30px 10px;
+  border-top: 1px solid var(--border-color);
+  margin-top: auto;
+}
+
+.lp-footer-link {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.lp-footer-link:hover {
+  color: var(--text-primary);
 }
