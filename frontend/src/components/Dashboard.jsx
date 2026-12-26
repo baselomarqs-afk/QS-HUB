@@ -11,6 +11,7 @@ export default function Dashboard({ token, isArabic, onSelectProject, onNavigate
   const [programmeAccess, setProgrammeAccess] = useState(null);
   const [cashflowAccess, setCashflowAccess] = useState(null);
   const [paymentMsg, setPaymentMsg] = useState('');
+  const [paymentTone, setPaymentTone] = useState('info');
 
   const fetchSubscriptionDetails = useCallback(async () => {
     try {
@@ -68,6 +69,7 @@ export default function Dashboard({ token, isArabic, onSelectProject, onNavigate
 
   const activateAfterPayment = useCallback(async () => {
     await Promise.resolve();
+    setPaymentTone('info');
     setPaymentMsg(isArabic
       ? 'جاري تفعيل اشتراكك، قد يستغرق بضع ثوانٍ...'
       : 'Activating your subscription, please wait a few seconds...');
@@ -91,12 +93,14 @@ export default function Dashboard({ token, isArabic, onSelectProject, onNavigate
       await fetchSubscriptionDetails();
       await fetchModuleAccess();
       if (anyActive) {
+        setPaymentTone('success');
         setPaymentMsg(isArabic ? 'تم تفعيل اشتراكك بنجاح.' : 'Your subscription is now active.');
         setTimeout(() => setPaymentMsg(''), 5000);
         return;
       }
       await new Promise(r => setTimeout(r, 2500));
     }
+    setPaymentTone('warning');
     setPaymentMsg(isArabic
       ? 'تم الدفع لكن التفعيل يتأخر قليلاً. حدّث الصفحة بعد دقيقة، وإن استمر تواصل معنا.'
       : 'Payment received, activation is pending. Refresh in a minute or contact support.');
@@ -282,17 +286,37 @@ export default function Dashboard({ token, isArabic, onSelectProject, onNavigate
         <div style={{
           padding: '12px 16px',
           marginBottom: '20px',
-          backgroundColor: 'var(--bg-secondary)',
-          border: '1px solid var(--success)',
+          backgroundColor: paymentTone === 'warning'
+            ? 'rgba(180, 83, 9, 0.08)'
+            : paymentTone === 'info'
+              ? 'var(--primary-subtle)'
+              : 'var(--bg-secondary)',
+          border: `1px solid ${
+            paymentTone === 'warning'
+              ? 'var(--warning)'
+              : paymentTone === 'info'
+                ? 'var(--primary)'
+                : 'var(--success)'
+          }`,
           borderRadius: '6px',
-          color: 'var(--success)',
+          color: paymentTone === 'warning'
+            ? 'var(--warning)'
+            : paymentTone === 'info'
+              ? 'var(--primary)'
+              : 'var(--success)',
           fontWeight: 600,
           fontSize: '0.88rem',
           display: 'flex',
           alignItems: 'center',
           gap: '8px'
         }}>
-          <CheckCircle2 size={16} />
+          {paymentTone === 'warning' ? (
+            <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+          ) : paymentTone === 'info' ? (
+            <RotateCcw size={16} style={{ flexShrink: 0 }} />
+          ) : (
+            <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+          )}
           <span>{paymentMsg}</span>
         </div>
       )}

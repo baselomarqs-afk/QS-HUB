@@ -1,5 +1,5 @@
 import React from 'react';
-import { Trash2, Plus, Info } from 'lucide-react';
+import { Trash2, Plus, Info, AlertTriangle, Eye } from 'lucide-react';
 import AuthImage from '../AuthImage';
 
 const _toMeters = (row, meterKeys, mmKeys) => {
@@ -637,10 +637,20 @@ export default function VerifyStep({
                             <td style={{ padding: '5px 4px' }}>
                               {(wm > 0 && hm > 0) ? `${wm.toFixed(2)} × ${hm.toFixed(2)}` : (isArabic ? '— غير موجود، أدخل المقاس' : '— Not found, please verify')}
                               {missingDim && (
-                                <span title={isArabic ? 'تعذّر قراءة المقاس — يُرجى إدخاله' : 'size could not be read — please enter it'} style={{ color: '#d97706', marginInlineStart: '5px' }}></span>
+                                <span
+                                  title={isArabic ? 'تعذّر قراءة المقاس — يُرجى إدخاله' : 'size could not be read — please enter it'}
+                                  style={{ color: '#d97706', marginInlineStart: '5px', display: 'inline-flex', verticalAlign: 'middle' }}
+                                >
+                                  <AlertTriangle size={13} />
+                                </span>
                               )}
                               {w.size_source === 'vision' && wm > 0 && hm > 0 && (
-                                <span title={isArabic ? 'مقاس مقروء بصرياً من الجدول — يُفضّل التأكد' : 'size read visually from the schedule — best to verify'} style={{ color: '#3b82f6', marginInlineStart: '5px', fontSize: '0.7rem' }}></span>
+                                <span
+                                  title={isArabic ? 'مقاس مقروء بصرياً من الجدول — يُفضّل التأكد' : 'size read visually from the schedule — best to verify'}
+                                  style={{ color: 'var(--primary)', marginInlineStart: '5px', display: 'inline-flex', verticalAlign: 'middle' }}
+                                >
+                                  <Eye size={13} />
+                                </span>
                               )}
                             </td>
                             <td style={{ padding: '5px 4px' }}>{c}</td>
@@ -838,7 +848,7 @@ export default function VerifyStep({
                 alignItems: 'center',
                 gap: '8px'
               }}>
-                <span></span>
+                <AlertTriangle size={16} style={{ flexShrink: 0 }} />
                 <span>
                   {isArabic 
                     ? 'تم تقدير بعض القيم المميزة باللون الأصفر تلقائياً بناءً على قواعد هندسية تقريبية لعدم توفرها بالملفات. يرجى مراجعتها وتأكيدها.' 

@@ -40,17 +40,18 @@ export default function LoadingOverlay({ isLoading, text, subtext, progress, isA
       }}>
         <div style={{
           display: 'flex',
-          alignItems: 'center',
+          alignItems: 'flex-start',
           justifyContent: 'space-between',
           gap: '12px',
-          marginBottom: '10px'
+          marginBottom: '12px'
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', minWidth: 0, flex: 1 }}>
             <div
               className="spin-anim"
               style={{
                 width: '16px',
                 height: '16px',
+                marginTop: '3px',
                 border: '2px solid var(--border-strong)',
                 borderTopColor: 'var(--primary)',
                 borderRadius: '50%',
@@ -58,13 +59,16 @@ export default function LoadingOverlay({ isLoading, text, subtext, progress, isA
               }}
             />
             <h3 style={{
-              fontSize: '0.98rem',
+              fontSize: '0.96rem',
               fontWeight: 600,
+              lineHeight: 1.38,
               margin: 0,
               color: 'var(--text-primary)',
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
               overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap'
+              wordBreak: 'break-word'
             }}>
               {text || (isArabic ? 'جاري المعالجة...' : 'Processing...')}
             </h3>
@@ -74,6 +78,7 @@ export default function LoadingOverlay({ isLoading, text, subtext, progress, isA
             <span className="mono" style={{
               fontSize: '0.84rem',
               fontWeight: 600,
+              lineHeight: 1.4,
               color: 'var(--text-primary)',
               flexShrink: 0
             }}>
