@@ -79,8 +79,7 @@ def _extraction_page_workers() -> int:
     kc = get_key_manager().key_count()
     if os.environ.get("RENDER") in ("true", "1"):
         return min(3, kc) if kc >= 3 else (2 if kc >= 2 else 1)
-    if kc >= 6:
-        return min(5, kc)
+    # Keep 4 concurrent I/O workers on Railway 1024MB (peak RSS stays safely < 750MB)
     return min(4, kc) if kc >= 3 else max(1, kc)
 
 
@@ -585,17 +584,27 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
     except Exception as _fe:
         print(f"Error counting footings with PyMuPDF: {_fe}")
 
-    # Deterministic founding / excavation depth scan across structural & elevation text layers
-    # if foundations extraction did not already capture a printed founding depth.
+    # Deterministic founding / excavation depth & neck-column height scan across structural
+    # and elevation text layers if foundations extraction did not already capture them.
     _has_exc_depth = any(
         isinstance(v, dict) and float(v.get("excavation_depth") or 0) > 0
         for v in results.values()
     )
-    if not _has_exc_depth:
+    _has_neck_h = any(
+        isinstance(v, dict) and float(v.get("neck_column_height") or 0) > 0
+        for v in results.values()
+    )
+    if not _has_exc_depth or not _has_neck_h:
         _exc_re = re.compile(
             r"(?:FOUNDING\s+(?:LEVEL|DEPTH)|EXCAVATION\s+(?:LEVEL|DEPTH)|BOTTOM\s+OF\s+(?:PCC|BLINDING|FOOTING)|"
             r"FOOTING\s+(?:BASE|BOTTOM)\s+LEVEL|BELOW\s+(?:N\.?G\.?L\.?|F\.?G\.?L\.?|G\.?L\.?|GATE\s+LEVEL))"
             r"[^\n\d\-]{0,30}[\-\u2212]?\s*(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?",
+            re.IGNORECASE,
+        )
+        _neck_re = re.compile(
+            r"(?:NECK\s+COL(?:UMN)?\s+HEIGHT|TOP\s+OF\s+FOOTING\s+TO\s+(?:SOFFIT|BOTTOM)\s+OF\s+TIE\s+BEAM|"
+            r"PEDESTAL\s+HEIGHT)"
+            r"[^\n\d]{0,25}(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?",
             re.IGNORECASE,
         )
         for p in ready:
@@ -604,24 +613,41 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             pfx = "str" if p.get("pdf") == "structural" else "arch"
             p_path, p_iidx = _resolve_pdf_page(pfx, int(p.get("page_index", 0)))
             ptxt = _read_full_pdf_page_text(p_path, p_iidx, "")
-            if ptxt:
-                _em = _exc_re.search(ptxt)
-                if _em:
-                    try:
-                        _ev = float(_em.group(1))
-                        _eu = (_em.group(2) or "").lower()
-                        if _eu == "mm" or _ev > 50:
-                            _ev /= 1000.0
-                        elif _eu == "cm" or _ev > 10:
-                            _ev /= 100.0
-                        if 0.8 <= _ev <= 5.5:
-                            rk = f"{p['pdf']}_p{p['page_num']}_{p['detected_type']}"
-                            if rk in results and isinstance(results[rk], dict):
+            rk = f"{p['pdf']}_p{p['page_num']}_{p['detected_type']}"
+            if ptxt and rk in results and isinstance(results[rk], dict):
+                if not _has_exc_depth:
+                    _em = _exc_re.search(ptxt)
+                    if _em:
+                        try:
+                            _ev = float(_em.group(1))
+                            _eu = (_em.group(2) or "").lower()
+                            if _eu == "mm" or _ev > 50:
+                                _ev /= 1000.0
+                            elif _eu == "cm" or _ev > 10:
+                                _ev /= 100.0
+                            if 0.8 <= _ev <= 5.5:
                                 results[rk]["excavation_depth"] = round(_ev, 2)
-                                break
-                    except Exception:
-                        pass
+                                _has_exc_depth = True
+                        except Exception:
+                            pass
+                if not _has_neck_h:
+                    _nm = _neck_re.search(ptxt)
+                    if _nm:
+                        try:
+                            _nv = float(_nm.group(1))
+                            _nu = (_nm.group(2) or "").lower()
+                            if _nu == "mm" or _nv > 50:
+                                _nv /= 1000.0
+                            elif _nu == "cm" or _nv > 10:
+                                _nv /= 100.0
+                            if 0.4 <= _nv <= 3.5:
+                                results[rk]["neck_column_height"] = round(_nv, 2)
+                                _has_neck_h = True
+                        except Exception:
+                            pass
             _release_memory()
+            if _has_exc_depth and _has_neck_h:
+                break
 
     state_data["extraction_results"] = results
     state_data["current_step"] = 4
@@ -669,21 +695,21 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
     warnings = sanity_check(confirmed, custom_settings)
 
     # Part 2: Cross-Sheet AI Auditor (<2MB RAM, 1 text-only Thinking call, strictly NO silent guessing!)
-    # Only flags real contradictions for Targeted Re-Zoom Retry (max 45s budget) & yellow Confirm warnings.
+    # Only flags real contradictions for Targeted Re-Zoom Retry (95s budget) & yellow Confirm warnings.
     audit_flags = []
     try:
         from workflow.cross_sheet_auditor import run_cross_sheet_audit
         audit_res = _run_bounded(
             "cross_sheet_auditor",
-            lambda: run_cross_sheet_audit(confirmed, results, max_seconds=35.0),
-            timeout_s=40.0,
+            lambda: run_cross_sheet_audit(confirmed, results, max_seconds=55.0),
+            timeout_s=60.0,
         )
         if audit_res and audit_res.get("_ok"):
             audit_flags = audit_res.get("audit_flags") or []
     except Exception as _ae:
         print(f"[cross_sheet_auditor] skipped: {_ae}")
 
-    # Build targeted re-zoom retry queue (max 2 sheets, max 1 retry per sheet, hard 45s total budget!)
+    # Build targeted re-zoom retry queue (max 2 sheets, max 1 retry per sheet, 95s budget with live heartbeats)
     retry_map = get_pages_to_retry_from_warnings(warnings) if warnings else {}
     for afl in audit_flags:
         if afl.get("should_rezoom") and afl.get("drawing_type"):
@@ -699,13 +725,13 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             if dtype in retry_map and dtype not in seen_retry_types:
                 seen_retry_types.add(dtype)
                 retry_args.append((p, retry_map[dtype]))
-                if len(retry_args) >= 2:  # Strict guardrail: max 2 sheets to stay under 45s budget!
+                if len(retry_args) >= 2:
                     break
 
         if retry_args:
             retry_count = 0
             total_retries = len(retry_args)
-            t_rezoom_deadline = _t_mod.monotonic() + 45.0
+            t_rezoom_deadline = _t_mod.monotonic() + 95.0
             for r_arg in retry_args:
                 if _t_mod.monotonic() >= t_rezoom_deadline:
                     break

@@ -317,16 +317,8 @@ def _columns_for_floor(project: dict, floor_key: str) -> list[dict]:
     default_wid = safe_float(project.get("default_col_width")) or 0.20
     
     if len(cols) == 0:
-        # Never invent synthetic columns for a non-existent roof level or neck lookup
-        if floor_key in ("neck", "roof"):
-            return []
-        gf_area = safe_float(project.get("gf_area")) or 250.0
-        total_needed = max(1, int(gf_area / 16))
-        return [{
-            "length_m": default_len,
-            "width_m":  default_wid,
-            "count":    total_needed
-        }]
+        # Never invent synthetic columns when column_schedule is missing (flagged in needs_input!)
+        return []
 
     out = []
     _struct_lvls = int(project.get("structural_levels") or project.get("num_floors") or 1)
@@ -709,8 +701,9 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                 continue
         f = proj_floors.get(fk, {}) or {}
         w = walls.get(fk, {}) or {}
-        # Roof uses the already-clamped base value (not the raw project value).
-        area = f.get("area") or (base["roof_slab_area"] if fk == "roof" else 0.0) or 0.0
+        # Roof slab_area MUST prefer the structural roof_slab area (base["roof_slab_area"]) over
+        # an architectural roof_floor_plan stairhead room area (e.g. 24 m² vs 205 m² roof slab)!
+        area = (base["roof_slab_area"] or f.get("area") or 0.0) if fk == "roof" else (f.get("area") or 0.0)
 
         slab_key  = slab_keys[fk]
         # Check if slab plan extracted an area
@@ -798,8 +791,12 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         # far more (a mis-read count, an oversized or double-counted section) is
         # scaled back to the grid limit and flagged as ESTIMATED. Clean schedules
         # (e.g. 12 cols x 0.6x0.2 = 5.8 m3 on a 368 m2 floor) stay untouched.
+        # Roof floor_area is ONLY the enclosed penthouse/stair-room indoor area (never blown up
+        # to the full open roof slab area, preventing Dry Flooring over-counts!).
+        _raw_floor_area = safe_float(f.get("area")) if _in_proj_floors else 0.0
         _cols = _columns_for_floor(project, fk)
-        _fh_col = project.get(heights.get(fk, ""), 0.0) or f.get("height") or 4.0
+        _default_fh = 3.2 if fk == "roof" else 4.0
+        _fh_col = project.get(heights.get(fk, ""), 0.0) or f.get("height") or _default_fh
         _col_xsec = sum(safe_float(c.get("length_m")) * safe_float(c.get("width_m"))
                         * safe_float(c.get("count")) for c in _cols)
         _col_vol = _col_xsec * _fh_col
@@ -827,10 +824,10 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         floors[fk] = {
             "floor_id":         fk,
             "is_ground_floor":  bool(f.get("is_ground_floor", fk == "gf")),
-            "floor_area":       area if _in_proj_floors else 0.0,
+            "floor_area":       (_raw_floor_area if fk == "roof" else (area if _in_proj_floors else 0.0)),
             "slab_area":        area,
             "slab_thickness":   slab_thk,
-            "floor_height":     project.get(heights.get(fk, ""), 0.0) or f.get("height") or 4.0,
+            "floor_height":     project.get(heights.get(fk, ""), 0.0) or f.get("height") or _default_fh,
             "ext_perimeter":    (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0,
             "external_perimeter": (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0,
             "int_walls_length": project.get("int_walls_length") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_length") is not None) else (w.get("internal_total_m") or f.get("int_walls_length") or 0.0),

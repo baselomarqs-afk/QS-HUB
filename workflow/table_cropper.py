@@ -140,9 +140,9 @@ def render_smart_table_crops(
                         clips.append(fitz.Rect(r.x0, mid_y - ph * 0.03, r.x1, r.y1))
 
                 is_render = os.environ.get("RENDER") in ("true", "1")
-                crop_max_px = 1200.0 if is_render else 2000.0
-                crop_max_scale = 2.5 if is_render else 3.5
-                crop_jpg_q = 84 if is_render else 92
+                crop_max_px = 1200.0 if is_render else 1700.0
+                crop_max_scale = 2.5 if is_render else 3.0
+                crop_jpg_q = 84 if is_render else 88
 
                 for clip in clips[:max(1, max_crops)]:
                     max_side = max(clip.width, clip.height)

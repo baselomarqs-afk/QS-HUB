@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form, B
 from typing import Optional, List
 import os
 import json
+import re
 
 from api.auth import get_current_user
 from utils.db import safe_query, safe_execute
@@ -17,6 +18,30 @@ os.makedirs(CACHE_ROOT, exist_ok=True)
 # user's plan (max_file_mb) — this just caps truly absurd uploads. Keep it above
 # the highest plan (admin = 500 MB) so it never overrides a legitimate plan.
 MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "512")) * 1024 * 1024
+
+_STRUCT_FNAME_RE = re.compile(
+    r"(?:^|[\s_\-\(\)\[\]0-9])(STC|STR|STRUCT|STRUCTURAL|ST)(?:$|[\s_\-\(\)\[\]0-9\.])",
+    re.IGNORECASE,
+)
+_ARCH_FNAME_RE = re.compile(
+    r"(?:^|[\s_\-\(\)\[\]0-9])(ARCH|ARCHITECTURAL|ARC)(?:$|[\s_\-\(\)\[\]0-9\.])",
+    re.IGNORECASE,
+)
+
+
+def classify_upload_domain(filename: str, declared: str = "architectural") -> str:
+    """Detect structural PDFs named STC / ST / STR / STRUCT / STRUCTURAL even if
+    uploaded in the architectural slot, without misrouting architectural files."""
+    stem = os.path.splitext(os.path.basename(filename or ""))[0]
+    if not stem:
+        return declared
+    has_arch = bool(_ARCH_FNAME_RE.search(stem))
+    has_struct = bool(_STRUCT_FNAME_RE.search(stem))
+    if has_struct and not has_arch:
+        return "structural"
+    if has_arch and not has_struct and declared == "structural":
+        return "architectural"
+    return declared
 
 @router.post("/upload")
 async def upload_drawings(
@@ -78,8 +103,26 @@ async def upload_drawings(
         state_data["confirmed_auto_data"] = {}
         state_data["current_step"] = 1
         
+        # Auto-route misfiled structural PDFs (e.g. STC_01.pdf, ST-Drawings.pdf, STR.pdf)
+        routed_str_files = []
+        routed_arch_files = []
+        for sf in (str_files or []):
+            if not sf.filename:
+                continue
+            if classify_upload_domain(sf.filename, "structural") == "architectural" and not arch_files:
+                routed_arch_files.append(sf)
+            else:
+                routed_str_files.append(sf)
+        for af in (arch_files or []):
+            if not af.filename:
+                continue
+            if classify_upload_domain(af.filename, "architectural") == "structural":
+                routed_str_files.append(af)
+            else:
+                routed_arch_files.append(af)
+
         # Selective prefix cleanup to support sequential/chunked uploads
-        if str_files:
+        if routed_str_files:
             state_data["str_fnames"] = []
             state_data["str_texts"] = []
             state_data["str_boundaries"] = []
@@ -88,7 +131,7 @@ async def upload_drawings(
                 if f.startswith("str_"):
                     try: os.remove(os.path.join(project_cache, f))
                     except: pass
-        if arch_files:
+        if routed_arch_files:
             state_data["arch_fnames"] = []
             state_data["arch_texts"] = []
             state_data["arch_boundaries"] = []
@@ -169,7 +212,7 @@ async def upload_drawings(
         str_fnames = []
         str_boundaries = []
         import gc
-        for sf in str_files:
+        for sf in routed_str_files:
             if not sf.filename: continue
             start = str_count
             c, t = process_file(sf, "str", str_count)
@@ -183,7 +226,7 @@ async def upload_drawings(
         arch_texts = []
         arch_fnames = []
         arch_boundaries = []
-        for af in arch_files:
+        for af in routed_arch_files:
             if not af.filename: continue
             start = arch_count
             c, t = process_file(af, "arch", arch_count)
@@ -193,12 +236,12 @@ async def upload_drawings(
             arch_boundaries.append({"start": start, "end": arch_count - 1, "pdf_path": f"arch_{start}.pdf"})
             gc.collect()
             
-        if str_files:
+        if routed_str_files:
             state_data["str_fnames"] = str_fnames
             state_data["str_page_count"] = str_count
             state_data["str_texts"] = str_texts
             state_data["str_boundaries"] = str_boundaries
-        if arch_files:
+        if routed_arch_files:
             state_data["arch_fnames"] = arch_fnames
             state_data["arch_page_count"] = arch_count
             state_data["arch_texts"] = arch_texts

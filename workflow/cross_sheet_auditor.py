@@ -82,8 +82,11 @@ def _build_compact_audit_summary(confirmed: dict, extraction_results: dict) -> d
             "roof_slab_area_m2": confirmed.get("roof_slab_area"),
             "roof_perimeter_m": confirmed.get("roof_perimeter"),
             "total_villa_height_m": confirmed.get("total_villa_height"),
+            "parapet_height_m": confirmed.get("parapet_height"),
             "compound_length_m": confirmed.get("compound_length"),
             "excavation_depth_m": confirmed.get("excavation_depth"),
+            "neck_column_height_m": confirmed.get("neck_column_height"),
+            "solid_block_height_m": confirmed.get("solid_block_height"),
         },
         "floors": {
             fk: {
@@ -102,6 +105,7 @@ def _build_compact_audit_summary(confirmed: dict, extraction_results: dict) -> d
         },
         "columns_summary": {
             "types": len(cols),
+            "roof_column_count": sum(int(c.get("count_roof") or 0) for c in cols),
             "sample": cols[:8],
         },
         "tie_beam": {
@@ -124,7 +128,7 @@ def _build_compact_audit_summary(confirmed: dict, extraction_results: dict) -> d
 def run_cross_sheet_audit(
     confirmed: dict,
     extraction_results: dict,
-    max_seconds: float = 35.0,
+    max_seconds: float = 55.0,
 ) -> Dict[str, Any]:
     """Run 1 text-only Senior QS cross-sheet consistency audit using Gemini 2.5 Flash Thinking.
 

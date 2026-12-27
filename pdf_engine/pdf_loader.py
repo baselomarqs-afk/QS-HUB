@@ -18,10 +18,10 @@ from typing import List
 PDF_RENDER_LOCK = threading.RLock()
 
 # Cap MuPDF's internal C-level stream cache cleanly:
-# 16MB on 512MB Render hosts; 128MB on 8GB Railway/VPS hosts (fast rendering + bounded idle RAM).
+# 16MB on 512MB Render hosts; 48MB on Railway 1024MB Trial hosts (keeps peak RSS < 750MB).
 try:
     fitz.TOOLS.store_maxsize = (
-        16 * 1024 * 1024 if os.environ.get("RENDER") in ("true", "1") else 128 * 1024 * 1024
+        16 * 1024 * 1024 if os.environ.get("RENDER") in ("true", "1") else 48 * 1024 * 1024
     )
 except Exception:
     pass
@@ -85,9 +85,9 @@ def fast_save_pdf_pages(pdf_source: bytes | str, project_id: int, prefix: str, s
     page_count = len(doc)
 
     is_render = os.environ.get("RENDER") in ("true", "1")
-    cap_px = 1000.0 if is_render else 2000.0
-    max_scale = 1.4 if is_render else 2.4
-    jpg_q = 85 if is_render else 92
+    cap_px = 1000.0 if is_render else 1550.0
+    max_scale = 1.4 if is_render else 2.0
+    jpg_q = 85 if is_render else 90
 
     for page_num in range(page_count):
         try:
@@ -119,8 +119,8 @@ def fast_save_pdf_pages(pdf_source: bytes | str, project_id: int, prefix: str, s
         except Exception as page_err:
             print(f"[fast_save_pdf_pages] Warning: failed page {page_num}: {page_err}")
 
-        # Release C store + glibc arenas regularly so idle RAM stays low (cheap usage on Railway)
-        if is_render or page_num % 6 == 0:
+        # Release C store + glibc arenas regularly so peak RSS stays safely under 750MB on Railway 1024MB
+        if is_render or page_num % 3 == 0:
             release_memory()
 
     doc.close()

@@ -76,10 +76,12 @@ Extract (ALL dimensions in METRES):
 - "longest_length": building footprint overall longest length (m)
 - "longest_width":  building footprint overall width (m)
 - "excavation_depth": foundation excavation / founding depth below Natural Ground Level (N.G.L / F.G.L / Gate Level) to BOTTOM OF PCC / BLINDING in METRES ONLY if explicitly printed on a footing section, note, or schedule (e.g. "FOUNDING LEVEL -1.80", "EXCAVATION DEPTH 2.00m", "2000mm BELOW NGL" -> 2.00), else null
+- "neck_column_height": vertical height of neck columns from TOP OF FOOTING to UNDERSIDE OF TIE BEAM in METRES ONLY if printed on a section/detail, else null
+- "solid_block_height": vertical height of solid blockwork below tie beams in METRES ONLY if printed on a section/detail, else null
 - "footings": one object per footing TYPE (F1, F2, CF1 …):
     {"mark":"F1","width":<m>,"length":<m>,"depth":<m>,"count":<how many>}
 Return ONLY this JSON:
-{"longest_length":null,"longest_width":null,"excavation_depth":null,
+{"longest_length":null,"longest_width":null,"excavation_depth":null,"neck_column_height":null,"solid_block_height":null,
  "footings":[{"mark":"F1","width":1.5,"length":1.5,"depth":0.5,"count":4}],
  "confidence":"high|medium|low","notes":""}"""
 

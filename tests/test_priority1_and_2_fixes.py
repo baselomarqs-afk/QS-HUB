@@ -143,11 +143,10 @@ def test_reconstruct_idempotent_and_preserves_user_edits():
     reconstruct_project_inputs(state_data)
     first_10 = state_data["confirmed_auto_data"]["int_walls_10cm_m"]
     first_20 = state_data["confirmed_auto_data"]["int_walls_20cm_m"]
-    # 25.0 from GF + round(180 * 0.10, 2) = 18.0 fallback from 1F -> 43.0 total
-    assert first_10 == 43.0
-    # 45.0 from GF + round(180 * 0.20, 2) = 36.0 fallback from 1F -> 81.0 total
-    assert first_20 == 81.0
-    assert state_data["confirmed_auto_data"]["sources"]["int_walls_20cm_m"] == "Geometric Fallback"
+    # Real measured walls from GF (25.0 + 45.0) are preserved; missing 1F walls are NOT fabricated via 0.30 fallback!
+    assert first_10 == 25.0
+    assert first_20 == 45.0
+    assert "int_walls_20cm_m" in state_data["confirmed_auto_data"]["field_warnings"]
     assert state_data["confirmed_auto_data"]["openings"]["totals"]["door_count"] == 10
     assert state_data["confirmed_auto_data"]["openings"]["totals"]["window_area"] == 18.0
 
@@ -335,16 +334,16 @@ def test_confirm_and_calculate_apply_all_step4_user_overrides(isolated_app):
     win_edit = _sum_qty(res_edit.json(), "window openings")
     assert win_edit > win_base
 
-    # Verify default_col_length / width also apply when schedule is empty
-    _, flrs, _ = build_inputs({
+    # Verify empty column schedule is NOT silently fabricated (flagged in needs_input!)
+    _, flrs, meta_empty = build_inputs({
         "gf_area": 200.0,
         "default_col_length": 0.90,
         "default_col_width": 0.45,
         "schedules": {},
         "floors": {"gf": {"area": 200.0}},
     })
-    assert flrs["gf"]["columns_schedule"][0]["length_m"] == 0.90
-    assert flrs["gf"]["columns_schedule"][0]["width_m"] == 0.45
+    assert flrs["gf"]["columns_schedule"] == []
+    assert any("column schedule" in x.lower() for x in meta_empty["needs_input"])
 
 
 def test_step3_vision_failure_no_fabricated_dimensions():

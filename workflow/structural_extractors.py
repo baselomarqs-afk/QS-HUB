@@ -5,12 +5,14 @@
 # ==========================================
 
 FOUNDATION_DIMS_PROMPT = """You are reading a FOUNDATION / FOOTING plan & sections of a UAE villa.
-Extract the overall building boundary dimensions AND founding/excavation depth (ALL in METRES):
+Extract the overall building boundary dimensions AND founding/sub-grade vertical dimensions (ALL in METRES):
 - "longest_length": building footprint overall longest length (m)
 - "longest_width":  building footprint overall width (m)
 - "excavation_depth": foundation excavation / founding depth from Natural Ground Level (N.G.L / F.G.L / Gate Level) to BOTTOM OF PCC / BLINDING in METRES ONLY if explicitly printed on a footing section, note, or schedule (e.g. "FOUNDING LEVEL -1.80", "EXCAVATION DEPTH 2.00m", "2000mm BELOW NGL" -> 2.00), else null
+- "neck_column_height": vertical height of neck columns from TOP OF FOOTING to UNDERSIDE OF TIE BEAM / GROUND SLAB in METRES ONLY if explicitly shown on a foundation section/detail, else null
+- "solid_block_height": vertical height of solid blockwork below tie beams / ground-floor plinth in METRES ONLY if explicitly shown on a section/detail, else null
 Return ONLY this JSON:
-{"longest_length":null,"longest_width":null,"excavation_depth":null,"confidence":"high|medium|low","notes":""}"""
+{"longest_length":null,"longest_width":null,"excavation_depth":null,"neck_column_height":null,"solid_block_height":null,"confidence":"high|medium|low","notes":""}"""
 
 FOOTING_SCHEDULE_PROMPT = """You are reading a SCHEDULE OF FOOTINGS of a UAE villa.
 The "footings" list is MANDATORY — read every row of the table.

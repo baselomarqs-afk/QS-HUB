@@ -27,14 +27,13 @@ from utils.jobs import (
 _log = logging.getLogger("qto.worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 
-# On 512MB Render hosts run 1 background extraction job at a time to prevent OOM kills;
-# on 8GB Railway/VPS hosts allow 3 concurrent extraction jobs and 2 classification jobs.
+# Default to 1 concurrent heavy extraction job and 1 classification job so 512MB Render
+# and 1024MB Railway Trial containers NEVER OOM when two large PDFs overlap.
+# Override via QTO_BG_WORKERS / QTO_CLASSIFY_WORKERS on larger dedicated plans.
 _IS_RENDER = os.environ.get("RENDER") in ("true", "1")
-_WORKER_POOL_SIZE = int(os.environ.get("QTO_BG_WORKERS", "1" if _IS_RENDER else "3"))
+_WORKER_POOL_SIZE = int(os.environ.get("QTO_BG_WORKERS", "1"))
 _EXECUTOR = ThreadPoolExecutor(max_workers=max(1, _WORKER_POOL_SIZE), thread_name_prefix="qto-worker")
-# Dedicated lightweight executor for AI Vision classification so a slow classify never
-# starves extraction (and vice versa), while PDF_RENDER_LOCK still serializes RAM spikes.
-_CLASSIFY_POOL_SIZE = int(os.environ.get("QTO_CLASSIFY_WORKERS", "1" if _IS_RENDER else "2"))
+_CLASSIFY_POOL_SIZE = int(os.environ.get("QTO_CLASSIFY_WORKERS", "1"))
 _CLASSIFY_EXECUTOR = ThreadPoolExecutor(max_workers=max(1, _CLASSIFY_POOL_SIZE), thread_name_prefix="qto-classify")
 _PROGRESS_LOCK = threading.Lock()
 _LIVE_PROGRESS: dict[int, dict] = {}
@@ -342,8 +341,31 @@ def _run_job_by_id(job_id: int) -> None:
                 pass
 
         _on_progress(5, "Starting background worker...")
+        stop_hb = threading.Event()
+
+        def _heartbeat_loop() -> None:
+            tick = 0
+            while not stop_hb.wait(20.0):
+                tick += 1
+                with _PROGRESS_LOCK:
+                    cur = _LIVE_PROGRESS.get(job_id)
+                    if cur:
+                        cur["updated_at"] = time.monotonic()
+                        prog_snap = int(cur.get("progress", 5))
+                        txt_snap = str(cur.get("status_text", "Working in background..."))
+                    else:
+                        prog_snap, txt_snap = None, None
+                if prog_snap is not None and tick % 2 == 0:
+                    try:
+                        update_job_progress(job_id, prog_snap, txt_snap)
+                    except Exception:
+                        pass
+
+        hb_thread = threading.Thread(target=_heartbeat_loop, name=f"qto-hb-{job_id}", daemon=True)
+        hb_thread.start()
         try:
             result = process_job(job, progress_cb=_on_progress)
+            stop_hb.set()
             mark_job_done(job_id, result)
             with _PROGRESS_LOCK:
                 _LIVE_PROGRESS[job_id] = {
@@ -353,11 +375,14 @@ def _run_job_by_id(job_id: int) -> None:
                     "job_type": job.get("job_type", ""),
                 }
         except Exception as exc:
+            stop_hb.set()
             _log.exception("Background job #%d failed", job_id)
             err_msg = str(exc) or traceback.format_exc()
             mark_job_failed(job_id, err_msg)
             with _PROGRESS_LOCK:
                 _LIVE_PROGRESS.pop(job_id, None)
+        finally:
+            stop_hb.set()
     finally:
         with _PROGRESS_LOCK:
             _ACTIVE_JOB_IDS.discard(int(job_id))

@@ -220,6 +220,35 @@ def _is_non_takeoff_sheet(raw_text: str, clean_text: str, pdf_type: str) -> tupl
         ):
             return True, "accessory_structure"
 
+        # 3D Perspectives / Renders / Isometric Views (NEVER elevations or plans!)
+        if (
+            not _is_site_or_setting_out
+            and _room_cnt < 3
+            and _mark_cnt < 5
+            and _has_kw(
+                up,
+                r"\b(?:3D\s+(?:PERSPECTIVE|VIEW|VIEWS|RENDER|ELEVATION|EXTERIOR|MODEL)|"
+                r"PERSPECTIVE\s+(?:VIEW|VIEWS|RENDER)|EXTERIOR\s+PERSPECTIVE|ISOMETRIC\s+VIEW)\b",
+            )
+        ):
+            return True, "perspective_3d"
+
+        # Architectural Detail Sheets (Waterproofing, Parapet, Toilet, Kitchen, Construction, Typical Details)
+        if (
+            not _is_site_or_setting_out
+            and _room_cnt < 3
+            and _mark_cnt < 5
+            and not _has_kw(up, r"\b(?:DOORS?\s*(?:&|AND|/)?\s*WINDOWS?\s+(?:SCHEDULE|DETAILS?)|DOOR\s+SCHEDULE|WINDOW\s+SCHEDULE|STAIR\s*CASE)\b")
+            and _has_kw(
+                up,
+                r"\b(?:ARCHITECTURAL\s+DETAILS?|CONSTRUCTION\s+DETAILS?|WATERPROOFING\s+DETAILS?|"
+                r"PARAPET\s+DETAILS?|TYPICAL\s+(?:ARCHITECTURAL\s+|BUILDING\s+|FLOOR\s+|ROOF\s+)?DETAILS?|"
+                r"TOILET\s+DETAILS?|BATHROOM\s+DETAILS?|KITCHEN\s+DETAILS?|FIXING\s+DETAILS?|"
+                r"HANDRAIL\s+DETAILS?|CLADDING\s+DETAILS?|DETAIL\s+SHEET)\b",
+            )
+        ):
+            return True, "architectural_detail_sheet"
+
         # Dedicated Compound Wall / Boundary Wall layout, plan, elevation, or detail sheets
         # (NOT villa elevations and NOT villa site/setting-out plans!)
         if (
@@ -230,6 +259,7 @@ def _is_non_takeoff_sheet(raw_text: str, clean_text: str, pdf_type: str) -> tupl
                 r"\b(?:(?:FRONT|REAR|LEFT|RIGHT)\s+ELEVATION\s+B\.?W\.?|"
                 r"(?:BOUNDARY|COMPOUND)\s+WALL\s+(?:LAYOUT|PLAN|FRONT|REAR|SIDE|LEFT|RIGHT|ELEVATIONS?|SECTIONS?|DETAILS?)|"
                 r"FENCE\s+(?:LAYOUT|PLAN|ELEVATIONS?|DETAILS?)|"
+                r"(?:MAIN\s+)?GATE\s+(?:ELEVATION|DETAILS?|SECTION)|"
                 r"SITE\s+SECTIONS?)\b",
             )
         ):
@@ -343,9 +373,10 @@ def _classify_structural(raw_text: str, clean_text: str) -> dict:
     )
     if not is_col_level_range and _has_kw(
         up,
-        r"\b(?:TIE\s+BEAM\s+(?:LAYOUT|PLAN|SCHEDULE|DETAILS?)|"
-        r"SCHEDULE\s+(?:OF|FOR)\s+TIE\s+BEAMS?|GROUND\s+BEAM\s+(?:LAYOUT|PLAN)|"
-        r"PLINTH\s+BEAM\s+(?:LAYOUT|PLAN)|T\.?B\.?\s+SCHEDULE)\b",
+        r"\b(?:TIE\s+BEAMS?\s+(?:LAYOUT|PLAN|SCHEDULE|DETAILS?|FRAMING)|"
+        r"FOUNDATION\s+TIE\s+BEAMS?|SCHEDULE\s+(?:OF|FOR)\s+TIE\s+BEAMS?|"
+        r"GROUND\s+BEAMS?\s+(?:LAYOUT|PLAN|SCHEDULE)|GRADE\s+BEAMS?\s+(?:LAYOUT|PLAN)|"
+        r"PLINTH\s+BEAMS?\s+(?:LAYOUT|PLAN)|T\.?B\.?\s+(?:LAYOUT|PLAN|SCHEDULE)|G\.?B\.?\s+(?:LAYOUT|PLAN))\b",
     ) and not _has_kw(up, r"\b(?:FOOTING\s+AXIS\s+LAYOUT|FOOTING\s+LAYOUT|FOUNDATION\s+(?:LAYOUT|PLAN)|SCHEDULE\s+(?:OF|FOR)\s+FOOTINGS?)\b"):
         return {
             "detected_type": "tie_beam",
@@ -383,7 +414,7 @@ def _classify_structural(raw_text: str, clean_text: str) -> dict:
             best = "columns_2f"
         elif _has_kw(up, r"\b(?:(?:F\.?\s*FLOOR|FIRST|1ST)\s*(?:SLAB|FLOOR)?\s*TO\s+(?:ROOF|2ND|SECOND)|(?:FIRST|1ST|FISRT)\s+FLOOR\s+COL\w*)\b"):
             best = "columns_1f"
-        elif _has_kw(up, r"\b(?:ROOF\s+FLOOR\s+COL\w*|PENTHOUSE\s+COL\w*|UPPER\s+ROOF\s+COL\w*|ROOF\s+TO\s+UPPER)\b"):
+        elif _has_kw(up, r"\b(?:ROOF\s+(?:FLOOR\s+)?COL\w*|PENTHOUSE\s+COL\w*|UPPER\s+ROOF\s+COL\w*|STAIR\s*(?:ROOM|CASE)\s+COL\w*|ROOF\s+TO\s+(?:UPPER|TOP))\b"):
             best = "columns_roof"
         elif is_col_sched:
             best = "upper_columns"
@@ -411,8 +442,10 @@ def _classify_structural(raw_text: str, clean_text: str) -> dict:
     # 4. Slabs (Roof / 2nd / 1st)
     if _has_kw(
         up,
-        r"\b(?:ROOF\s+(?:FLOOR\s+)?(?:LAYOUT\s+)?SLAB|ROOF\s+SLAB\s+(?:LAYOUT|PLAN|STEEL|FRAMING|DETAILS?)|"
-        r"UPPER\s+ROOF\s+SLAB|SCHEDULE\s+OF\s+ROO?F\s+BEAMS?|ROOF\s+FRAMING\s+PLAN)\b",
+        r"\b(?:(?:MAIN\s+|TOP\s+|UPPER\s+|PENTHOUSE\s+|STAIR\s*(?:CASE|ROOM)\s+)?ROOF\s+(?:FLOOR\s+)?(?:LAYOUT\s+)?SLAB|"
+        r"ROOF\s+SLAB\s+(?:LAYOUT|PLAN|STEEL|FRAMING|RFT|REINFORCEMENT|DETAILS?)|"
+        r"UPPER\s+ROOF\s+(?:SLAB|FRAMING)|TOP\s+ROOF\s+(?:SLAB|FRAMING)|"
+        r"SCHEDULE\s+OF\s+ROO?F\s+BEAMS?|ROOF\s+FRAMING\s+PLAN)\b",
     ):
         return {
             "detected_type": "roof_slab",
@@ -422,8 +455,8 @@ def _classify_structural(raw_text: str, clean_text: str) -> dict:
 
     if _has_kw(
         up,
-        r"\b(?:(?:2ND|SECOND)\s+(?:FLOOR\s+)?(?:LAYOUT\s+)?SLAB|(?:2ND|SECOND)\s+FLOOR\s+(?:SLAB\s+)?(?:LAYOUT|FRAMING)|"
-        r"SCHEDULE\s+OF\s+(?:2ND|SECOND)\s+SLAB)\b",
+        r"\b(?:(?:2ND|SECOND)\s+(?:FLOOR\s+)?(?:LAYOUT\s+)?SLAB|(?:2ND|SECOND)\s+FLOOR\s+(?:SLAB\s+)?(?:LAYOUT|PLAN|FRAMING|RFT)|"
+        r"SCHEDULE\s+OF\s+(?:2ND|SECOND)\s+(?:FLOOR\s+)?SLAB)\b",
     ):
         return {
             "detected_type": "slab_2nd",
@@ -434,8 +467,9 @@ def _classify_structural(raw_text: str, clean_text: str) -> dict:
     if _has_kw(
         up,
         r"\b(?:(?:1ST|FIRST|F\.?)\s*FLOOR\s+(?:LAYOUT\s+)?SLAB|(?:1ST|FIRST)\s+(?:LAYOUT\s+)?SLAB|"
-        r"G\.?\s*FLOOR\s+(?:LAYOUT\s+)?SLAB\s*(?:LAYOUT|PLAN)?|GROUND\s+FLOOR\s+COVERING\s+SLAB|"
-        r"(?:1ST|FIRST)\s+FLOOR\s+FRAMING|SCHEDULE\s+OF\s+(?:FIRST|1ST)\s+SLAB|"
+        r"(?:G\.?|GROUND)\s*FLOOR\s+(?:CEILING|COVERING|ROOF)\s+SLAB|"
+        r"G\.?\s*FLOOR\s+(?:LAYOUT\s+)?SLAB\s*(?:LAYOUT|PLAN)?|"
+        r"(?:1ST|FIRST)\s+FLOOR\s+(?:SLAB\s+)?(?:FRAMING|RFT|REINFORCEMENT)|SCHEDULE\s+OF\s+(?:FIRST|1ST)\s+(?:FLOOR\s+)?SLAB|"
         r"SLAB\s*&\s*BEAM\s+PLAN)\b",
     ):
         return {
@@ -575,7 +609,7 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
             "confidence": "high",
             "items": PAGE_ITEMS_MAP["second_floor_plan"]["extract_items"],
         }
-    if _has_kw(up, r"\b(?:ROOF\s+(?:FLOOR\s+)?(?:PLAN|LAYOUT)|TOP\s+ROOF\s+PLAN|UPPER\s+ROOF\s+PLAN)\b"):
+    if _has_kw(up, r"\b(?:(?:MAIN\s+|TOP\s+|UPPER\s+)?ROOF\s+(?:FLOOR\s+)?(?:PLAN|LAYOUT)|PENTHOUSE\s+(?:FLOOR\s+)?PLAN|TERRACE\s+(?:FLOOR\s+)?PLAN)\b"):
         return {
             "detected_type": "roof_floor_plan",
             "confidence": "high",
@@ -848,11 +882,11 @@ def _render_classify_thumbnail(project_cache: str, prefix: str, pidx: int, state
                 page = doc[local_idx]
                 is_render = os.environ.get("RENDER") in ("true", "1")
                 max_dim = max(page.rect.width, page.rect.height)
-                cap_px = 900.0 if is_render else 1400.0
-                max_sc = 1.2 if is_render else 1.8
+                cap_px = 900.0 if is_render else 1200.0
+                max_sc = 1.2 if is_render else 1.6
                 scale = min(cap_px / max_dim, max_sc) if max_dim > 0 else 1.0
                 pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
-                data = pix.tobytes("jpeg", jpg_quality=72 if is_render else 85)
+                data = pix.tobytes("jpeg", jpg_quality=72 if is_render else 82)
                 del pix
         release_memory()
         return data
@@ -883,11 +917,11 @@ def _render_title_block_crop(project_cache: str, prefix: str, pidx: int, state_d
                 # for landscape sheets (or bottom 26% for portrait), capped to <= 1000px wide.
                 is_render = os.environ.get("RENDER") in ("true", "1")
                 clip = fitz.Rect(r.x0, r.y0 + r.height * 0.74, r.x1, r.y1)
-                tb_px = 1000.0 if is_render else 1600.0
-                tb_sc = 1.8 if is_render else 2.8
+                tb_px = 1000.0 if is_render else 1400.0
+                tb_sc = 1.8 if is_render else 2.4
                 scale = min(tb_px / max(1.0, clip.width), tb_sc)
                 pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, colorspace=fitz.csRGB, alpha=False)
-                data = pix.tobytes("jpeg", jpg_quality=78 if is_render else 88)
+                data = pix.tobytes("jpeg", jpg_quality=78 if is_render else 86)
                 del pix
         release_memory()
         return data
@@ -950,10 +984,9 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
     is_render = os.environ.get("RENDER") in ("true", "1")
     import concurrent.futures as _cf
     # PDF_RENDER_LOCK serializes thumbnail/title-block rendering while I/O workers
-    # safely overlap Gemini HTTP waits (3 on Render 512MB, up to 5 on Railway 8GB with >=6 keys).
+    # safely overlap Gemini HTTP waits (3 on Render 512MB, 4 on Railway 1024MB).
     kc = max(1, mgr.key_count())
-    max_w = 3 if is_render else (5 if kc >= 6 else 4)
-    workers = min(max_w, kc)
+    workers = min(3 if is_render else 4, kc)
     done_cnt = 0
     total_refine = len(to_refine)
     from pdf_engine.pdf_loader import release_memory

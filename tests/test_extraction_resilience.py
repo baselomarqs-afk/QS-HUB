@@ -542,9 +542,10 @@ def test_ten_project_benchmark_guards_sanity_walls_windows_height_plot_parapet_b
     reconstruct_project_inputs(state)
     cad = state["confirmed_auto_data"]
 
-    # 10cm blockwork MUST be > 0 and 20cm MUST NOT be inflated to 1.5 * area (=375m per floor!)
-    assert cad["walls"]["gf"]["internal_10cm_m"] > 20.0
-    assert 50.0 <= cad["walls"]["gf"]["internal_20cm_m"] <= 90.0
+    # Unreadable walls must NOT fabricate inflated Geometric Fallback values — flag in field_warnings instead!
+    assert cad["walls"]["gf"]["internal_10cm_m"] == 0.0
+    assert cad["walls"]["gf"]["internal_20cm_m"] == 0.0
+    assert "int_walls_20cm_m" in cad["field_warnings"]
 
     # G+2 villa height MUST be healed from 3.45m -> 12.0m
     assert cad["total_villa_height"] >= 10.0
@@ -673,9 +674,9 @@ def test_p1_edge_cases_window_clamp_small_sqft_and_ai_blockwork_split():
     reconstruct_project_inputs(state)
     cad = state["confirmed_auto_data"]
 
-    # 20cm-only AI walls must split 75% / 25%
-    assert cad["walls"]["gf"]["internal_20cm_m"] == 75.0
-    assert cad["walls"]["gf"]["internal_10cm_m"] == 25.0
+    # Explicit 20cm-only AI walls MUST NOT steal 25% into 10cm (prevents +800% 10cm blockwork inflation!)
+    assert cad["walls"]["gf"]["internal_20cm_m"] == 100.0
+    assert cad["walls"]["gf"]["internal_10cm_m"] == 0.0
 
     # 3000 sq.ft converted to ~278.71 m²
     assert 275.0 <= cad["plot_area"] <= 282.0
@@ -1495,6 +1496,197 @@ def test_retest6_p1_generic_classification_all_six_cases():
         "KERB & INTERLOCKING\nPROPOSED GROUND FLOOR OUTLINE\nINTERLOCKING PAVEMENT LAYOUT",
         "architectural",
     )["detected_type"] == "setting_out"
+
+
+def test_ten_villa_benchmark_upload_stc_and_classification_rules():
+    """Verify STC/ST/STR/STRUCT upload routing and strict non-QTO vs multi-storey classification."""
+    from api.routers.upload import classify_upload_domain
+    from workflow.step2_classify import _classify_single
+
+    # 1. Structural filename detection (including STC) without misrouting arch filenames
+    assert classify_upload_domain("STC_Villa_Drawings.pdf", "architectural") == "structural"
+    assert classify_upload_domain("02-STC.pdf", "architectural") == "structural"
+    assert classify_upload_domain("ST_01.pdf", "architectural") == "structural"
+    assert classify_upload_domain("STR-Villa.pdf", "architectural") == "structural"
+    assert classify_upload_domain("STRUCTURAL_SET.pdf", "architectural") == "structural"
+    assert classify_upload_domain("FIRST_FLOOR_ARCH.pdf", "architectural") == "architectural"
+    assert classify_upload_domain("STAIRCASE_DETAILS.pdf", "architectural") == "architectural"
+    assert classify_upload_domain("MASTER_PLAN.pdf", "architectural") == "architectural"
+
+    # 2. Non-QTO sheets must classify as unknown
+    assert _classify_single("3D PERSPECTIVE VIEW\nFRONT EXTERIOR RENDER", "architectural")["detected_type"] == "unknown"
+    assert _classify_single("ARCHITECTURAL DETAILS\nWATERPROOFING DETAILS\nPARAPET DETAILS", "architectural")["detected_type"] == "unknown"
+    assert _classify_single("MAIN GATE ELEVATION\nBOUNDARY WALL DETAIL", "architectural")["detected_type"] == "unknown"
+
+    # 3. Structural tie beams, multi-storey slabs, and roof columns must NEVER be left unknown
+    assert _classify_single("GROUND BEAMS LAYOUT\nT.B. SCHEDULE 300x600", "structural")["detected_type"] == "tie_beam"
+    assert _classify_single("GROUND FLOOR CEILING SLAB\nBEAMS B1 B2 B3", "structural")["detected_type"] == "slab_1st"
+    assert _classify_single("2ND FLOOR SLAB LAYOUT\nSLAB THICKNESS 250MM", "structural")["detected_type"] == "slab_2nd"
+    assert _classify_single("TOP ROOF SLAB LAYOUT\nPARAPET BEAM RB1", "structural")["detected_type"] == "roof_slab"
+    assert _classify_single("STAIR ROOM COLUMNS LAYOUT\nC1 C2 20x60", "structural")["detected_type"] == "columns_roof"
+    assert _classify_single("PENTHOUSE FLOOR PLAN\nTERRACE LEVEL +8.50", "architectural")["detected_type"] == "roof_floor_plan"
+
+
+def test_ten_villa_benchmark_real_measurements_wet_rooms_roof_cols_beams_and_no_fake_user_verified():
+    """Verify wet room aggregation, roof columns + roof floor_area separation, multi-sheet beam
+    dimension merging, sub-grade height extraction, zero silent fabrication, and no fake User Verified."""
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.project_boq_bridge import build_inputs
+
+    state = {
+        "num_floors": 2,
+        "extraction_results": {
+            "str_p1_foundations": {
+                "_ok": True,
+                "drawing_type": "foundations",
+                "longest_length": 18.0,
+                "longest_width": 14.0,
+                "excavation_depth": 2.1,
+                "neck_column_height": 1.45,
+                "solid_block_height": 1.35,
+                "footings": [{"mark": "F1", "length": 2.0, "width": 2.0, "depth": 0.5, "count": 16}],
+            },
+            "str_p2_column_schedule": {
+                "_ok": True,
+                "drawing_type": "column_schedule",
+                "columns": [{"mark": "C1", "width_m": 0.20, "length_m": 0.60, "count_gf": 16, "count_1f": 16, "roof_count": 4}],
+            },
+            "str_p3_slab_1st": {
+                "_ok": True,
+                "drawing_type": "slab_1st",
+                "slab_area": 210.0,
+                "slab_thickness": 0.25,
+                "beams": [{"mark": "B1", "length": 42.0, "count": 1}],
+            },
+            "str_p4_beam_slab_schedule": {
+                "_ok": True,
+                "drawing_type": "beam_slab_schedule",
+                "beams": [{"mark": "B1", "width": 0.25, "depth": 0.65}],
+            },
+            "str_p5_roof_slab": {
+                "_ok": True,
+                "drawing_type": "roof_slab",
+                "slab_area": 205.0,
+                "slab_thickness": 0.25,
+                "roof_perimeter": 64.0,
+                "beams": [{"mark": "RB1", "width": 0.20, "depth": 0.60, "length": 36.0, "count": 1}],
+            },
+            "arch_p1_ground_floor_plan": {
+                "_ok": True,
+                "drawing_type": "ground_floor_plan",
+                "total_floor_area": 215.0,
+                "ext_perimeter": 64.0,
+                "int_walls_10cm_m": 12.0,
+                "int_walls_20cm_m": 48.0,
+                "wet_area": 10.0,  # under-reported summary; rooms list has full wet rooms!
+                "rooms": [
+                    {"name": "Kitchen", "length_m": 5.0, "width_m": 4.0, "area_m2": 20.0},
+                    {"name": "Guest Toilet", "length_m": 2.5, "width_m": 2.0, "area_m2": 5.0},
+                    {"name": "Maid Bath", "length_m": 2.0, "width_m": 1.8, "area_m2": 3.6},
+                    {"name": "Laundry", "length_m": 2.5, "width_m": 2.0, "area_m2": 5.0},
+                ],
+            },
+            "arch_p2_first_floor_plan": {
+                "_ok": True,
+                "drawing_type": "first_floor_plan",
+                "total_floor_area": 210.0,
+                "ext_perimeter": 64.0,
+                "int_walls_10cm_m": 15.0,
+                "int_walls_20cm_m": 52.0,
+                "rooms": [
+                    {"name": "Master Bathroom", "length_m": 3.5, "width_m": 2.5, "area_m2": 8.75},
+                    {"name": "Balcony", "length_m": 6.0, "width_m": 2.0, "area_m2": 12.0},
+                ],
+            },
+            "arch_p3_roof_floor_plan": {
+                "_ok": True,
+                "drawing_type": "roof_floor_plan",
+                "total_floor_area": 24.0,  # Small enclosed stairhead room ONLY
+                "roof_perimeter": 64.0,
+            },
+            "arch_p4_setting_out": {
+                "_ok": True,
+                "drawing_type": "setting_out",
+                "plot_length": 30.0,
+                "plot_width": 25.0,
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state)
+    cad = state["confirmed_auto_data"]
+
+    # Real sub-grade heights propagated (not stuck at 1.0m default!)
+    assert cad["excavation_depth"] == 2.1
+    assert cad["neck_column_height"] == 1.45
+    assert cad["solid_block_height"] == 1.35
+
+    # Wet rooms & balconies deterministically aggregated from rooms list (33.6 m² GF, 12 m² 1F balcony)
+    assert cad["floors"]["gf"]["wet_area"] == 33.6
+    assert cad["floors"]["1f"]["balcony_area"] == 12.0
+
+    # Beam cross-sections enriched from companion beam_slab_schedule by mark!
+    b1 = cad["schedules"]["slab_1st"]["beams"][0]
+    assert b1["width"] == 0.25 and b1["depth"] == 0.65 and b1["length"] == 42.0
+
+    # Setting out plot dimensions yield exact plot_area (750) & compound_length (110) without fabrication
+    assert cad["plot_area"] == 750.0
+    assert cad["compound_length"] == 110.0
+
+    # Missing doors/windows are NOT fabricated as GF/25 or 8% — explicitly flagged!
+    assert cad["openings"]["totals"]["door_count"] == 0
+    assert cad["openings"]["totals"]["window_area"] == 0.0
+    assert "door_count" in cad["field_warnings"]
+    assert "window_area" in cad["field_warnings"]
+
+    # Roof columns preserved AND roof floor_area stays 24 m² (while slab_area is 205 m²!)
+    base, flrs, _meta = build_inputs(cad)
+    assert len(flrs["roof"]["columns_schedule"]) == 1
+    assert flrs["roof"]["columns_schedule"][0]["count"] == 4
+    assert flrs["roof"]["slab_area"] == 205.0
+    assert flrs["roof"]["floor_area"] == 24.0
+
+
+def test_vector_arch_measure_excludes_outer_envelope_and_handles_scale_dict(tmp_path):
+    """Verify best_page_scale dict unpacking works and external 20cm perimeter walls are not
+    double-counted as internal 20cm walls."""
+    import fitz
+    from workflow.vector_arch_measure import extract_arch_vectors
+
+    # 1:100 scale -> 1m = 28.3464567 pt
+    pt_per_m = 72.0 * 1000.0 / (25.4 * 100.0)
+    pdf_path = tmp_path / "clean_plan.pdf"
+    doc = fitz.open()
+    pg = doc.new_page(width=842, height=595)
+    pg.insert_text((40, 40), "GROUND FLOOR PLAN SCALE 1:100")
+
+    # Outer 12m x 10m building shell (20cm thick double-line walls)
+    ox, oy = 100.0, 100.0
+    bw, bh = 12.0 * pt_per_m, 10.0 * pt_per_m
+    t20 = 0.20 * pt_per_m
+    t10 = 0.10 * pt_per_m
+    sh = pg.new_shape()
+    sh.draw_rect(fitz.Rect(ox, oy, ox + bw, oy + bh))
+    sh.draw_rect(fitz.Rect(ox + t20, oy + t20, ox + bw - t20, oy + bh - t20))
+    # One internal 20cm vertical wall (10m long) at x = ox + 6m
+    ix = ox + 6.0 * pt_per_m
+    sh.draw_line((ix, oy + t20), (ix, oy + bh - t20))
+    sh.draw_line((ix + t20, oy + t20), (ix + t20, oy + bh - t20))
+    # One internal 10cm horizontal partition (5m long) at y = oy + 5m
+    iy = oy + 5.0 * pt_per_m
+    sh.draw_line((ox + t20, iy), (ox + 5.2 * pt_per_m, iy))
+    sh.draw_line((ox + t20, iy + t10), (ox + 5.2 * pt_per_m, iy + t10))
+    sh.finish(color=(0, 0, 0), width=1.2)
+    sh.commit()
+    doc.save(str(pdf_path))
+    doc.close()
+
+    res = extract_arch_vectors(str(pdf_path), 0)
+    assert res["scale_used"] == "1:100"
+    # Outer perimeter ~44m MUST NOT inflate internal 20cm wall (~9.6m, NOT ~53m!)
+    assert 7.0 <= res["math_int_walls_20cm_m"] <= 14.0
+    assert 3.5 <= res["math_int_walls_10cm_m"] <= 8.0
+
 
 
 

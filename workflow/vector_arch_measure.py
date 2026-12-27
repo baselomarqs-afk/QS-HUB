@@ -90,7 +90,8 @@ def extract_arch_vectors(pdf_path: str, page_index: int, scale_ratio: int = None
     if not ratio:
         try:
             from pdf_engine.vector_intelligence import best_page_scale
-            cal_scale, _src = best_page_scale(page, detect_page_scale(page))
+            cal = best_page_scale(page, detect_page_scale(page))
+            cal_scale = cal.get("ratio") if isinstance(cal, dict) else (cal[0] if isinstance(cal, (list, tuple)) else cal)
             ratio = int(cal_scale) if cal_scale else detect_page_scale(page)
         except Exception:
             ratio = detect_page_scale(page)
@@ -156,38 +157,55 @@ def extract_arch_vectors(pdf_path: str, page_index: int, scale_ratio: int = None
         math_ext_perimeter_m = (width_m + height_m) * 2
 
     # Find parallel pairs (Wall thickness detection)
-    # 20cm wall ~ 0.2m / pt_to_m points
+    # 20cm wall ~ 0.2m / pt_to_m points; 10cm partition ~ 0.1m / pt_to_m points
     tol_20cm_pts = 0.20 / pt_to_m
     tol_10cm_pts = 0.10 / pt_to_m
-    
-    def calculate_wall_lengths(line_dict, target_gap_pts):
+    env_margin_pts = 0.45 / max(pt_to_m, 1e-6)
+
+    def calculate_wall_lengths(line_dict, target_gap_pts, exclude_coords=None, outer_bounds=None):
         total_wall_len_pts = 0.0
+        matched_coords = set()
         coords = sorted(line_dict.keys())
         for i, c1 in enumerate(coords):
-            # merge intervals on this coordinate
+            if exclude_coords and c1 in exclude_coords:
+                continue
+            # Skip lines sitting directly on the outer external building envelope
+            # so external 20cm walls are NOT double-counted inside internal walls!
+            if outer_bounds is not None:
+                lo_b, hi_b = outer_bounds
+                if abs(c1 - lo_b) <= env_margin_pts or abs(c1 - hi_b) <= env_margin_pts:
+                    continue
             ivs1 = _merge_intervals(line_dict[c1])
-            # look ahead for parallel coordinate
-            for j in range(i+1, len(coords)):
+            for j in range(i + 1, len(coords)):
                 c2 = coords[j]
+                if exclude_coords and c2 in exclude_coords:
+                    continue
                 gap = abs(c2 - c1)
-                # Allow 15% tolerance for drawing inaccuracies
                 if target_gap_pts * 0.85 <= gap <= target_gap_pts * 1.15:
                     ivs2 = _merge_intervals(line_dict[c2])
-                    # calculate overlap
+                    pair_overlap = 0.0
                     for l1, h1 in ivs1:
                         for l2, h2 in ivs2:
                             overlap_lo = max(l1, l2)
                             overlap_hi = min(h1, h2)
                             if overlap_hi > overlap_lo:
-                                total_wall_len_pts += (overlap_hi - overlap_lo)
+                                pair_overlap += (overlap_hi - overlap_lo)
+                    if pair_overlap > 0:
+                        total_wall_len_pts += pair_overlap
+                        matched_coords.add(c1)
+                        matched_coords.add(c2)
+                        break  # Each wall face pairs with at most ONE opposite face
                 elif gap > target_gap_pts * 1.15:
                     break
-        return total_wall_len_pts
+        return total_wall_len_pts, matched_coords
 
-    h_20cm_len = calculate_wall_lengths(h_lines, tol_20cm_pts)
-    v_20cm_len = calculate_wall_lengths(v_lines, tol_20cm_pts)
-    h_10cm_len = calculate_wall_lengths(h_lines, tol_10cm_pts)
-    v_10cm_len = calculate_wall_lengths(v_lines, tol_10cm_pts)
+    h_bounds = (min_y, max_y) if min_y < max_y else None
+    v_bounds = (min_x, max_x) if min_x < max_x else None
+
+    h_20cm_len, h_20_used = calculate_wall_lengths(h_lines, tol_20cm_pts, outer_bounds=h_bounds)
+    v_20cm_len, v_20_used = calculate_wall_lengths(v_lines, tol_20cm_pts, outer_bounds=v_bounds)
+    h_10cm_len, _ = calculate_wall_lengths(h_lines, tol_10cm_pts, exclude_coords=h_20_used, outer_bounds=h_bounds)
+    v_10cm_len, _ = calculate_wall_lengths(v_lines, tol_10cm_pts, exclude_coords=v_20_used, outer_bounds=v_bounds)
 
     math_int_walls_20cm_m = (h_20cm_len + v_20cm_len) * pt_to_m
     math_int_walls_10cm_m = (h_10cm_len + v_10cm_len) * pt_to_m
@@ -221,7 +239,8 @@ def extract_setting_out_compound_length(pdf_path: str, page_index: int, scale_ra
     if not ratio:
         try:
             from pdf_engine.vector_intelligence import best_page_scale
-            cal_scale, _src = best_page_scale(page, detect_page_scale(page))
+            cal = best_page_scale(page, detect_page_scale(page))
+            cal_scale = cal.get("ratio") if isinstance(cal, dict) else (cal[0] if isinstance(cal, (list, tuple)) else cal)
             ratio = int(cal_scale) if cal_scale else detect_page_scale(page)
         except Exception:
             ratio = detect_page_scale(page)
