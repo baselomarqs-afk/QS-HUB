@@ -5,16 +5,20 @@ from utils.key_manager import KeyManager
 logger = logging.getLogger(__name__)
 
 # Prompt strictly focused on tracing wall lengths
-WALL_PROMPT = """This is a floor plan of a UAE villa. Your ONLY task is to estimate the total length of INTERNAL partition walls AND the total length of EXTERNAL walls on this floor. DO NOT attempt to read room dimensions or count doors. Focus 100% of your attention on tracing wall lines and dimension lines.
+WALL_PROMPT = """This is a floor plan of a UAE villa. Your ONLY task is to measure the total length of INTERNAL partition walls on this floor using the printed room dimensions and grid lines. DO NOT count external perimeter walls inside internal walls, and do not double-count shared walls between two rooms.
 
-Read every dimension line shown on the plan. Trace each wall segment (don't double-count where two walls meet at a corner — count each segment once).
-
-- "int_walls_10cm_m" / "int_walls_20cm_m": total length (METRES) of the INTERNAL walls BY THICKNESS, read from the plan. 10 cm (100 mm) = thin partitions (around bathrooms/WCs, closets/dressing, light dividers); 20 cm (200 mm) = the main internal walls between rooms. Read the wall line thickness / any wall-type note. If you truly cannot tell them apart, return the total sum under "int_walls_20cm_m" and 0 for 10cm.
+Read every printed dimension line and wall-thickness label/legend/callout on the plan (e.g. "200mm BLOCK", "100mm PARTITION", "20cm", "10cm", wall legend).
+- "int_walls_20cm_m": total length (METRES) of internal 20cm (200mm) walls ONLY if wall thicknesses are explicitly printed/labelled or unmistakably shown in the wall legend.
+- "int_walls_10cm_m": total length (METRES) of internal 10cm (100mm) thin partitions ONLY if explicitly printed/labelled or shown in the wall legend.
+- "int_walls_total_m": total combined length (METRES) of ALL internal walls on this floor (sum of all interior wall segments from printed room dimensions).
+- "wall_thickness_printed": true if the plan explicitly labels 20cm vs 10cm wall thicknesses, else false (in which case return null for int_walls_20cm_m and int_walls_10cm_m and put the measured total in int_walls_total_m).
 
 Return ONLY this JSON (no markdown):
 {
-  "int_walls_10cm_m": 0.0,
-  "int_walls_20cm_m": 0.0,
+  "int_walls_10cm_m": null,
+  "int_walls_20cm_m": null,
+  "int_walls_total_m": 0.0,
+  "wall_thickness_printed": false,
   "confidence":"high|medium|low","notes":""
 }"""
 

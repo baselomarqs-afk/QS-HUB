@@ -274,19 +274,42 @@ export default function VerifyStep({
       : tableWindowArea
   );
 
-  // Fix #9: Transparency policy — yellow highlight helper for fields missing/estimated from drawings
+  // Fix #9 & Step 4 "95% Accuracy Gate": structured field_meta confirmation checklist
   const fieldWarnings = confirmedData?.field_warnings || {};
-  const fieldWarnEntries = Object.entries(fieldWarnings).filter(([, msg]) => Boolean(msg));
+  const fieldMeta = confirmedData?.field_meta || {};
+  const needsConfirmEntries = Object.entries(fieldMeta).filter(([, m]) => Boolean(m?.needs_confirmation));
+  const fieldWarnEntries = Object.entries(fieldWarnings).filter(([k, msg]) => Boolean(msg) && !fieldMeta[k]?.needs_confirmation);
+  const FIELD_LABELS = {
+    longest_length: isArabic ? 'أطول طول للمبنى (م)' : 'Longest Footprint Length (m)',
+    longest_width: isArabic ? 'أطول عرض للمبنى (م)' : 'Longest Footprint Width (m)',
+    plot_area: isArabic ? 'مساحة الأرض (م²)' : 'Plot Area (m²)',
+    gf_area: isArabic ? 'مساحة الدور الأرضي (م²)' : 'Ground Floor Area (m²)',
+    ext_perimeter: isArabic ? 'المحيط الخارجي (م)' : 'External Perimeter (m)',
+    roof_perimeter: isArabic ? 'محيط السقف (م)' : 'Roof Perimeter (m)',
+    roof_slab_area: isArabic ? 'مساحة بلاطة السقف (م²)' : 'Roof Slab Area (m²)',
+    compound_length: isArabic ? 'طول السور الخارجي (م)' : 'Compound Wall Length (m)',
+    total_villa_height: isArabic ? 'ارتفاع الفيلا الكلي (م)' : 'Total Villa Height (m)',
+    parapet_height: isArabic ? 'ارتفاع الدروة (م)' : 'Parapet Height (m)',
+    excavation_depth: isArabic ? 'عمق الحفر من منسوب الأرض (م)' : 'Excavation Depth below NGL (m)',
+    neck_column_height: isArabic ? 'ارتفاع رقاب الأعمدة (م)' : 'Neck Column Height (m)',
+    solid_block_height: isArabic ? 'ارتفاع الطابوق المصمت تحت الميدة (م)' : 'Sub-Grade Solid Block Height (m)',
+    int_walls_20cm_m: isArabic ? 'الجدران الداخلية 20 سم (م)' : 'Internal Walls 20cm (m)',
+    int_walls_10cm_m: isArabic ? 'الجدران الداخلية 10 سم (م)' : 'Internal Walls 10cm (m)',
+    door_count: isArabic ? 'إجمالي عدد الأبواب' : 'Total Door Count (Nr)',
+    window_area: isArabic ? 'إجمالي مساحة النوافذ (م²)' : 'Total Window Area (m²)',
+  };
   const warnStyle = (fieldKey, extraFlag = false) =>
-    (fieldWarnings[fieldKey] || extraFlag)
-      ? { borderColor: '#f59e0b', backgroundColor: 'rgba(245, 158, 11, 0.12)' }
+    (fieldWarnings[fieldKey] || fieldMeta[fieldKey]?.needs_confirmation || extraFlag)
+      ? { borderColor: '#f59e0b', backgroundColor: 'rgba(245, 158, 11, 0.10)' }
       : {};
-  const renderFieldWarnHint = (fieldKey) =>
-    fieldWarnings[fieldKey] ? (
+  const renderFieldWarnHint = (fieldKey) => {
+    const msg = fieldWarnings[fieldKey] || fieldMeta[fieldKey]?.reason;
+    return msg ? (
       <div style={{ fontSize: '0.73rem', color: '#d97706', marginTop: '4px', lineHeight: 1.35 }}>
-        {fieldWarnings[fieldKey]}
+        {msg}
       </div>
     ) : null;
+  };
 
   if (currentStep === 4) {
     return (
@@ -375,17 +398,41 @@ export default function VerifyStep({
         )}
 
 
-        {fieldWarnEntries.length > 0 && (
-          <div style={{ backgroundColor: 'rgba(245, 158, 11, 0.12)', borderLeft: '4px solid #f59e0b', padding: '14px 16px', marginBottom: '18px', borderRadius: '6px' }}>
+        {needsConfirmEntries.length > 0 && (
+          <div style={{ backgroundColor: 'rgba(245, 158, 11, 0.10)', border: '1px solid rgba(245, 158, 11, 0.35)', borderInlineStart: '4px solid #f59e0b', padding: '14px 16px', marginBottom: '18px', borderRadius: '6px' }}>
             <h4 style={{ color: '#d97706', fontSize: '0.95rem', fontWeight: 700, margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertTriangle size={16} style={{ flexShrink: 0 }} />
               {isArabic
-                ? `حقول غير موجودة بوضوح في المخططات (${fieldWarnEntries.length}) — يرجى التحقق السريع`
-                : `Not Found Clearly in Drawings (${fieldWarnEntries.length} fields) — Please Verify`}
+                ? `قائمة التأكيد السريع (${needsConfirmEntries.length} حقول تحتاج مراجعتك قبل الحصر النهائي)`
+                : `Quick Confirmation Checklist (${needsConfirmEntries.length} fields need verification)`}
             </h4>
             <ul style={{ margin: 0, paddingInlineStart: '20px', color: 'var(--text-primary)', fontSize: '0.84rem' }}>
+              {needsConfirmEntries.map(([k, meta]) => (
+                <li key={k} style={{ marginBottom: '4px' }}>
+                  <strong>{FIELD_LABELS[k] || k}:</strong>{' '}
+                  {meta.reason || (meta.confidence === 'missing'
+                    ? (isArabic ? 'غير موجود في المخططات — يرجى إدخال القيمة الحقيقية.' : 'Not found in drawings — please enter the real value.')
+                    : (isArabic ? 'يرجى التحقق من القيمة المستخرجة.' : 'Please verify extracted value.'))}
+                  {meta.model_used && meta.confidence === 'low' && (
+                    <span className="mono" style={{ marginInlineStart: '6px', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                      [{meta.model_used}]
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {fieldWarnEntries.length > 0 && (
+          <div style={{ backgroundColor: 'rgba(245, 158, 11, 0.08)', borderInlineStart: '4px solid #f59e0b', padding: '12px 16px', marginBottom: '18px', borderRadius: '6px' }}>
+            <h4 style={{ color: '#d97706', fontSize: '0.9rem', fontWeight: 700, margin: '0 0 6px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {isArabic ? 'ملاحظات إضافية من التدقيق الهندسي' : 'Additional Extraction Audit Notes'}
+            </h4>
+            <ul style={{ margin: 0, paddingInlineStart: '20px', color: 'var(--text-primary)', fontSize: '0.83rem' }}>
               {fieldWarnEntries.map(([k, msg]) => (
                 <li key={k} style={{ marginBottom: '3px' }}>
-                  <strong>{k}:</strong> {msg}
+                  <strong>{FIELD_LABELS[k] || k}:</strong> {msg}
                 </li>
               ))}
             </ul>
@@ -744,13 +791,14 @@ export default function VerifyStep({
             <div className="grid-cols-2" style={{ gap: '15px' }}>
               <div>
                 <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 600 }}>
-                  {isArabic ? 'عمق الحفر الافتراضي (متر)' : 'Default Excavation Depth (m)'}
+                  {isArabic ? 'عمق الحفر من منسوب الأرض (متر)' : 'Excavation Depth below NGL (m)'}
                   {renderSourceBadge('excavation_depth')}
                 </label>
                 <input
                   type="number" step="0.01" className="form-input" required
-                  value={confirmedData.excavation_depth ?? 1.25}
-                  onChange={(e) => updateConfirmedField('excavation_depth', parseFloat(e.target.value) || 0)}
+                  placeholder={isArabic ? 'أدخل عمق الحفر من مقطع القواعد (م)' : 'Enter founding depth from section (m)'}
+                  value={confirmedData.excavation_depth ?? ''}
+                  onChange={(e) => updateConfirmedField('excavation_depth', e.target.value === '' ? null : parseFloat(e.target.value))}
                   style={warnStyle('excavation_depth')}
                 />
                 {renderFieldWarnHint('excavation_depth')}
@@ -784,9 +832,12 @@ export default function VerifyStep({
                 </label>
                 <input
                   type="number" step="0.01" className="form-input" required
-                  value={confirmedData.neck_column_height ?? 1.0}
-                  onChange={(e) => updateConfirmedField('neck_column_height', parseFloat(e.target.value) || 0)}
+                  placeholder={isArabic ? 'أدخل ارتفاع الرقبة (م)' : 'Enter neck column height (m)'}
+                  value={confirmedData.neck_column_height ?? ''}
+                  onChange={(e) => updateConfirmedField('neck_column_height', e.target.value === '' ? null : parseFloat(e.target.value))}
+                  style={warnStyle('neck_column_height')}
                 />
+                {renderFieldWarnHint('neck_column_height')}
               </div>
               <div>
                 <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 600 }}>
@@ -795,9 +846,12 @@ export default function VerifyStep({
                 </label>
                 <input
                   type="number" step="0.01" className="form-input" required
-                  value={confirmedData.solid_block_height ?? 1.0}
-                  onChange={(e) => updateConfirmedField('solid_block_height', parseFloat(e.target.value) || 0)}
+                  placeholder={isArabic ? 'أدخل ارتفاع الطابوق تحت الميدة (م)' : 'Enter sub-grade block height (m)'}
+                  value={confirmedData.solid_block_height ?? ''}
+                  onChange={(e) => updateConfirmedField('solid_block_height', e.target.value === '' ? null : parseFloat(e.target.value))}
+                  style={warnStyle('solid_block_height')}
                 />
+                {renderFieldWarnHint('solid_block_height')}
               </div>
               <div>
                 <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 600 }}>

@@ -874,8 +874,10 @@ def test_fixes_4_5_6_8_9_floors_gf_area_doors_roof_cols_balcony_and_warnings():
     assert "SW1" in cad["openings"]["_zero_size_marks"]
     assert "window_area" in cad["field_warnings"]
 
-    # Fix #9: Missing excavation depth uses 1.25 default AND flags yellow warning
-    assert cad["excavation_depth"] == 1.25
+    # Fix #9 + Brutal Honesty: Missing excavation depth stays None (NO silent 1.25m fabrication!) + flags confirmation
+    assert cad["excavation_depth"] is None
+    assert cad["sources"]["excavation_depth"] == "missing"
+    assert cad["field_meta"]["excavation_depth"]["needs_confirmation"] is True
     assert "excavation_depth" in cad["field_warnings"]
 
     # Fix #4 & #8: BOQ computes non-zero Roof Column Concrete (D.7.3), 1F Balcony WP (F.7.2),
@@ -1087,7 +1089,9 @@ def test_retest5_p0_400_no_cooldown_and_partial_failure_never_marks_done(monkeyp
             )
         )
 
-    assert json.loads(raw) == {"total_floor_area": 210.0}
+    parsed_raw = json.loads(raw)
+    assert parsed_raw["total_floor_area"] == 210.0
+    assert parsed_raw["model_used"] == ROTATION_MODELS[0]
     assert len(call_configs) == 2
     assert call_configs[0] == "FAKE_THINK_CFG"
     assert call_configs[1] is None

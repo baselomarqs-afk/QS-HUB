@@ -1,0 +1,325 @@
+"""Focused regression tests for the 6 forensic accuracy & honesty fixes:
+1. vector_arch_measure dual-gate rejection when scale is unverified or perimeter/walls diverge.
+2. Two-tier KeyManager strong-model-first routing on quantity pages + per-key 404 isolation.
+3. Deterministic sub-grade depth computation from FFL/NGL/Tie-Beam/Footing/PCC levels + NO silent 1.25/1.0 fabrication.
+4. Window hard invariant (window_count > 0 never silently emits verified 0.0 m²).
+5. Beam (floor, normalized_mark) deduplication & UAE wet-room/balcony abbreviation parsing.
+6. Elevation vs setting_out vs MEP/furniture vs sections auto-classification.
+7. Step 4 confirm bug fix: untouched None fields NEVER get stamped "User Verified".
+"""
+import asyncio
+import json
+
+from utils.key_manager import KeyManager, STRONG_MODELS, LITE_MODELS, is_lite_model
+from workflow.vector_arch_measure import should_accept_vector_walls
+from workflow.structural_extractors import compute_subgrade_depths_from_levels
+from workflow.step2_classify import _classify_single
+from api.routers.data_review import reconstruct_project_inputs
+from engine.project_boq_bridge import _slab_beams, build_inputs
+
+
+def test_vector_arch_measure_rejects_unverified_or_divergent_overrides():
+    # 1. Scale not verified against >= 2 printed dimensions -> REJECT
+    ok, reason = should_accept_vector_walls(
+        {
+            "math_ext_perimeter_m": 58.0,
+            "math_int_walls_20cm_m": 60.0,
+            "math_int_walls_10cm_m": 15.0,
+            "scale_verified": False,
+            "verified_dim_matches": 1,
+        },
+        ai_ext_perimeter=56.2,
+        ai_int_total=70.0,
+    )
+    assert ok is False
+    assert reason == "scale_unverified"
+
+    # 2. Vector perimeter diverges > ±15% (the exact 142.8m vs 56.2m regression!) -> REJECT
+    ok, reason = should_accept_vector_walls(
+        {
+            "math_ext_perimeter_m": 142.8,
+            "math_int_walls_20cm_m": 245.9,
+            "math_int_walls_10cm_m": 10.0,
+            "scale_verified": True,
+            "verified_dim_matches": 5,
+        },
+        ai_ext_perimeter=56.2,
+        ai_int_total=66.6,
+    )
+    assert ok is False
+    assert reason.startswith("perimeter_mismatch")
+
+    # 3. Vector perimeter agrees within ±15% BUT internal wall total is > 1.5x AI -> REJECT
+    ok, reason = should_accept_vector_walls(
+        {
+            "math_ext_perimeter_m": 59.0,
+            "math_int_walls_20cm_m": 140.0,
+            "math_int_walls_10cm_m": 20.0,
+            "scale_verified": True,
+            "verified_dim_matches": 4,
+        },
+        ai_ext_perimeter=56.2,
+        ai_int_total=66.6,
+    )
+    assert ok is False
+    assert reason.startswith("internal_wall_mismatch")
+
+    # 4. BOTH gates pass (verified scale >=2 dims, perimeter within ±15%, walls within 0.5x–1.5x) -> ACCEPT
+    ok, reason = should_accept_vector_walls(
+        {
+            "math_ext_perimeter_m": 58.0,
+            "math_int_walls_20cm_m": 55.0,
+            "math_int_walls_10cm_m": 15.0,
+            "scale_verified": True,
+            "verified_dim_matches": 3,
+        },
+        ai_ext_perimeter=56.2,
+        ai_int_total=66.6,
+    )
+    assert ok is True
+    assert reason == "verified"
+
+
+def test_two_tier_strong_model_routing_and_per_key_404_isolation():
+    mgr = KeyManager(["key_a", "key_b"])
+
+    # Strong tier must ONLY serve STRONG_MODELS (never any LITE_MODELS) across all healthy keys
+    served = [mgr.get_key_and_model(tier="strong") for _ in range(len(STRONG_MODELS) * 2)]
+    assert all(m in STRONG_MODELS for _, m in served)
+    assert all(not is_lite_model(m) for _, m in served)
+
+    # Mark key_a rate-limited on gemini-2.5-flash; strong tier must immediately serve key_b on strong models
+    mgr.mark_rate_limited("key_a", "gemini-2.5-flash")
+    k, m = mgr.get_key_and_model(tier="strong")
+    assert m in STRONG_MODELS
+    assert not (k == "key_a" and m == "gemini-2.5-flash")
+
+    # Per-key 404 isolation: key_b succeeds on gemini-2.5-flash -> 404 on key_a MUST NOT ban gemini-2.5-flash globally
+    mgr.mark_success("gemini-2.5-flash", key="key_b")
+    mgr.mark_model_unavailable("gemini-2.5-flash", key="key_a")
+    assert mgr._usage[("key_a", "gemini-2.5-flash")]["permanent"] is True
+    assert mgr._usage[("key_b", "gemini-2.5-flash")]["permanent"] is False
+
+    # Classification tier still allows lite fallback when all strong combos are temporarily rate-limited
+    for sm in STRONG_MODELS:
+        mgr.mark_rate_limited("key_a", sm)
+        mgr.mark_rate_limited("key_b", sm)
+    k_s, _ = mgr.get_key_and_model(tier="strong")
+    assert k_s is None
+    assert mgr.has_recoverable_strong() is True
+
+    k_cls, m_cls = mgr.get_key_and_model(tier="classify")
+    assert k_cls in ("key_a", "key_b")
+    assert m_cls in LITE_MODELS
+
+
+def test_deterministic_subgrade_depths_from_levels_and_no_silent_defaults():
+    # 1. Computed purely from printed structural section levels
+    res = compute_subgrade_depths_from_levels({
+        "ffl_m": 0.60,
+        "ngl_m": 0.00,
+        "top_of_tie_beam_m": 0.45,
+        "bottom_of_tie_beam_m": -0.15,
+        "top_of_footing_m": -1.45,
+        "bottom_of_footing_m": -1.95,
+        "bottom_of_pcc_m": -2.05,
+    })
+    assert res["excavation_depth"] == 2.05
+    assert res["neck_column_height"] == 1.30
+    assert res["solid_block_height"] == 1.30
+
+    # 2. Missing levels -> returns empty dict (NO silent 1.25 / 1.0 fabrication!)
+    assert compute_subgrade_depths_from_levels({}) == {}
+
+    # 3. End-to-end reconstruct_project_inputs leaves missing sub-grade depths as None + needs_confirmation=True
+    state = {
+        "extraction_results": {
+            "str_p1_foundations": {
+                "_ok": True,
+                "drawing_type": "foundations",
+                "longest_length": 16.0,
+                "longest_width": 12.0,
+                "footings": [{"mark": "F1", "length": 2.0, "width": 2.0, "depth": 0.5, "count": 10}],
+            }
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state)
+    cad = state["confirmed_auto_data"]
+    for fld in ("excavation_depth", "neck_column_height", "solid_block_height"):
+        assert cad[fld] is None
+        assert cad["sources"][fld] == "missing"
+        assert cad["field_meta"][fld]["needs_confirmation"] is True
+        assert fld in cad["field_warnings"]
+
+    # And build_inputs reports them in needs_input instead of silently injecting 1.25 / 1.0
+    base, _flrs, meta = build_inputs(cad)
+    assert base["excavation_depth"] == 0.0
+    assert base["neck_column_height"] == 0.0
+    assert base["solid_block_height"] == 0.0
+    joined_needs = " | ".join(meta["needs_input"])
+    assert "excavation_depth" in joined_needs
+    assert "neck_column_height" in joined_needs
+    assert "solid_block_height" in joined_needs
+
+
+def test_window_hard_invariant_and_low_confidence_model_warning():
+    state = {
+        "extraction_results": {
+            "arch_p1_schedules": {
+                "_ok": True,
+                "drawing_type": "schedules",
+                "model_used": "gemini-3.1-flash-lite",
+                "low_confidence_model": True,
+                "windows": [
+                    {"mark": "W1", "width_mm": 0, "height_mm": 0, "count": 14},
+                    {"mark": "W2", "width_mm": 0, "height_mm": 0, "count": 10},
+                ],
+                "doors": [{"mark": "D1", "width_mm": 1000, "height_mm": 2200, "count": 12}],
+            }
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state)
+    cad = state["confirmed_auto_data"]
+    assert cad["openings"]["totals"]["window_count"] == 24
+    assert cad["openings"]["totals"]["window_area"] == 0.0
+    assert cad["sources"]["window_area"] == "missing"
+    assert cad["field_meta"]["window_area"]["needs_confirmation"] is True
+    assert "24 windows" in cad["field_warnings"]["window_area"]
+    assert "low_confidence_model" in cad["field_warnings"]
+
+
+def test_beam_dedup_by_floor_and_normalized_mark_plus_uae_wet_abbreviations():
+    # Beams with duplicate mark formats ("B-1" vs "B1" vs "b 01") across companion sheets must deduplicate!
+    state = {
+        "extraction_results": {
+            "str_p1_slab_1st_a": {
+                "_ok": True,
+                "drawing_type": "slab_1st",
+                "slab_area": 180.0,
+                "slab_thickness": 0.25,
+                "beams": [
+                    {"mark": "B-01", "width": 0.20, "depth": 0.60, "length": 28.0, "count": 1},
+                    {"mark": "B2", "width": 0.20, "depth": 0.50, "length": 15.0, "count": 1},
+                ],
+            },
+            "str_p2_slab_1st_b": {
+                "_ok": True,
+                "drawing_type": "slab_1st",
+                "slab_area": 180.0,
+                "slab_thickness": 0.25,
+                "beams": [
+                    {"mark": "B1", "width": 0.20, "depth": 0.60, "length": 28.0, "count": 1},
+                ],
+            },
+            "arch_p1_gf": {
+                "_ok": True,
+                "drawing_type": "ground_floor_plan",
+                "total_floor_area": 190.0,
+                "ext_perimeter": 58.0,
+                "rooms": [
+                    {"name": "M.BATH", "length_m": 3.0, "width_m": 2.5},
+                    {"name": "TOIL.", "length_m": 2.0, "width_m": 1.5},
+                    {"name": "P.R", "length_m": 2.0, "width_m": 1.5},
+                    {"name": "KITCH.", "length_m": 4.0, "width_m": 3.5},
+                    {"name": "LAUND.", "length_m": 2.0, "width_m": 2.0},
+                    {"name": "UTILITY", "length_m": 2.0, "width_m": 1.5},
+                    {"name": "OPEN TERRACE", "length_m": 5.0, "width_m": 2.0},
+                    {"name": "BALC.", "length_m": 3.0, "width_m": 1.5},
+                ],
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state)
+    cad = state["confirmed_auto_data"]
+
+    # Only 2 unique beam marks (B1, B2) — NEVER double-counted!
+    beams_1f, _est = _slab_beams(cad, "slab_1f", 180.0)
+    assert len(beams_1f) == 2
+    assert sum(b["length_m"] * b["count"] for b in beams_1f) == 43.0
+
+    # All 6 UAE wet abbreviations summed: 7.5 + 3.0 + 3.0 + 14.0 + 4.0 + 3.0 = 34.5 m²
+    assert cad["floors"]["gf"]["wet_area"] == 34.5
+    # Both terrace + balc summed: 10.0 + 4.5 = 14.5 m²
+    assert cad["floors"]["gf"]["balcony_area"] == 14.5
+
+
+def test_classification_elevations_vs_setting_out_vs_mep_vs_sections():
+    # Exterior elevation mentioning GATE LEVEL / INTERLOCK LEVEL / CAR ENTRANCE MUST classify as elevations (NOT setting_out!)
+    elev_txt = (
+        "FRONT ELEVATION\nREAR ELEVATION\nGATE LEVEL +0.15\nINTERLOCK LEVEL +0.00\n"
+        "CAR ENTRANCE\nGROUND FLOOR F.F.L +0.60\nFIRST FLOOR F.F.L +4.60\nPARAPET +9.80"
+    )
+    assert _classify_single(elev_txt, "architectural")["detected_type"] == "elevations"
+
+    # Abbreviated ELEV. title
+    assert _classify_single("NORTH SIDE ELEV. 1\nWEST ELEVATION\nF.F.L +0.60", "architectural")["detected_type"] == "elevations"
+
+    # MEP / Drainage / Electrical / Furniture / Reflected Ceiling sheets -> MUST be unknown (NEVER setting_out or floor plans!)
+    assert _classify_single("DRAINAGE LAYOUT\nGROUND FLOOR PLAN\nPLOT BOUNDARY\nSETBACK", "architectural")["detected_type"] == "unknown"
+    assert _classify_single("ELECTRICAL LIGHTING LAYOUT\nFIRST FLOOR PLAN\nBEDROOM LIVING KITCHEN", "architectural")["detected_type"] == "unknown"
+    assert _classify_single("FURNITURE LAYOUT\nGROUND FLOOR PLAN\nMAJLIS LIVING DINING", "architectural")["detected_type"] == "unknown"
+    assert _classify_single("HVAC DUCTING LAYOUT\nGROUND FLOOR\nA/C LAYOUT", "architectural")["detected_type"] == "unknown"
+    assert _classify_single("REFLECTED CEILING PLAN\nGROUND FLOOR\nLIVING MAJLIS", "architectural")["detected_type"] == "unknown"
+
+    # Dedicated Building Cross-Section -> sections (so floor heights, parapet, and founding depths are extracted!)
+    assert _classify_single("CROSS SECTION A-A\nBUILDING SECTION\nPARAPET HEIGHT 1.20M\nFOUNDING LEVEL -1.80", "architectural")["detected_type"] == "sections"
+
+
+def test_confirm_endpoint_never_stamps_user_verified_on_untouched_none_fields(monkeypatch):
+    """Fix #6: Saving Step 4 without touching a None/missing field MUST NOT stamp it 'User Verified'."""
+    import pandas as pd
+    from api.routers import data_review
+
+    saved_state = {}
+    initial_state = {
+        "project_id": 99,
+        "project_name": "Test Villa",
+        "extraction_results": {},
+        "confirmed_auto_data": {
+            "gf_area": 210.0,
+            "excavation_depth": None,
+            "neck_column_height": None,
+            "solid_block_height": None,
+            "sources": {
+                "gf_area": "AI OCR",
+                "excavation_depth": "missing",
+                "neck_column_height": "missing",
+                "solid_block_height": "missing",
+            },
+        },
+    }
+
+    monkeypatch.setattr(
+        data_review,
+        "safe_query",
+        lambda q, params=(): pd.DataFrame([{"state_data": json.dumps(initial_state)}])
+        if "qto_active_projects" in q
+        else pd.DataFrame([{"name": "Test Villa"}]),
+    )
+
+    def _fake_exec(q, params=()):
+        if "UPDATE qto_active_projects" in q:
+            saved_state["data"] = json.loads(params[0])
+
+    monkeypatch.setattr(data_review, "safe_execute", _fake_exec)
+
+    req = data_review.ConfirmDataReq(
+        project_id=99,
+        confirmed_data={
+            "gf_area": 210.0,               # untouched AI value -> stays AI OCR
+            "excavation_depth": None,       # untouched missing value -> MUST stay missing!
+            "neck_column_height": 1.35,     # user entered real value -> MUST become User Verified!
+            "solid_block_height": "",       # untouched blank string -> MUST stay missing!
+            "sources": dict(initial_state["confirmed_auto_data"]["sources"]),
+        },
+    )
+    asyncio.run(data_review.confirm_data(req, current_user={"id": 1}))
+    cad = saved_state["data"]["confirmed_auto_data"]
+    assert cad["sources"]["gf_area"] == "AI OCR"
+    assert cad["sources"]["excavation_depth"] == "missing"
+    assert cad["sources"]["solid_block_height"] == "missing"
+    assert cad["sources"]["neck_column_height"] == "User Verified"
+    assert cad["neck_column_height"] == 1.35

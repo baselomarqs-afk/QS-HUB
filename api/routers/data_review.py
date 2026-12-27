@@ -1,11 +1,13 @@
 import os
 import json
+import re
 from typing import Dict, Any
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 
 from api.auth import get_current_user
 from utils.db import safe_query, safe_execute
+from _pdf_utils import normalize_mark
 
 router = APIRouter()
 
@@ -137,23 +139,28 @@ def reconstruct_project_inputs(state_data: dict):
             existing_entry = schedules.get(dtype) or {}
             existing = existing_entry.get("beams") or []
             slab_area_val = float(page.get("slab_area") or page.get("total_floor_area") or existing_entry.get("slab_area") or 0.0)
-            # Merge beams by normalized mark across sheets without double-counting or losing dimensions
+            # Merge beams strictly by (floor, normalized_mark) across sheets without double-counting
             merged_b_map = {}
             extra_b = []
             for eb in existing:
-                bmk = str(eb.get("mark") or eb.get("type") or "").strip().upper()
+                raw_mk = str(eb.get("mark") or eb.get("type") or "").strip()
+                bmk = normalize_mark(raw_mk) if raw_mk else ""
                 if bmk:
                     merged_b_map[bmk] = dict(eb)
                 else:
                     extra_b.append(dict(eb))
             for nb in new_beams:
-                bmk = str(nb.get("mark") or nb.get("type") or "").strip().upper()
+                raw_mk = str(nb.get("mark") or nb.get("type") or "").strip()
+                bmk = normalize_mark(raw_mk) if raw_mk else ""
                 if not bmk:
                     extra_b.append(dict(nb))
                 elif bmk not in merged_b_map:
                     merged_b_map[bmk] = dict(nb)
                 else:
                     cur_b = dict(merged_b_map[bmk])
+                    if nb.get("_vector_measured") and float(nb.get("length") or nb.get("length_m") or 0) > 0:
+                        cur_b["length"] = nb.get("length") or nb.get("length_m")
+                        cur_b["_vector_measured"] = True
                     for dk in ("width", "width_m", "width_mm", "depth", "depth_m", "depth_mm", "length", "length_m", "count"):
                         if not cur_b.get(dk) and nb.get(dk):
                             cur_b[dk] = nb[dk]
@@ -201,10 +208,10 @@ def reconstruct_project_inputs(state_data: dict):
                         seen_marks.add(mk)
             slab_thk_mm = ((page.get("slab_thickness") or 0.25) * 1000)
             schedules["beam_slab_schedule"] = {"beams": merged_bs, "slab_thickness_mm": slab_thk_mm}
-            # Backfill OR enrich cross-section dimensions on roof_slab / slab_1st / slab_2nd by mark!
+            # Backfill OR enrich cross-section dimensions on roof_slab / slab_1st / slab_2nd by normalized mark!
             if merged_bs:
                 bs_by_mark = {
-                    str(b.get("mark") or "").strip().upper(): b
+                    normalize_mark(str(b.get("mark") or "").strip()): b
                     for b in merged_bs
                     if b.get("mark")
                 }
@@ -212,7 +219,7 @@ def reconstruct_project_inputs(state_data: dict):
                     _existing_sl_beams = (schedules.get(_sl_key) or {}).get("beams") or []
                     if _existing_sl_beams:
                         for _sb in _existing_sl_beams:
-                            _smk = str(_sb.get("mark") or "").strip().upper()
+                            _smk = normalize_mark(str(_sb.get("mark") or "").strip())
                             if _smk in bs_by_mark:
                                 _src_b = bs_by_mark[_smk]
                                 for _dk in ("width", "width_m", "width_mm", "depth", "depth_m", "depth_mm"):
@@ -521,10 +528,13 @@ def reconstruct_project_inputs(state_data: dict):
     }
     
     _WET_ROOM_KW = (
-        "bath", "toilet", "wc", "w.c", "powder", "kitchen", "pantry",
-        "laundry", "wash", "ensuite", "en-suite", "shower", "ablution", "dirty kitchen",
+        "bath", "m.bath", "toilet", "powder", "kitchen", "pantry",
+        "laundry", "wash", "ensuite", "en-suite", "shower", "ablution",
+        "dirty kitchen", "utility", "حمام", "دورة", "مطبخ", "مغسلة", "تواليت",
     )
-    _BALCONY_KW = ("balcony", "terrace", "veranda", "verandah", "loggia")
+    _WET_ABBR_RE = re.compile(r"\b(?:w\.?c\.?|p\.?r\.?|toil\.?|kitch\.?|laund\.?|m\.?\s*bath|util\.?)\b", re.IGNORECASE)
+    _BALCONY_KW = ("balcony", "terrace", "open terrace", "veranda", "verandah", "loggia", "open deck", "بلكونة", "تراس", "شرفة")
+    _BALCONY_ABBR_RE = re.compile(r"\b(?:balc\.?|terr\.?)\b", re.IGNORECASE)
 
     for page_key, page in ext_res.items():
         if not isinstance(page, dict) or not page.get("_ok"):
@@ -546,9 +556,9 @@ def reconstruct_project_inputs(state_data: dict):
                 ra = float(rm.get("area_m2") or 0.0) or (rl * rw if (rl > 0 and rw > 0) else 0.0)
                 if ra <= 0:
                     continue
-                if any(k in rname for k in _BALCONY_KW):
+                if any(k in rname for k in _BALCONY_KW) or _BALCONY_ABBR_RE.search(rname):
                     rm_balc_area += ra
-                elif any(k in rname for k in _WET_ROOM_KW):
+                elif any(k in rname for k in _WET_ROOM_KW) or _WET_ABBR_RE.search(rname):
                     rm_wet_area += ra
                     if rl > 0 and rw > 0:
                         rm_wet_perim += 2.0 * (rl + rw)
@@ -672,32 +682,56 @@ def reconstruct_project_inputs(state_data: dict):
 
     # Heal and sanitize flat fields if empty or overwritten
     sources = confirmed.get("sources") or {}
+    _field_origin: dict[str, dict] = {}
+    _low_conf_sheets: list[dict] = []
     _wall_sum_10 = 0.0
     _wall_sum_20 = 0.0
     _wall_any_missing = False
+    _wall_split_unverified = False
     _seen_wall_floors = set()
+
+    def _record_origin(fld: str, pk: str, pg: dict):
+        if fld not in _field_origin:
+            _field_origin[fld] = {
+                "source_sheet": pk,
+                "model_used": pg.get("model_used") or pg.get("_model_used"),
+                "low_confidence_model": bool(pg.get("low_confidence_model")),
+            }
+
     for page_key, page in ext_res.items():
         if not isinstance(page, dict) or not page.get("_ok"):
             continue
+        if page.get("low_confidence_model"):
+            _low_conf_sheets.append({
+                "sheet": page_key,
+                "drawing_type": page.get("drawing_type") or page.get("detected_type"),
+                "model_used": page.get("model_used") or page.get("_model_used"),
+            })
         dtype = page.get("drawing_type") or page.get("detected_type")
         if dtype == "ground_floor_plan":
             if not confirmed.get("gf_area") or confirmed.get("gf_area") < 30.0:
                 confirmed["gf_area"] = page.get("total_floor_area") or page.get("floor_area") or 0.0
                 sources["gf_area"] = "AI OCR"
+                _record_origin("gf_area", page_key, page)
             elif "gf_area" not in sources:
                 sources["gf_area"] = "AI OCR"
+                _record_origin("gf_area", page_key, page)
                 
             if not confirmed.get("ext_perimeter") or confirmed.get("ext_perimeter") < 15.0:
                 confirmed["ext_perimeter"] = page.get("ext_perimeter") or 0.0
                 sources["ext_perimeter"] = "AI OCR"
+                _record_origin("ext_perimeter", page_key, page)
             elif "ext_perimeter" not in sources:
                 sources["ext_perimeter"] = "AI OCR"
+                _record_origin("ext_perimeter", page_key, page)
         elif dtype == "roof_floor_plan" or dtype == "roof_slab":
             if not confirmed.get("roof_perimeter") or confirmed.get("roof_perimeter") == 0.0:
                 confirmed["roof_perimeter"] = page.get("roof_perimeter") or page.get("ext_perimeter") or 0.0
                 sources["roof_perimeter"] = "AI OCR"
+                _record_origin("roof_perimeter", page_key, page)
             elif "roof_perimeter" not in sources:
                 sources["roof_perimeter"] = "AI OCR"
+                _record_origin("roof_perimeter", page_key, page)
                 
             if not confirmed.get("roof_slab_area") or confirmed.get("roof_slab_area") == 0.0:
                 area = float(page.get("slab_area") or page.get("total_floor_area") or 0.0)
@@ -710,24 +744,29 @@ def reconstruct_project_inputs(state_data: dict):
                 if area > 0:
                     confirmed["roof_slab_area"] = area
                     sources["roof_slab_area"] = "AI OCR"
+                    _record_origin("roof_slab_area", page_key, page)
             elif "roof_slab_area" not in sources:
                 sources["roof_slab_area"] = "AI OCR"
+                _record_origin("roof_slab_area", page_key, page)
         elif dtype == "setting_out":
             if not confirmed.get("plot_area") or confirmed.get("plot_area") == 0.0:
                 confirmed["plot_area"] = page.get("plot_area") or 0.0
                 sources["plot_area"] = "AI OCR"
+                _record_origin("plot_area", page_key, page)
             elif "plot_area" not in sources:
                 sources["plot_area"] = "AI OCR"
+                _record_origin("plot_area", page_key, page)
                 
             if not confirmed.get("compound_length") or confirmed.get("compound_length") == 0.0:
                 confirmed["compound_length"] = page.get("compound_length") or 0.0
                 sources["compound_length"] = "AI OCR"
+                _record_origin("compound_length", page_key, page)
             elif "compound_length" not in sources:
                 sources["compound_length"] = "AI OCR"
+                _record_origin("compound_length", page_key, page)
                 
-        # Copy internal walls to flat keys cleanly — deduplicated per floor (NEVER sum duplicate
-        # sheets of the same floor, NEVER steal 25% of 20cm walls into 10cm, NEVER silently invent
-        # area * 0.30 fallback lengths when walls were unreadable on a scanned floor plan!).
+        # Copy internal walls to flat keys cleanly — deduplicated per floor.
+        # NEVER silently split a combined wall length 75/25 without flagging needs_confirmation!
         if dtype in ["ground_floor_plan", "first_floor_plan", "second_floor_plan", "roof_floor_plan"]:
             fk = floor_map.get(dtype)
             if not fk or (floors.get(fk) or {}).get("is_stair_room") or fk in _seen_wall_floors:
@@ -735,20 +774,23 @@ def reconstruct_project_inputs(state_data: dict):
             val_10 = float(page.get("int_walls_10cm_m") or 0.0)
             val_20 = float(page.get("int_walls_20cm_m") or 0.0)
 
-            # Only split a combined `int_walls_length` when neither 10cm nor 20cm was broken out
             if val_10 == 0 and val_20 == 0:
-                tot_iw = float(page.get("int_walls_length") or 0.0)
+                tot_iw = float(page.get("int_walls_total_m") or page.get("int_walls_length") or 0.0)
                 if tot_iw > 0:
-                    val_20 = round(tot_iw * 0.75, 2)
-                    val_10 = round(tot_iw * 0.25, 2)
+                    # Keep combined wall length under 20cm (standard primary partition) and flag split for QS confirmation!
+                    val_20 = round(tot_iw, 2)
+                    val_10 = 0.0
+                    _wall_split_unverified = True
                     if not confirmed.get("walls_user_verified"):
                         w_fk = walls.setdefault(fk, {"internal_total_m": 0.0, "internal_10cm_m": 0.0, "internal_20cm_m": 0.0})
                         if float(w_fk.get("internal_10cm_m") or 0.0) == 0.0 and float(w_fk.get("internal_20cm_m") or 0.0) == 0.0:
                             w_fk["internal_20cm_m"] = val_20
-                            w_fk["internal_10cm_m"] = val_10
+                            w_fk["internal_10cm_m"] = 0.0
                             w_fk["internal_total_m"] = round(tot_iw, 2)
                 else:
                     _wall_any_missing = True
+            _record_origin("int_walls_20cm_m", page_key, page)
+            _record_origin("int_walls_10cm_m", page_key, page)
 
             _seen_wall_floors.add(fk)
             _wall_sum_10 += val_10
@@ -759,16 +801,19 @@ def reconstruct_project_inputs(state_data: dict):
             if _wall_sum_10 > 0:
                 confirmed["int_walls_10cm_m"] = round(_wall_sum_10, 2)
                 sources["int_walls_10cm_m"] = "AI OCR"
+            elif _wall_split_unverified:
+                confirmed["int_walls_10cm_m"] = 0.0
+                sources["int_walls_10cm_m"] = "Unverified Split (Confirm)"
             elif confirmed.get("int_walls_10cm_m") is None:
                 confirmed["int_walls_10cm_m"] = 0.0
-                sources["int_walls_10cm_m"] = "Missing (Verify)"
+                sources["int_walls_10cm_m"] = "missing"
         if sources.get("int_walls_20cm_m") != "User Verified":
             if _wall_sum_20 > 0:
                 confirmed["int_walls_20cm_m"] = round(_wall_sum_20, 2)
-                sources["int_walls_20cm_m"] = "AI OCR"
+                sources["int_walls_20cm_m"] = "Unverified Split (Confirm)" if _wall_split_unverified else "AI OCR"
             elif confirmed.get("int_walls_20cm_m") is None:
                 confirmed["int_walls_20cm_m"] = 0.0
-                sources["int_walls_20cm_m"] = "Missing (Verify)"
+                sources["int_walls_20cm_m"] = "missing"
 
 
     # Heal building dimensions from ANY page that carries them —
@@ -825,6 +870,7 @@ def reconstruct_project_inputs(state_data: dict):
                     continue
                 if fval > 0:
                     confirmed[field] = fval
+                    _record_origin(field, page_key, page)
                     break
 
     # Propagate elevation-extracted floor heights into floors[fk]["height"] when floors still carry default 4.0
@@ -1106,30 +1152,22 @@ def reconstruct_project_inputs(state_data: dict):
         confirmed["openings"]["totals"]["window_area_is_estimated"] = True
         sources["window_area"] = "Missing (Verify)"
 
-    # 4. Fill in default editable assumptions if not present
-    if "excavation_depth" not in confirmed:
-        confirmed["excavation_depth"] = 1.25
-        sources["excavation_depth"] = "Eng. Standard (Default)"
-    elif "excavation_depth" not in sources:
-        sources["excavation_depth"] = "Eng. Standard (Default)"
-        
-    if "neck_column_height" not in confirmed:
-        confirmed["neck_column_height"] = 1.0
-        sources["neck_column_height"] = "Eng. Standard (Default)"
-    elif "neck_column_height" not in sources:
-        sources["neck_column_height"] = "Eng. Standard (Default)"
-        
-    if "staircase_volume_per_level" not in confirmed:
+    # 4. Brutally honest sub-grade depths: NEVER silently inject 1.25m or 1.0m when missing from drawings!
+    # Leave as None with source="missing" so Step 4 explicitly asks the QS to confirm them.
+    for _sub_k in ("excavation_depth", "neck_column_height", "solid_block_height"):
+        _sv = confirmed.get(_sub_k)
+        if _sv is None or _sv == "" or (isinstance(_sv, (int, float)) and float(_sv) <= 0):
+            if sources.get(_sub_k) != "User Verified":
+                confirmed[_sub_k] = None
+                sources[_sub_k] = "missing"
+        elif _sub_k not in sources:
+            sources[_sub_k] = "AI OCR"
+
+    if "staircase_volume_per_level" not in confirmed or confirmed.get("staircase_volume_per_level") in (None, ""):
         confirmed["staircase_volume_per_level"] = 5.2
         sources["staircase_volume_per_level"] = "Eng. Standard (Default)"
     elif "staircase_volume_per_level" not in sources:
         sources["staircase_volume_per_level"] = "Eng. Standard (Default)"
-        
-    if "solid_block_height" not in confirmed:
-        confirmed["solid_block_height"] = 1.0
-        sources["solid_block_height"] = "Eng. Standard (Default)"
-    elif "solid_block_height" not in sources:
-        sources["solid_block_height"] = "Eng. Standard (Default)"
 
     for _def_key, _def_val in (
         ("sog_thickness", 0.10),
@@ -1207,23 +1245,33 @@ def reconstruct_project_inputs(state_data: dict):
             confirmed["compound_length_is_estimated"] = False
             sources["compound_length"] = "DXF CAD Layer (Exact)"
 
-    # ── Fix #9: Transparency Policy — populate field_warnings for Confirm Step ──
-    if sources.get("excavation_depth") == "Eng. Standard (Default)":
-        field_warnings["excavation_depth"] = "Not found in drawings — default 1.25 m shown; please enter actual founding depth from foundation sections."
-    if sources.get("neck_column_height") == "Eng. Standard (Default)":
-        field_warnings["neck_column_height"] = "Not found in foundation sections — default 1.0 m shown; please verify."
-    if sources.get("solid_block_height") == "Eng. Standard (Default)":
-        field_warnings["solid_block_height"] = "Not found in foundation sections — default 1.0 m shown; please verify."
-    if _wall_any_missing or sources.get("int_walls_20cm_m") == "Missing (Verify)":
+    # ── Fix #9 & Step 4 "95% Accuracy Gate": Transparency Policy + structured field_meta ──
+    if confirmed.get("excavation_depth") is None or sources.get("excavation_depth") == "missing":
+        field_warnings["excavation_depth"] = "Founding / excavation depth not printed in foundation sections — enter actual depth below NGL (m)."
+    if confirmed.get("neck_column_height") is None or sources.get("neck_column_height") == "missing":
+        field_warnings["neck_column_height"] = "Neck column height not printed in foundation sections — enter top-of-footing to bottom-of-tie-beam height (m)."
+    if confirmed.get("solid_block_height") is None or sources.get("solid_block_height") == "missing":
+        field_warnings["solid_block_height"] = "Sub-grade solid block height below tie beams not printed — please enter height (m)."
+    if _wall_any_missing or sources.get("int_walls_20cm_m") in ("Missing (Verify)", "missing"):
         field_warnings["int_walls_20cm_m"] = "Internal 20cm wall length not readable on one or more floor plans — please verify."
         field_warnings["int_walls_10cm_m"] = "Internal 10cm wall length not readable on one or more floor plans — please verify."
+    elif _wall_split_unverified and not confirmed.get("walls_user_verified"):
+        field_warnings["int_walls_10cm_m"] = "Wall thickness (20cm vs 10cm) was not labelled on plans; all internal walls placed under 20cm — please confirm split."
+        field_warnings["int_walls_20cm_m"] = "Wall thickness (20cm vs 10cm) was not labelled on plans — please confirm 20cm vs 10cm split."
     if not float(confirmed.get("plot_area") or 0):
-        field_warnings["plot_area"] = "Plot area not found in Setting Out / Site Plan — please verify."
+        field_warnings["plot_area"] = "Plot area not found in Setting Out / Site Plan — please enter exact plot area (m²)."
     if confirmed.get("compound_length_is_estimated") or not float(confirmed.get("compound_length") or 0):
         field_warnings["compound_length"] = "Compound wall length not found in Setting Out plan — please verify."
     if (confirmed.get("openings") or {}).get("totals", {}).get("door_count_is_estimated"):
         field_warnings["door_count"] = "Door schedule missing/incomplete — please verify door counts."
-    if (confirmed.get("openings") or {}).get("totals", {}).get("window_area_is_estimated"):
+    _win_tot_obj = (confirmed.get("openings") or {}).get("totals") or {}
+    _win_cnt_final = int(_win_tot_obj.get("window_count") or len((confirmed.get("openings") or {}).get("windows") or []))
+    _win_area_final = float(_win_tot_obj.get("window_area") or 0.0)
+    if _win_cnt_final > 0 and _win_area_final <= 0.0:
+        _win_tot_obj["window_area_is_estimated"] = True
+        sources["window_area"] = "missing"
+        field_warnings["window_area"] = f"{_win_cnt_final} windows were counted on the plans, but their W×H sizes were missing in the schedule — please enter total window area (m²)."
+    elif _win_tot_obj.get("window_area_is_estimated"):
         field_warnings["window_area"] = "Window schedule missing/incomplete — please verify window area."
     elif (confirmed.get("openings") or {}).get("_zero_size_marks"):
         zmarks = ", ".join((confirmed.get("openings") or {}).get("_zero_size_marks")[:6])
@@ -1239,7 +1287,53 @@ def reconstruct_project_inputs(state_data: dict):
             field_warnings["column_schedule"] = "Every column type shows count = 1 (Qty column may be missing in schedule) — please verify in Schedules Editor."
     if not float((confirmed.get("schedules") or {}).get("tie_beam", {}).get("tb_total_length") or 0):
         field_warnings["tb_total_length"] = "Tie-beam total length not directly measured from layout — will estimate from perimeter; please verify."
+    if _low_conf_sheets:
+        _lc_names = ", ".join(sorted({str(x.get("drawing_type") or x.get("sheet")) for x in _low_conf_sheets})[:4])
+        field_warnings["low_confidence_model"] = (
+            f"Some quantity sheets ({_lc_names}) fell back to a lite vision model due to API rate limits — please double-check their numbers."
+        )
 
+    # Structured per-field metadata for Step 4 "95% Accuracy Gate"
+    _META_FIELDS = (
+        "longest_length", "longest_width", "plot_area", "gf_area", "ext_perimeter",
+        "roof_perimeter", "roof_slab_area", "compound_length", "total_villa_height",
+        "parapet_height", "excavation_depth", "neck_column_height", "solid_block_height",
+        "int_walls_20cm_m", "int_walls_10cm_m", "door_count", "window_area",
+    )
+    field_meta: dict[str, dict] = {}
+    for _mk in _META_FIELDS:
+        if _mk == "door_count":
+            _mval = (confirmed.get("openings") or {}).get("totals", {}).get("door_count")
+        elif _mk == "window_area":
+            _mval = (confirmed.get("openings") or {}).get("totals", {}).get("window_area")
+        else:
+            _mval = confirmed.get(_mk)
+        _msrc = str(sources.get(_mk) or "")
+        _morig = _field_origin.get(_mk) or {}
+        _mwarn = field_warnings.get(_mk)
+        _is_user = (_msrc == "User Verified")
+        _is_missing = (_mval is None) or (_msrc.lower() in ("missing", "missing (verify)", "missing (confirm)"))
+        _is_low_model = bool(_morig.get("low_confidence_model"))
+        _needs_conf = (not _is_user) and (_is_missing or bool(_mwarn) or _is_low_model or "Verify" in _msrc or "Confirm" in _msrc or "Estimated" in _msrc)
+        if _is_user or "DXF" in _msrc:
+            _mconf = "high"
+        elif _is_missing:
+            _mconf = "missing"
+        elif _is_low_model or _mwarn or "Fallback" in _msrc or "Estimated" in _msrc:
+            _mconf = "low"
+        else:
+            _mconf = "high"
+        field_meta[_mk] = {
+            "value": _mval,
+            "confidence": _mconf,
+            "source_sheet": _morig.get("source_sheet"),
+            "model_used": _morig.get("model_used"),
+            "needs_confirmation": bool(_needs_conf),
+            "reason": _mwarn,
+        }
+
+    confirmed["field_meta"] = field_meta
+    confirmed["low_confidence_sheets"] = _low_conf_sheets
     confirmed["field_warnings"] = field_warnings
     confirmed["sources"] = sources
     state_data["confirmed_auto_data"] = confirmed
@@ -1341,14 +1435,24 @@ async def confirm_data(req: ConfirmDataReq, current_user: dict = Depends(get_cur
         if k in confirmed:
             old_v = old_confirmed.get(k)
             new_v = confirmed.get(k)
-            try:
-                changed = (old_v is None) or abs(float(new_v or 0) - float(old_v or 0)) > 1e-4
-            except (TypeError, ValueError):
-                changed = new_v != old_v
+            if old_v is None:
+                # NEVER stamp "User Verified" on an untouched None/empty field!
+                # Only mark changed if the user explicitly supplied a real non-empty value.
+                try:
+                    changed = (new_v not in (None, "")) and float(new_v) > 0.0
+                except (TypeError, ValueError):
+                    changed = new_v not in (None, "")
+            elif new_v in (None, ""):
+                changed = False
+            else:
+                try:
+                    changed = abs(float(new_v) - float(old_v)) > 1e-4
+                except (TypeError, ValueError):
+                    changed = new_v != old_v
             if changed or old_sources.get(k) == "User Verified":
                 sources[k] = "User Verified"
             elif k not in sources:
-                sources[k] = old_sources.get(k) or "AI OCR"
+                sources[k] = old_sources.get(k) or ("missing" if new_v in (None, "") else "AI OCR")
     if "openings" in confirmed and "totals" in confirmed["openings"]:
         if door_edited or old_sources.get("door_count") == "User Verified":
             sources["door_count"] = "User Verified"

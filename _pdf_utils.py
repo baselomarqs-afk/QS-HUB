@@ -252,9 +252,10 @@ _TOKEN_NORM_RE = re.compile(r'[\s\-_./]+')
 def normalize_mark(token: str) -> str:
     """
     Canonicalize a label token for robust matching.
-    Handles 'D1' / 'D 1' / 'D-1' / 'D.1' / 'D/1' / 'd1' → 'D1'.
+    Handles 'D1' / 'D 1' / 'D-01' / 'D.1' / 'D/1' / 'd1' → 'D1'.
     """
-    return _TOKEN_NORM_RE.sub('', token).upper()
+    norm = _TOKEN_NORM_RE.sub('', str(token or '')).upper()
+    return re.sub(r'^([A-Z]+)0+([1-9]\d*)$', r'\1\2', norm)
 
 
 # ── Text extraction: fitz with OCR fallback ───────────────────────────────────

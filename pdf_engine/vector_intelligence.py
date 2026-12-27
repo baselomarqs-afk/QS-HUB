@@ -180,6 +180,53 @@ def calibrate_scale_from_dimensions(page) -> Optional[dict]:
         return None
 
 
+def verify_scale_against_dimensions(page, scale_ratio: int, tol: float = 0.05) -> dict:
+    """Verify whether `scale_ratio` actually matches >= 2 printed dimension strings
+    to nearby drawn line segments within ±tol (default ±5%).
+    Returns {"verified": bool, "matches": int, "samples": int}."""
+    if fitz is None or not scale_ratio or scale_ratio <= 0:
+        return {"verified": False, "matches": 0, "samples": 0}
+    try:
+        dims = _dimension_tokens(page)
+        if len(dims) < 2:
+            return {"verified": False, "matches": 0, "samples": len(dims)}
+        segs = [s for s in _iter_segments(page) if s[4] > 8]
+        if len(segs) < 4:
+            return {"verified": False, "matches": 0, "samples": 0}
+
+        cell_size = 40.0
+        grid = defaultdict(list)
+        for x1, y1, x2, y2, Lpt, _w in segs:
+            if Lpt < 10:
+                continue
+            mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+            grid[(int(mx // cell_size), int(my // cell_size))].append((mx, my, Lpt))
+
+        pt_to_m = _pt_to_m(scale_ratio)
+        matches = 0
+        samples = 0
+        for v_m, cx, cy in dims:
+            best_Lpt = None
+            best_d = cell_size
+            gx, gy = int(cx // cell_size), int(cy // cell_size)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for mx, my, Lpt in grid.get((gx + dx, gy + dy), ()):
+                        d = math.hypot(mx - cx, my - cy)
+                        if d < best_d:
+                            best_d = d
+                            best_Lpt = Lpt
+            if not best_Lpt:
+                continue
+            samples += 1
+            drawn_m = best_Lpt * pt_to_m
+            if v_m > 0 and abs(drawn_m - v_m) / v_m <= tol:
+                matches += 1
+        return {"verified": matches >= 2, "matches": matches, "samples": samples}
+    except Exception:
+        return {"verified": False, "matches": 0, "samples": 0}
+
+
 def best_page_scale(page, text_ratio: Optional[int]) -> dict:
     """Decide the scale for a page. Trusts an explicit '1:N' label when present;
     only self-calibrates when the label is missing (safe — never overrides a

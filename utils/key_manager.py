@@ -64,6 +64,27 @@ ROTATION_MODELS = [
     "gemini-3.6-flash",
 ]
 
+# Two-tier model routing:
+# - Classification tier allows fast `lite` models freely.
+# - Quantity & Schedule Extraction tier strictly prefers STRONG_MODELS across ALL healthy
+#   keys with bounded backoff before ever falling back to LITE_MODELS.
+STRONG_MODELS = (
+    "gemini-2.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+)
+LITE_MODELS = (
+    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+)
+
+
+def is_lite_model(model: Optional[str]) -> bool:
+    m = (model or "").lower()
+    return ("lite" in m) or (m in LITE_MODELS)
+
 # ── حدود النماذج المختلفة (RPD) ──────────────────────────────────────────────
 MODEL_DAILY_LIMITS = {
     "gemini-2.5-flash":           1500,
@@ -134,6 +155,8 @@ class KeyManager:
                 self._combinations.append((k, m))
 
         self._index = 0
+        self._strong_index = 0
+        self._strong_combinations = [c for c in self._combinations if c[1] in STRONG_MODELS]
         self._usage: dict = {}
         self._model_503_streak: dict[str, int] = {}
         self._model_cooldown_until: dict[str, float] = {}
@@ -145,16 +168,36 @@ class KeyManager:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
-    def get_key_and_model(self) -> Tuple[Optional[str], str]:
-        """يرجع التركيبة الحالية النشطة (المفتاح والنموذج) ويزيد عدادها."""
+    def get_key_and_model(self, tier: str = "any") -> Tuple[Optional[str], str]:
+        """يرجع التركيبة الحالية النشطة (المفتاح والنموذج) ويزيد عدادها.
+        tier='strong' searches ONLY STRONG_MODELS across all healthy keys (never lite).
+        tier='any' | 'classify' searches all ROTATION_MODELS."""
         with self._lock:
             self._reset_daily_counts()
+            if tier == "strong":
+                combo = self._active_strong_combo()
+                if combo:
+                    self._usage[combo]["count"] += 1
+                    self._advance_strong()
+                    return combo
+                return None, STRONG_MODELS[0]
             combo = self._active_combo()
             if combo:
                 self._usage[combo]["count"] += 1
                 self._advance()
                 return combo
             return None, "gemini-2.5-flash" # fallback if all exhausted
+
+    def has_recoverable_strong(self) -> bool:
+        """Return True if at least one STRONG_MODELS (key, model) pair is either active
+        or in a temporary (non-permanent) 429/503 cooldown."""
+        with self._lock:
+            self._reset_daily_counts()
+            for combo in self._strong_combinations:
+                u = self._usage.get(combo)
+                if u and not u.get("permanent"):
+                    return True
+            return False
 
     def mark_success(self, model: str, key: str | None = None):
         """Reset consecutive 503 streak when a model responds normally and record model health."""
@@ -292,6 +335,31 @@ class KeyManager:
                 return combo
             self._index += 1
         return None
+
+    def _active_strong_combo(self) -> Optional[Tuple[str, str]]:
+        """Search ONLY STRONG_MODELS combinations (never lite)."""
+        if not self._strong_combinations:
+            return None
+        now = time.time()
+        n = len(self._strong_combinations)
+        for _ in range(n):
+            combo = self._strong_combinations[self._strong_index % n]
+            _k, m = combo
+            cd_until = self._model_cooldown_until.get(m, 0.0)
+            if cd_until > now:
+                self._strong_index += 1
+                continue
+            u = self._usage[combo]
+            if u["exhausted"] and not u.get("permanent") and (now - u.get("exhausted_at", 0)) > 60:
+                u["exhausted"] = False
+            if not u["exhausted"]:
+                return combo
+            self._strong_index += 1
+        return None
+
+    def _advance_strong(self):
+        if self._strong_combinations:
+            self._strong_index = (self._strong_index + 1) % len(self._strong_combinations)
 
     def _advance(self):
         if self._combinations:

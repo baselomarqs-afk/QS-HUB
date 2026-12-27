@@ -172,7 +172,12 @@ def run_cross_sheet_audit(
     zero_skips = 0
 
     while attempts < 4 and zero_skips < 12 and time.monotonic() < t_deadline:
-        api_key, model = mgr.get_key_and_model()
+        try:
+            api_key, model = mgr.get_key_and_model(tier="strong")
+        except TypeError:
+            api_key, model = mgr.get_key_and_model()
+        if not api_key or api_key == "NO_API_KEY_FOUND":
+            api_key, model = mgr.get_key_and_model()
         if not api_key or api_key == "NO_API_KEY_FOUND":
             break
         try:

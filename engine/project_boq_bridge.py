@@ -245,26 +245,51 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float) -> tuple[list[d
             floor_beams = [b for b in combined if b not in roof_beams]
             beams = (roof_beams or combined) if is_roof else (floor_beams or combined)
 
+    # Strict deduplication by normalized mark within this floor so companion sheets
+    # and multi-sheet layouts NEVER double-count the same beam mark!
+    from _pdf_utils import normalize_mark as _norm_beam_mk
+    dedup_map: dict[str, dict] = {}
+    unnamed_beams: list[dict] = []
+    for b in beams:
+        raw_mk = str(b.get("mark") or b.get("type") or "").strip()
+        nmk = _norm_beam_mk(raw_mk) if raw_mk else ""
+        if not nmk:
+            unnamed_beams.append(dict(b))
+            continue
+        if nmk not in dedup_map:
+            dedup_map[nmk] = dict(b)
+        else:
+            prev = dedup_map[nmk]
+            # Keep vector-measured length if available, otherwise prefer non-zero measured length & section dims
+            if b.get("_vector_measured") and safe_float(b.get("length") or b.get("length_m")) > 0:
+                prev["length"] = b.get("length") or b.get("length_m")
+                prev["_vector_measured"] = True
+            elif not safe_float(prev.get("length") or prev.get("length_m")) and safe_float(b.get("length") or b.get("length_m")) > 0:
+                prev["length"] = b.get("length") or b.get("length_m")
+            for dk in ("width", "width_m", "width_mm", "depth", "depth_m", "depth_mm"):
+                if not prev.get(dk) and b.get(dk):
+                    prev[dk] = b[dk]
+            dedup_map[nmk] = prev
+    beams = list(dedup_map.values()) + unnamed_beams
+
     estimated = False
     out = []
     for b in beams:
-        # Support meters (length/length_m) or fallback to bay span.
-        # Preserve explicit `count > 1` when `length` is a single bay span (<= 9.5m)
-        # so multi-occurrence beam marks (e.g. 5 × 4.2m) aren't collapsed to No.=1!
+        # Derive beam lengths from real printed/vector spans; NEVER double-multiply a total run length!
         raw_len = safe_float(b.get("length") or b.get("length_m") or 0.0)
         raw_cnt = safe_int(b.get("count"))
         if raw_len > 0:
-            if raw_cnt > 1 and raw_len <= 9.5:
+            if raw_cnt > 1 and raw_len <= 7.0 and not b.get("_vector_measured"):
                 total_len = raw_len
                 eff_count = raw_cnt
             else:
                 total_len = raw_len
                 eff_count = 1
         else:
-            total_len = raw_cnt * _TYPICAL_BEAM_SPAN_M
+            # Missing beam length — flag as estimated instead of silently multiplying assumed spans
+            total_len = 0.0
             eff_count = 1
-            if total_len:
-                estimated = True
+            estimated = True
                 
         width_val = b.get("width") or b.get("width_m")
         if width_val is None:
@@ -532,10 +557,10 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         "roof_slab_area":    project.get("roof_slab_area") or 0.0,
         "compound_length":   project.get("compound_length") or 0.0,
         "total_villa_height": project.get("total_villa_height") or 0.0,
-        "parapet_height":    project.get("parapet_height") or 1.0,
-        "excavation_depth":  project.get("excavation_depth") or 1.25,
-        "neck_column_height": project.get("neck_column_height") or 1.0,
-        "solid_block_height": project.get("solid_block_height") or 1.0,
+        "parapet_height":    project.get("parapet_height") if project.get("parapet_height") is not None else 0.0,
+        "excavation_depth":  safe_float(project.get("excavation_depth")) if project.get("excavation_depth") is not None else 0.0,
+        "neck_column_height": safe_float(project.get("neck_column_height")) if project.get("neck_column_height") is not None else 0.0,
+        "solid_block_height": safe_float(project.get("solid_block_height")) if project.get("solid_block_height") is not None else 0.0,
         "staircase_volume_per_level": project.get("staircase_volume_per_level") or 5.2,
         "sog_thickness":     safe_float(project.get("sog_thickness")) or 0.10,
         "structural_levels": structural_levels,
@@ -664,6 +689,12 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         needs_input.append("foundation schedule (no footings found)")
     if not base["longest_length"] or not base["longest_width"]:
         needs_input.append("building footprint longest_length / longest_width")
+    if base["excavation_depth"] <= 0:
+        needs_input.append("excavation_depth (not printed in foundation sections — confirm in Step 4)")
+    if base["neck_column_height"] <= 0:
+        needs_input.append("neck_column_height (not printed in foundation sections — confirm in Step 4)")
+    if base["solid_block_height"] <= 0:
+        needs_input.append("solid_block_height (not printed in foundation sections — confirm in Step 4)")
     if not (project.get("schedules", {}).get("column_schedule", {}).get("columns")):
         needs_input.append("column schedule (column concrete = 0 until provided)")
 

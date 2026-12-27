@@ -18,12 +18,10 @@ Then, list EVERY SINGLE room and space shown on the plan (including ALL corridor
 - "width_m": Width of the room (meters) if stated.
 - "area_m2": Area of the room if explicitly stated, otherwise compute L*W.
 
-CRITICAL - WET ROOMS: You MUST include EVERY wet room, each with its length_m and
-width_m: the KITCHEN, ALL bathrooms/baths (one per bedroom + guest), the W.C /
-toilet, any powder room, the LAUNDRY / WASH room, and the PANTRY. These rooms
-drive the waterproofing and wall-tiling quantities - if you skip any of them the
-wet-area quantities come out wrong. Read each small room's dimension lines; do
-NOT merge or omit small wet rooms.
+CRITICAL - WET ROOMS & BALCONIES: You MUST include EVERY wet room AND every balcony/terrace, each with its real printed length_m and width_m:
+- Wet rooms (check ALL UAE abbreviations): KITCHEN / KITCH / DIRTY KITCHEN, ALL bathrooms (BATH / M.BATH / MAID BATH / ENSUITE), TOILET / TOIL, W.C / WC, POWDER / P.R, LAUNDRY / LAUND / UTILITY / WASH, and PANTRY.
+- Open balconies & terraces: BALCONY / BALC, TERRACE / TERR / OPEN TERRACE / VERANDA / LOGGIA.
+These rooms drive waterproofing and wall-tiling quantities — read each small room's printed dimension lines; do NOT merge or omit small wet rooms or balconies.
 
 Return ONLY this JSON (no markdown):
 {

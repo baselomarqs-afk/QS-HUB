@@ -43,10 +43,10 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
     roof_slab_area: 0,
     compound_length: 0,
     total_villa_height: 0,
-    parapet_height: 1.0,
-    excavation_depth: 1.25,
-    neck_column_height: 1.0,
-    solid_block_height: 1.0,
+    parapet_height: null,
+    excavation_depth: null,
+    neck_column_height: null,
+    solid_block_height: null,
     staircase_volume_per_level: 5.2,
     schedules: {},
     floors: {},
@@ -99,14 +99,18 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
       badgeColor = '#8b5cf6'; // purple for CV
       bgColor = '#f5f3ff';
       confidence = '70%';
-    } else if (source.includes('Fallback') || source.includes('Heuristic')) {
+    } else if (source.toLowerCase().includes('missing') || source.includes('Confirm') || source.includes('Unverified')) {
+      badgeColor = '#d97706'; // amber for missing / needs confirmation
+      bgColor = '#fffbeb';
+      confidence = isArabic ? 'مطلوب تأكيد' : 'Confirm';
+    } else if (source.includes('Fallback') || source.includes('Heuristic') || source.includes('Estimated')) {
       badgeColor = '#f59e0b'; // orange for math fallback/estimates
       bgColor = '#fffbeb';
       confidence = '50%';
     } else if (source.includes('Default')) {
       badgeColor = '#6b7280'; // gray for default
       bgColor = '#f3f4f6';
-      confidence = '90%';
+      confidence = 'Standard';
     }
     
     return (
@@ -135,6 +139,17 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
         const nextWarn = { ...updated.field_warnings };
         delete nextWarn[fieldName];
         updated.field_warnings = nextWarn;
+      }
+      if (updated.field_meta && updated.field_meta[fieldName]) {
+        updated.field_meta = {
+          ...updated.field_meta,
+          [fieldName]: {
+            ...updated.field_meta[fieldName],
+            value,
+            confidence: value === null || value === '' ? 'missing' : 'high',
+            needs_confirmation: value === null || value === '',
+          },
+        };
       }
       if (fieldName === 'compound_length') {
         updated.compound_length_is_estimated = false;
@@ -250,16 +265,13 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
         if (state.extraction_results) setExtractionResults(state.extraction_results);
         if (state.sanity_warnings) setSanityWarnings(state.sanity_warnings);
         if (state.confirmed_auto_data) {
-          setConfirmedData(prev => ({ 
-            ...prev, 
-            excavation_depth: 1.25,
-            neck_column_height: 1.0,
-            solid_block_height: 1.0,
+          setConfirmedData(prev => ({
+            ...prev,
             staircase_volume_per_level: 5.2,
             sog_thickness: 0.10,
             default_col_length: 0.60,
             default_col_width: 0.20,
-            ...state.confirmed_auto_data 
+            ...state.confirmed_auto_data
           }));
         }
         if (state.boq_items) setBoqItems(state.boq_items);
@@ -293,7 +305,7 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
           gf_height: state.gf_height || 4.0,
           f1_height: state.f1_height || 4.0,
           f2_height: state.f2_height || 4.0,
-          excavation_depth: state.excavation_depth || 1.25,
+          excavation_depth: state.excavation_depth ?? '',
           include_road_base: state.include_road_base !== false,
           concrete_grade: state.concrete_grade || "C30/37",
           solid_block_thickness: state.solid_block_thickness || "200mm",
@@ -884,8 +896,8 @@ export default function Workflow({ token, project, isArabic, onNavigate, onProje
         body: JSON.stringify({
           project_id: project.id,
           ...calcParams,
-          // Send null (not "") for blank stair-room dims so the backend uses its
-          // auto value; pydantic floats reject empty strings.
+          // Send null (not "") for blank optional dims so backend never fabricates defaults
+          excavation_depth: calcParams.excavation_depth === "" || calcParams.excavation_depth == null ? null : parseFloat(calcParams.excavation_depth),
           stair_room_area: calcParams.stair_room_area === "" || calcParams.stair_room_area == null ? null : parseFloat(calcParams.stair_room_area),
           stair_room_perimeter: calcParams.stair_room_perimeter === "" || calcParams.stair_room_perimeter == null ? null : parseFloat(calcParams.stair_room_perimeter),
           top_floor_is_stair_room: !!calcParams.top_floor_is_stair_room

@@ -203,7 +203,17 @@ PAGE_ITEMS_MAP = {
         ],
         "pdf_type": "architectural",
         "extract_items": ["finish_ext", "external_plaster"],
-        "ai_prompt_focus": "Extract total villa height and external wall areas for each face.",
+        "ai_prompt_focus": "Extract total villa height, floor heights, parapet height, and external wall areas for each face.",
+    },
+    "sections": {
+        "drawing_keywords": [
+            "section", "sections", "مقطع", "مقاطع", "BUILDING SECTION", "CROSS SECTION",
+            "LONGITUDINAL SECTION", "SECTION A-A", "SECTION B-B", "WALL SECTION",
+            "PARAPET SECTION", "FOUNDATION SECTION"
+        ],
+        "pdf_type": "architectural",
+        "extract_items": ["excavation", "neck_column", "solid_block_work", "parapet_block_work", "external_plaster"],
+        "ai_prompt_focus": "Extract printed FFL/NGL/footing/tie-beam elevation levels, floor heights, and parapet height.",
     },
     "schedules": {
         "drawing_keywords": [

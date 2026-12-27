@@ -163,9 +163,11 @@ Return ONLY this JSON (no extra text):
  "beams":[{"mark":"B1","level":"1st","width":0.20,"depth":0.60,"length":18.0,"count":1},{"mark":"RB1","level":"roof","width":0.20,"depth":0.60,"length":22.0,"count":1}],
  "confidence":"high|medium|low","notes":""}"""
 
-SETTING_OUT_PROMPT = """You are reading a SETTING OUT (site layout / master plan) of a UAE villa.
+SETTING_OUT_PROMPT = """You are reading a SETTING OUT (site layout / master plan / affection plan) of a UAE villa.
 
-Extract (ALL in METRES / SQUARE METRES):
+Extract (ALL in METRES / SQUARE METRES — read directly from the printed plot boundary dimensions and plot area table; NEVER guess):
+- "plot_length_m": Longest outer side length of the plot boundary (m), else null
+- "plot_width_m": Shorter outer side width of the plot boundary (m), else null
 - "plot_area": The total area of the plot/site boundary in SQUARE METRES (m²).
   CRITICAL UAE UNIT RULE: Dubai/UAE site plans almost always print BOTH SQ.FT and SQ.M (1 m² = 10.7639 sq.ft).
   ALWAYS return SQUARE METRES (m²) — NEVER SQ.FT! If only SQ.FT is printed (e.g. 6,458 SQ.FT), divide by 10.7639 (= 600 m²).
@@ -173,7 +175,7 @@ Extract (ALL in METRES / SQUARE METRES):
 - "compound_length": The total perimeter/length of the compound/boundary wall (m) — sum of all outer plot sides.
 
 Return ONLY this JSON (no extra text):
-{"plot_area":null, "compound_length":null,
+{"plot_length_m":null, "plot_width_m":null, "plot_area":null, "compound_length":null,
  "confidence":"high|medium|low", "notes":""}"""
 
 FLOORPLAN_TYPES = {"ground_floor_plan", "first_floor_plan", "second_floor_plan"}
@@ -315,16 +317,19 @@ def _finishes_from_rooms(data: dict) -> dict:
     if not rooms:
         return data
 
-    # Deterministic wet-room & open-balcony detection by NAME
-    _WET_KW = ("bath", "toilet", "wc", "w.c", "kitchen", "pantry", "laundry",
+    # Deterministic wet-room & open-balcony detection by NAME (full words + UAE abbreviations)
+    _WET_KW = ("bath", "m.bath", "toilet", "kitchen", "pantry", "laundry",
                "ensuite", "en-suite", "powder", "shower", "washroom", "wash room",
+               "ablution", "dirty kitchen", "utility",
                "حمام", "دورة", "مطبخ", "مغسلة", "تواليت", "مرحاض")
-    _BALCONY_KW = ("balcony", "terrace", "veranda", "verandah", "loggia", "open deck",
+    _WET_ABBR_RE = re.compile(r"\b(?:w\.?c\.?|p\.?r\.?|toil\.?|kitch\.?|laund\.?|m\.?\s*bath|util\.?)\b", re.IGNORECASE)
+    _BALCONY_KW = ("balcony", "terrace", "open terrace", "veranda", "verandah", "loggia", "open deck",
                    "بلكونة", "بلكون", "تراس", "شرفة")
+    _BALCONY_ABBR_RE = re.compile(r"\b(?:balc\.?|terr\.?)\b", re.IGNORECASE)
 
     def is_balcony(r):
         name = str(r.get("name", "")).lower()
-        return any(kw in name for kw in _BALCONY_KW)
+        return any(kw in name for kw in _BALCONY_KW) or bool(_BALCONY_ABBR_RE.search(name))
 
     def is_wet(r):
         if is_balcony(r):
@@ -332,7 +337,7 @@ def _finishes_from_rooms(data: dict) -> dict:
         if r.get("wet") is True:
             return True
         name = str(r.get("name", "")).lower()
-        return any(kw in name for kw in _WET_KW)
+        return any(kw in name for kw in _WET_KW) or bool(_WET_ABBR_RE.search(name))
 
     def dim(v):
         try: v = float(v)
@@ -526,6 +531,36 @@ def _detect_image_mime(img_bytes: bytes) -> str:
     return "image/png"
 
 
+def _pick_key_and_model_for_tier(mgr, tier: str, allow_lite_fallback: bool):
+    """Select (api_key, model) honoring strong-first routing for quantity/schedule pages."""
+    if tier == "quantity" and not allow_lite_fallback:
+        try:
+            k, m = mgr.get_key_and_model(tier="strong")
+        except TypeError:
+            k, m = mgr.get_key_and_model()
+        return k, m
+    try:
+        return mgr.get_key_and_model(tier="any")
+    except TypeError:
+        return mgr.get_key_and_model()
+
+
+def _tag_model_metadata(raw_text: str, model_used: str, tier: str) -> str:
+    """Attach `_model_used` and `low_confidence_model` into JSON payloads cleanly."""
+    from utils.key_manager import is_lite_model
+    try:
+        obj = json.loads(raw_text)
+        if isinstance(obj, dict) and "_error" not in obj:
+            obj["_model_used"] = model_used
+            obj["model_used"] = model_used
+            if tier == "quantity" and is_lite_model(model_used):
+                obj["low_confidence_model"] = True
+            return json.dumps(obj, ensure_ascii=False)
+    except Exception:
+        pass
+    return raw_text
+
+
 async def _ask_ai_with_retry(
     img_bytes: bytes,
     full_prompt: str,
@@ -534,6 +569,7 @@ async def _ask_ai_with_retry(
     extra_images: list | None = None,
     use_thinking: bool = False,
     thinking_budget: int = 1024,
+    tier: str = "quantity",
 ) -> str:
     import hashlib
     import os
@@ -554,7 +590,7 @@ async def _ask_ai_with_retry(
     crop_list = [b for b in (extra_images or []) if isinstance(b, (bytes, bytearray)) and len(b) > 0][:2]
     for cb in crop_list:
         hasher.update(cb)
-    hasher.update(f"|think={int(bool(use_thinking))}:{thinking_budget}".encode('utf-8'))
+    hasher.update(f"|think={int(bool(use_thinking))}:{thinking_budget}|tier={tier}".encode('utf-8'))
     cache_key = hasher.hexdigest()
     
     if not force_reextract and os.path.exists(cache_file):
@@ -579,6 +615,9 @@ async def _ask_ai_with_retry(
     consecutive_failures = 0
     zero_quota_skips = 0
     transient_hits = 0
+    strong_wait_total = 0.0
+    max_strong_wait_s = 16.0
+    allow_lite_fallback = (tier != "quantity")
     mime_type = _detect_image_mime(img_bytes)
     prompt_with_crops = full_prompt
     if crop_list:
@@ -589,7 +628,18 @@ async def _ask_ai_with_retry(
         )
     
     while consecutive_failures < max_attempts and zero_quota_skips < max_zero_quota_skips:
-        current_key, current_model = mgr.get_key_and_model()
+        current_key, current_model = _pick_key_and_model_for_tier(mgr, tier, allow_lite_fallback)
+        if (not current_key or current_key == "NO_API_KEY_FOUND") and tier == "quantity" and not allow_lite_fallback:
+            has_rec = mgr.has_recoverable_strong() if hasattr(mgr, "has_recoverable_strong") else False
+            if has_rec and strong_wait_total < max_strong_wait_s:
+                wait_s = min(5.0, max_strong_wait_s - strong_wait_total)
+                strong_wait_total += wait_s
+                print(f"[KeyTier] Strong models cooling down — waiting {wait_s:.1f}s ({strong_wait_total:.1f}/{max_strong_wait_s:.0f}s) before lite fallback...")
+                await asyncio.sleep(wait_s)
+                continue
+            # Strong models permanently exhausted or still cooling after cap -> allow graceful lite fallback (flagged!)
+            allow_lite_fallback = True
+            continue
         if not current_key or current_key == "NO_API_KEY_FOUND":
             last_err = "No valid API key found. All keys are in cooldown."
             cooldown_waits += 1
@@ -628,6 +678,7 @@ async def _ask_ai_with_retry(
                 except TypeError:
                     mgr.mark_success(current_model)
             raw = re.sub(r"```json|```", "", resp.text).strip()
+            raw = _tag_model_metadata(raw, current_model, tier)
             
             # Save to Cache
             try:
@@ -805,8 +856,8 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                 txt = f"\n\n--- RAW TEXT ---\n{page_texts}\n-----------------"
                 p1 += txt; p2 += txt
                 
-            t1 = _ask_ai_with_retry(img_bytes, p1, mgr, force_reextract=force_reextract)
-            t2 = _ask_ai_with_retry(img_bytes, p2, mgr, force_reextract=force_reextract, extra_images=table_crops, use_thinking=True, thinking_budget=1024)
+            t1 = _ask_ai_with_retry(img_bytes, p1, mgr, force_reextract=force_reextract, extra_images=table_crops, tier="quantity")
+            t2 = _ask_ai_with_retry(img_bytes, p2, mgr, force_reextract=force_reextract, extra_images=table_crops, use_thinking=True, thinking_budget=1024, tier="quantity")
             r1, r2 = await asyncio.gather(t1, t2)
             
             d1 = parse_json(r1)
@@ -815,11 +866,20 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                 err = d1.get("_error") or d2.get("_error")
                 return _vision_failure_fallback(drawing_type, err)
             merged = {**d1, **d2}
+            if d1.get("low_confidence_model") or d2.get("low_confidence_model"):
+                merged["low_confidence_model"] = True
+            merged["model_used"] = d2.get("model_used") or d1.get("model_used")
             return merged
             
         data = asyncio.run(run_foundations())
         if data.get("_ok") is False:
             return data
+        # Deterministically compute sub-grade depths from any printed FFL/NGL/Tie-Beam/Footing/PCC levels
+        from workflow.structural_extractors import compute_subgrade_depths_from_levels
+        _sub_depths = compute_subgrade_depths_from_levels(data)
+        for _dk, _dv in _sub_depths.items():
+            if data.get(_dk) is None:
+                data[_dk] = _dv
         # Deterministic regex backup for founding/excavation depth printed on foundation sheets/sections
         if not data.get("excavation_depth") and page_texts:
             _exc_m = re.search(
@@ -884,6 +944,9 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                 err = d1.get("_error") or d2.get("_error")
                 return _vision_failure_fallback(drawing_type, err)
             merged = {**d1, **d2}
+            if d1.get("low_confidence_model") or d2.get("low_confidence_model"):
+                merged["low_confidence_model"] = True
+            merged["model_used"] = d2.get("model_used") or d1.get("model_used")
             
             # --- VECTOR MEASUREMENT OVERRIDES ---
             if pdf_path and internal_page_idx is not None:
@@ -948,6 +1011,9 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                 err = d1.get("_error") or d2.get("_error")
                 return _vision_failure_fallback(drawing_type, err)
             merged = {**d1, **d2}
+            if d1.get("low_confidence_model") or d2.get("low_confidence_model"):
+                merged["low_confidence_model"] = True
+            merged["model_used"] = d2.get("model_used") or d1.get("model_used")
             
             # --- VECTOR MEASUREMENT OVERRIDES ---
             if pdf_path and internal_page_idx is not None:
@@ -994,7 +1060,16 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
         from workflow.elevation_extractor import extract_elevation_data
         
         if image_path and os.path.exists(image_path):
-            data = asyncio.run(extract_elevation_data(image_path, mgr))
+            data = asyncio.run(
+                extract_elevation_data(
+                    image_path,
+                    mgr,
+                    extra_images=table_crops,
+                    force_reextract=force_reextract,
+                )
+            )
+            if isinstance(data, dict) and "_error" in data:
+                return _vision_failure_fallback(drawing_type, data.get("_error"))
         else:
             data = {"gf_height_m": None, "f1_height_m": None, "total_villa_height_m": None, "parapet_height_m": None}
         
@@ -1073,30 +1148,59 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                         if "windows_count" in r_op: r_arch["windows_count"] = r_op["windows_count"]
                         break
             
-            # Inject walls
-            merged["int_walls_10cm_m"] = wall_data.get("int_walls_10cm_m", 0.0)
-            merged["int_walls_20cm_m"] = wall_data.get("int_walls_20cm_m", 0.0)
+            # Inject walls (strictly preserve printed thickness split vs combined total!)
+            merged["wall_thickness_printed"] = bool(wall_data.get("wall_thickness_printed", False))
+            if wall_data.get("int_walls_10cm_m") is not None:
+                merged["int_walls_10cm_m"] = wall_data.get("int_walls_10cm_m")
+            else:
+                merged["int_walls_10cm_m"] = 0.0
+            if wall_data.get("int_walls_20cm_m") is not None:
+                merged["int_walls_20cm_m"] = wall_data.get("int_walls_20cm_m")
+            else:
+                merged["int_walls_20cm_m"] = 0.0
+            if wall_data.get("int_walls_total_m"):
+                merged["int_walls_total_m"] = wall_data.get("int_walls_total_m")
+                if not merged["int_walls_20cm_m"] and not merged["int_walls_10cm_m"]:
+                    merged["int_walls_length"] = wall_data.get("int_walls_total_m")
+            if any(d.get("low_confidence_model") for d in (arch_data, wall_data, open_data)):
+                merged["low_confidence_model"] = True
+            merged["model_used"] = arch_data.get("model_used") or wall_data.get("model_used") or open_data.get("model_used")
             return merged
             
         data = asyncio.run(run_dedicated_extractors())
         if data.get("_ok") is False:
             return data
-        
-        # --- VECTOR MEASUREMENT OVERRIDES ---
+
+        # Compute AI finishes & outer perimeter FIRST so vector measurements can be cross-validated!
+        data = _finishes_from_rooms(data)
+        ai_ext_perim = float(data.get("ext_perimeter") or 0.0)
+        ai_int_total = (
+            float(data.get("int_walls_20cm_m") or 0.0)
+            + float(data.get("int_walls_10cm_m") or 0.0)
+            or float(data.get("int_walls_total_m") or data.get("int_walls_length") or 0.0)
+        )
+
+        # --- GUARDED VECTOR MEASUREMENT OVERRIDE (ZERO BLIND OVERWRITES!) ---
+        # Only accept vector measurements when BOTH sanity gates pass:
+        #   (a) Scale verified against >=2 printed dimension strings within ±5%
+        #   (b) Vector perimeter agrees with AI/grid perimeter within ±15% AND
+        #       vector internal walls are within 0.5x-1.5x of AI estimate.
         if pdf_path and internal_page_idx is not None:
             try:
-                from workflow.vector_arch_measure import extract_arch_vectors
-                print(f"  [Vector Engine] Computing Architectual Walls geometrically for page {internal_page_idx}...")
+                from workflow.vector_arch_measure import extract_arch_vectors, should_accept_vector_walls
+                print(f"  [Vector Engine] Checking Architectural Walls geometrically for page {internal_page_idx}...")
                 v_res = extract_arch_vectors(pdf_path, internal_page_idx)
-                if v_res and v_res.get("math_ext_perimeter_m", 0) > 0:
+                accepted, gate_reason = should_accept_vector_walls(v_res, ai_ext_perim, ai_int_total)
+                if accepted:
                     data["ext_perimeter"] = v_res["math_ext_perimeter_m"]
-                    data["int_walls_20cm_m"] = v_res["math_int_walls_20cm_m"]
-                    data["int_walls_10cm_m"] = v_res.get("math_int_walls_10cm_m", 0.0)
-                    data["notes"] = (data.get("notes", "") + f" [Vector Bounding Box Perimeter: {v_res['math_ext_perimeter_m']}m | Parallel Walls: 20cm={v_res['math_int_walls_20cm_m']}m, 10cm={data['int_walls_10cm_m']}m]").strip()
+                    if data.get("wall_thickness_printed") or (float(data.get("int_walls_20cm_m") or 0) == 0 and float(data.get("int_walls_10cm_m") or 0) == 0):
+                        data["int_walls_20cm_m"] = v_res["math_int_walls_20cm_m"]
+                        data["int_walls_10cm_m"] = v_res.get("math_int_walls_10cm_m", 0.0)
+                    data["notes"] = (data.get("notes", "") + f" [Vector Verified Perimeter: {v_res['math_ext_perimeter_m']}m | Parallel Walls: 20cm={v_res['math_int_walls_20cm_m']}m, 10cm={v_res.get('math_int_walls_10cm_m', 0.0)}m]").strip()
+                else:
+                    print(f"  [Vector Engine] Discarded arch vector override ({gate_reason}); keeping AI Vision dimensions.")
             except Exception as ve:
                 print(f"  [Vector Engine Error] {ve}")
-                
-        data = _finishes_from_rooms(data)
         
         # --- BULLSHIT FILTER ---
         try:
@@ -1104,7 +1208,7 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
             width = float(data.get("overall_width_m") or 0.0)
             bbox_area = length * width
             
-            is_vector_measured = "Vector Bounding Box Perimeter" in data.get("notes", "")
+            is_vector_measured = "Vector Verified Perimeter" in data.get("notes", "")
             
             if bbox_area > 0:
                 area = float(data.get("total_floor_area") or 0.0)
@@ -1207,6 +1311,9 @@ Return ONLY this JSON structure (null for not found):
     consecutive_failures = 0
     zero_quota_skips = 0
     transient_hits = 0
+    strong_wait_total = 0.0
+    max_strong_wait_s = 16.0
+    allow_lite_fallback = False
     mime_type = _detect_image_mime(img_bytes)
     _sync_prompt = full_prompt
     if table_crops:
@@ -1217,7 +1324,17 @@ Return ONLY this JSON structure (null for not found):
         )
     
     while consecutive_failures < max_attempts and zero_quota_skips < max_zero_quota_skips:
-        current_key, current_model = mgr.get_key_and_model()
+        current_key, current_model = _pick_key_and_model_for_tier(mgr, "quantity", allow_lite_fallback)
+        if (not current_key or current_key == "NO_API_KEY_FOUND") and not allow_lite_fallback:
+            has_rec = mgr.has_recoverable_strong() if hasattr(mgr, "has_recoverable_strong") else False
+            if has_rec and strong_wait_total < max_strong_wait_s:
+                wait_s = min(5.0, max_strong_wait_s - strong_wait_total)
+                strong_wait_total += wait_s
+                print(f"[KeyTier sync] Strong models cooling down — waiting {wait_s:.1f}s ({strong_wait_total:.1f}/{max_strong_wait_s:.0f}s)...")
+                time.sleep(wait_s)
+                continue
+            allow_lite_fallback = True
+            continue
             
         if not current_key or current_key == "NO_API_KEY_FOUND":
             last_err = "No valid API key found. All keys in cooldown."
@@ -1256,6 +1373,11 @@ Return ONLY this JSON structure (null for not found):
                     mgr.mark_success(current_model)
             raw  = re.sub(r"```json|```", "", resp.text).strip()
             data = json.loads(raw)
+            from utils.key_manager import is_lite_model
+            data["model_used"] = current_model
+            data["_model_used"] = current_model
+            if is_lite_model(current_model):
+                data["low_confidence_model"] = True
             
             # --- VECTOR MEASUREMENT OVERRIDES ---
             if pdf_path and internal_page_idx is not None:

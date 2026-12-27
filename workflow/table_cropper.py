@@ -15,6 +15,7 @@ from typing import List
 
 _TABLE_TYPES = {
     "foundations",
+    "tie_beam",
     "column_schedule",
     "upper_columns",
     "column_layout",
@@ -32,6 +33,10 @@ _TABLE_TYPES = {
     "window_schedule",
     "arch_doors",
     "arch_windows",
+    "sections",
+    "elevations",
+    "setting_out",
+    "general_notes",
 }
 
 _DEDICATED_SCHED_TYPES = {
@@ -43,13 +48,17 @@ _DEDICATED_SCHED_TYPES = {
     "upper_columns",
     "column_schedule",
     "beam_slab_schedule",
+    "sections",
+    "setting_out",
 }
 
 _ANCHOR_KEYWORDS = {
-    "foundations": re.compile(r"^(?:SCHEDULE|FOOTINGS?|FOOTING|F1|F2|CF1|DEPTH|REINFORCEMENT|PCC|EXCAVATION|FOUNDING)$", re.I),
+    "foundations": re.compile(r"^(?:SCHEDULE|FOOTINGS?|FOOTING|F1|F2|CF1|DEPTH|REINFORCEMENT|PCC|EXCAVATION|FOUNDING|NGL|FFL|SECTION|BLINDING)$", re.I),
     "columns": re.compile(r"^(?:SCHEDULE|COLUMNS?|COL\.?|C1|C2|CN|SIZE|STIRRUPS|LINKS|NECK|ROOF)$", re.I),
-    "beams": re.compile(r"^(?:SCHEDULE|BEAMS?|B1|B2|RB1|FB1|TB1|DEPTH|WIDTH|STIRRUPS|TOP|BOT|SLAB)$", re.I),
+    "beams": re.compile(r"^(?:SCHEDULE|BEAMS?|B1|B2|RB1|FB1|TB1|DEPTH|WIDTH|STIRRUPS|TOP|BOT|SLAB|TIE)$", re.I),
     "openings": re.compile(r"^(?:SCHEDULE|DOORS?|WINDOWS?|OPENINGS?|D1|D2|W1|W2|MD1|CW1|WIDTH|HEIGHT|SILL|QTY|NOS|TOTAL|SIZE)$", re.I),
+    "sections": re.compile(r"^(?:FFL|NGL|FGL|GL|SSL|TOS|PCC|BLINDING|FOUNDING|EXCAVATION|FOOTING|PARAPET|COPING|SECTION|LEVEL|DATUM|TIE|NECK)$", re.I),
+    "site": re.compile(r"^(?:PLOT|AREA|SQM|SQFT|BOUNDARY|COMPOUND|SETBACK|ROAD|GATE|INTERLOCK|SETTING|LENGTH|WIDTH)$", re.I),
 }
 
 
@@ -61,6 +70,10 @@ def _anchor_regex_for(drawing_type: str) -> re.Pattern:
         return _ANCHOR_KEYWORDS["columns"]
     if "slab" in dt or "beam" in dt:
         return _ANCHOR_KEYWORDS["beams"]
+    if dt in ("sections", "elevations", "general_notes"):
+        return _ANCHOR_KEYWORDS["sections"]
+    if dt == "setting_out":
+        return _ANCHOR_KEYWORDS["site"]
     return _ANCHOR_KEYWORDS["openings"]
 
 

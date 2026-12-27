@@ -97,6 +97,18 @@ def extract_arch_vectors(pdf_path: str, page_index: int, scale_ratio: int = None
             ratio = detect_page_scale(page)
     pt_to_m = _pt_to_m(ratio)
 
+    # Verify scale deterministically against >=2 printed dimension strings within ±5%
+    scale_verified = False
+    verified_dim_matches = 0
+    try:
+        from pdf_engine.vector_intelligence import verify_scale_against_dimensions
+        ver = verify_scale_against_dimensions(page, ratio, tol=0.05)
+        scale_verified = bool(ver.get("verified"))
+        verified_dim_matches = int(ver.get("matches") or 0)
+    except Exception:
+        scale_verified = False
+        verified_dim_matches = 0
+
     # Discard tiny hatch/furniture micro-segments (< 0.25 m) directly while streaming
     min_len_pt = max(5.0, 0.25 / max(pt_to_m, 1e-6))
     raw = extract_page_segments_streaming(doc, page, min_len_pt=min_len_pt, max_segments=_MAX_RAW_SEGMENTS)
@@ -215,8 +227,43 @@ def extract_arch_vectors(pdf_path: str, page_index: int, scale_ratio: int = None
         "math_int_walls_20cm_m": round(math_int_walls_20cm_m, 2),
         "math_int_walls_10cm_m": round(math_int_walls_10cm_m, 2),
         "scale_used": f"1:{ratio}",
-        "confidence": "high_if_vector"
+        "scale_verified": scale_verified,
+        "verified_dim_matches": verified_dim_matches,
+        "confidence": "high_if_vector" if scale_verified else "unverified_scale",
     }
+
+
+def should_accept_vector_walls(
+    v_res: dict,
+    ai_ext_perimeter: float,
+    ai_int_total: float,
+    perim_tol: float = 0.15,
+) -> tuple[bool, str]:
+    """Strict dual-gate check before allowing vector wall measurements to override AI Vision.
+
+    BOTH gates MUST pass:
+      (a) Vector scale is verified against >= 2 printed dimension strings on that sheet within ±5%.
+      (b) Vector building perimeter agrees with the AI/grid outer perimeter within ±15% AND
+          vector internal wall total is within 0.5x–1.5x of the AI floor-plan estimate (when present).
+    """
+    if not isinstance(v_res, dict):
+        return False, "empty_vector_result"
+    vec_perim = float(v_res.get("math_ext_perimeter_m") or 0.0)
+    if vec_perim <= 0.0:
+        return False, "zero_vector_perimeter"
+    if not v_res.get("scale_verified") or int(v_res.get("verified_dim_matches") or 0) < 2:
+        return False, "scale_unverified"
+    if ai_ext_perimeter <= 0.0:
+        return False, "missing_ai_perimeter_anchor"
+    perim_diff = abs(vec_perim - ai_ext_perimeter) / ai_ext_perimeter
+    if perim_diff > perim_tol:
+        return False, f"perimeter_mismatch (vec={vec_perim:.1f}m vs ai={ai_ext_perimeter:.1f}m)"
+    vec_int_total = float(v_res.get("math_int_walls_20cm_m") or 0.0) + float(v_res.get("math_int_walls_10cm_m") or 0.0)
+    if ai_int_total > 0.0 and vec_int_total > 0.0:
+        ratio = vec_int_total / ai_int_total
+        if ratio < 0.5 or ratio > 1.5:
+            return False, f"internal_wall_mismatch (vec={vec_int_total:.1f}m vs ai={ai_int_total:.1f}m)"
+    return True, "verified"
 
 
 def extract_setting_out_compound_length(pdf_path: str, page_index: int, scale_ratio: int = None) -> dict:
@@ -245,6 +292,18 @@ def extract_setting_out_compound_length(pdf_path: str, page_index: int, scale_ra
         except Exception:
             ratio = detect_page_scale(page)
     pt_to_m = _pt_to_m(ratio)
+
+    # Verify scale deterministically against >=2 printed dimension strings within ±5%
+    scale_verified = False
+    verified_dim_matches = 0
+    try:
+        from pdf_engine.vector_intelligence import verify_scale_against_dimensions
+        ver = verify_scale_against_dimensions(page, ratio, tol=0.05)
+        scale_verified = bool(ver.get("verified"))
+        verified_dim_matches = int(ver.get("matches") or 0)
+    except Exception:
+        scale_verified = False
+        verified_dim_matches = 0
     # Only keep long boundary-scale lines (>= 2.5m) inside drawing area (exclude outer title border)
     min_pt = max(10.0, 2.5 / max(pt_to_m, 1e-6))
     segs = extract_page_segments_streaming(doc, page, min_len_pt=min_pt, max_segments=4000)

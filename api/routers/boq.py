@@ -112,7 +112,7 @@ class RunCalculationReq(BaseModel):
     gf_height: float = 4.0
     f1_height: float = 4.0
     f2_height: float = 4.0
-    excavation_depth: float = 1.25
+    excavation_depth: Optional[float] = None
     include_road_base: bool = True
     concrete_grade: str = "C30/37"
     solid_block_thickness: str = "200mm"
@@ -201,7 +201,9 @@ async def calculate_boq(req: RunCalculationReq, current_user: dict = Depends(get
     state_data["thermal_block_thickness"] = req.thermal_block_thickness
     state_data["hollow_block_thickness"] = req.hollow_block_thickness
     
-    excavation_depth = state_data["confirmed_auto_data"].get("excavation_depth") or req.excavation_depth or 1.25
+    excavation_depth = state_data["confirmed_auto_data"].get("excavation_depth")
+    if excavation_depth is None and req.excavation_depth is not None:
+        excavation_depth = req.excavation_depth
     state_data["excavation_depth"] = excavation_depth
     state_data["include_road_base"] = req.include_road_base
     
@@ -231,10 +233,10 @@ async def calculate_boq(req: RunCalculationReq, current_user: dict = Depends(get
         "roof_slab_area": state_data["confirmed_auto_data"].get("roof_slab_area"),
         "compound_length": state_data["confirmed_auto_data"].get("compound_length"),
         "total_villa_height": total_h,
-        "parapet_height": state_data["confirmed_auto_data"].get("parapet_height", 1.0),
+        "parapet_height": state_data["confirmed_auto_data"].get("parapet_height"),
         "excavation_depth": excavation_depth,
-        "neck_column_height": state_data["confirmed_auto_data"].get("neck_column_height") or 1.0,
-        "solid_block_height": state_data["confirmed_auto_data"].get("solid_block_height") or 1.0,
+        "neck_column_height": state_data["confirmed_auto_data"].get("neck_column_height"),
+        "solid_block_height": state_data["confirmed_auto_data"].get("solid_block_height"),
         "staircase_volume_per_level": state_data["confirmed_auto_data"].get("staircase_volume_per_level") or 5.2,
         "sog_thickness": state_data["confirmed_auto_data"].get("sog_thickness") if state_data["confirmed_auto_data"].get("sog_thickness") is not None else 0.10,
         "default_col_length": state_data["confirmed_auto_data"].get("default_col_length") if state_data["confirmed_auto_data"].get("default_col_length") is not None else 0.60,
