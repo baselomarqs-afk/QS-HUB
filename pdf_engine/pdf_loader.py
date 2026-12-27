@@ -17,13 +17,14 @@ from typing import List
 # nested callers on the same worker thread NEVER self-deadlock.
 PDF_RENDER_LOCK = threading.RLock()
 
-# Cap MuPDF's internal C-level stream cache on 512MB Render hosts (default is 256MB,
-# which NEVER frees on doc.close()/gc.collect() and causes OOM kills around page 13!).
-if os.environ.get("RENDER") in ("true", "1"):
-    try:
-        fitz.TOOLS.store_maxsize = 16 * 1024 * 1024  # 16 MB max C store
-    except Exception:
-        pass
+# Cap MuPDF's internal C-level stream cache cleanly:
+# 16MB on 512MB Render hosts; 128MB on 8GB Railway/VPS hosts (fast rendering + bounded idle RAM).
+try:
+    fitz.TOOLS.store_maxsize = (
+        16 * 1024 * 1024 if os.environ.get("RENDER") in ("true", "1") else 128 * 1024 * 1024
+    )
+except Exception:
+    pass
 
 
 def release_memory() -> None:
@@ -44,14 +45,15 @@ def load_pdf_pages(pdf_bytes: bytes, dpi: int = 150) -> List[np.ndarray]:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     pages = []
     
-    # Dynamic DPI reduction to prevent Out-Of-Memory (OOM) on 512MB free servers
+    # Dynamic DPI reduction ONLY on 512MB Render hosts; 8GB Railway keeps full requested DPI
     page_count = len(doc)
-    if page_count > 10:
-        dpi = min(dpi, 50)
-    elif page_count > 3:
-        dpi = min(dpi, 72)
-    else:
-        dpi = min(dpi, 100)
+    if os.environ.get("RENDER") in ("true", "1"):
+        if page_count > 10:
+            dpi = min(dpi, 50)
+        elif page_count > 3:
+            dpi = min(dpi, 72)
+        else:
+            dpi = min(dpi, 100)
         
     for page_num in range(page_count):
         page = doc[page_num]
@@ -83,7 +85,9 @@ def fast_save_pdf_pages(pdf_source: bytes | str, project_id: int, prefix: str, s
     page_count = len(doc)
 
     is_render = os.environ.get("RENDER") in ("true", "1")
-    cap_px = 1000.0 if is_render else 1200.0
+    cap_px = 1000.0 if is_render else 2000.0
+    max_scale = 1.4 if is_render else 2.4
+    jpg_q = 85 if is_render else 92
 
     for page_num in range(page_count):
         try:
@@ -94,7 +98,7 @@ def fast_save_pdf_pages(pdf_source: bytes | str, project_id: int, prefix: str, s
 
                 max_dim = max(w, h)
                 if max_dim > 0:
-                    scale = min(cap_px / max_dim, 1.4 if is_render else 1.5)
+                    scale = min(cap_px / max_dim, max_scale)
                 else:
                     scale = 1.0
 
@@ -104,7 +108,7 @@ def fast_save_pdf_pages(pdf_source: bytes | str, project_id: int, prefix: str, s
                 except Exception:
                     pix = page.get_pixmap(colorspace=fitz.csRGB)
 
-                jpg_bytes = pix.tobytes("jpg", jpg_quality=85 if is_render else 90)
+                jpg_bytes = pix.tobytes("jpg", jpg_quality=jpg_q)
                 pix = None  # Free PyMuPDF C memory immediately
                 page = None
 
@@ -115,8 +119,8 @@ def fast_save_pdf_pages(pdf_source: bytes | str, project_id: int, prefix: str, s
         except Exception as page_err:
             print(f"[fast_save_pdf_pages] Warning: failed page {page_num}: {page_err}")
 
-        # Free C store + glibc arenas every page on 512MB Render hosts (prevents OOM SIGKILL)
-        if is_render or page_num % 3 == 0:
+        # Release C store + glibc arenas regularly so idle RAM stays low (cheap usage on Railway)
+        if is_render or page_num % 6 == 0:
             release_memory()
 
     doc.close()

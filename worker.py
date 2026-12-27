@@ -28,13 +28,14 @@ _log = logging.getLogger("qto.worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 
 # On 512MB Render hosts run 1 background extraction job at a time to prevent OOM kills;
-# on larger hosts allow 2 concurrent jobs.
+# on 8GB Railway/VPS hosts allow 3 concurrent extraction jobs and 2 classification jobs.
 _IS_RENDER = os.environ.get("RENDER") in ("true", "1")
-_WORKER_POOL_SIZE = int(os.environ.get("QTO_BG_WORKERS", "1" if _IS_RENDER else "2"))
+_WORKER_POOL_SIZE = int(os.environ.get("QTO_BG_WORKERS", "1" if _IS_RENDER else "3"))
 _EXECUTOR = ThreadPoolExecutor(max_workers=max(1, _WORKER_POOL_SIZE), thread_name_prefix="qto-worker")
 # Dedicated lightweight executor for AI Vision classification so a slow classify never
 # starves extraction (and vice versa), while PDF_RENDER_LOCK still serializes RAM spikes.
-_CLASSIFY_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qto-classify")
+_CLASSIFY_POOL_SIZE = int(os.environ.get("QTO_CLASSIFY_WORKERS", "1" if _IS_RENDER else "2"))
+_CLASSIFY_EXECUTOR = ThreadPoolExecutor(max_workers=max(1, _CLASSIFY_POOL_SIZE), thread_name_prefix="qto-classify")
 _PROGRESS_LOCK = threading.Lock()
 _LIVE_PROGRESS: dict[int, dict] = {}
 _ACTIVE_JOB_IDS: set[int] = set()

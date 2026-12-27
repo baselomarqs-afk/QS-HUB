@@ -79,7 +79,9 @@ def _extraction_page_workers() -> int:
     kc = get_key_manager().key_count()
     if os.environ.get("RENDER") in ("true", "1"):
         return min(3, kc) if kc >= 3 else (2 if kc >= 2 else 1)
-    return min(4, kc) if kc >= 3 else 1
+    if kc >= 6:
+        return min(5, kc)
+    return min(4, kc) if kc >= 3 else max(1, kc)
 
 
 def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, force_reextract: bool = False) -> Dict[str, Any]:

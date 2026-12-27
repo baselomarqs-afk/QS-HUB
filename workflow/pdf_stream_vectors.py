@@ -24,7 +24,7 @@ from typing import List, Tuple
 _IS_RENDER = os.environ.get("RENDER") in ("true", "1")
 SAFE_CDRAWINGS_BYTES = int(os.environ.get("QTO_SAFE_CDRAWINGS_BYTES", "150000"))
 MAX_STREAM_SCAN_BYTES = int(
-    os.environ.get("QTO_MAX_STREAM_SCAN_BYTES", "6000000" if _IS_RENDER else "25000000")
+    os.environ.get("QTO_MAX_STREAM_SCAN_BYTES", "6000000" if _IS_RENDER else "30000000")
 )
 
 # Segment tuple: (x1, y1, x2, y2, stroke_width_pt)
@@ -204,7 +204,7 @@ def extract_page_segments_streaming(
     - NEVER calls `page.get_drawings()`.
     """
     is_render = os.environ.get("RENDER") in ("true", "1")
-    cap = max_segments if max_segments is not None else (6500 if is_render else 22000)
+    cap = max_segments if max_segments is not None else (6500 if is_render else 50000)
     stream_bytes = _stream_total_bytes(doc, page)
     out: List[Segment] = []
 

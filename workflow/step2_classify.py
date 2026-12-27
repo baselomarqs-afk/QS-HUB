@@ -846,10 +846,13 @@ def _render_classify_thumbnail(project_cache: str, prefix: str, pidx: int, state
                 if local_idx < 0 or local_idx >= len(doc):
                     return None
                 page = doc[local_idx]
+                is_render = os.environ.get("RENDER") in ("true", "1")
                 max_dim = max(page.rect.width, page.rect.height)
-                scale = min(900.0 / max_dim, 1.2) if max_dim > 0 else 1.0
+                cap_px = 900.0 if is_render else 1400.0
+                max_sc = 1.2 if is_render else 1.8
+                scale = min(cap_px / max_dim, max_sc) if max_dim > 0 else 1.0
                 pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
-                data = pix.tobytes("jpeg", jpg_quality=72)
+                data = pix.tobytes("jpeg", jpg_quality=72 if is_render else 85)
                 del pix
         release_memory()
         return data
@@ -878,10 +881,13 @@ def _render_title_block_crop(project_cache: str, prefix: str, pidx: int, state_d
                 # Most UAE CAD title blocks sit either along the bottom strip (bottom 22%)
                 # or the right-hand vertical strip (right 22%). Cover bottom 24% full width
                 # for landscape sheets (or bottom 26% for portrait), capped to <= 1000px wide.
+                is_render = os.environ.get("RENDER") in ("true", "1")
                 clip = fitz.Rect(r.x0, r.y0 + r.height * 0.74, r.x1, r.y1)
-                scale = min(1000.0 / max(1.0, clip.width), 1.8)
+                tb_px = 1000.0 if is_render else 1600.0
+                tb_sc = 1.8 if is_render else 2.8
+                scale = min(tb_px / max(1.0, clip.width), tb_sc)
                 pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, colorspace=fitz.csRGB, alpha=False)
-                data = pix.tobytes("jpeg", jpg_quality=78)
+                data = pix.tobytes("jpeg", jpg_quality=78 if is_render else 88)
                 del pix
         release_memory()
         return data
@@ -943,9 +949,11 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
 
     is_render = os.environ.get("RENDER") in ("true", "1")
     import concurrent.futures as _cf
-    # PDF_RENDER_LOCK serializes thumbnail/title-block rendering so 3 concurrent I/O workers
-    # safely overlap Gemini HTTP waits on Render 512MB (cuts 27-page classification time 3x!).
-    workers = min(3 if is_render else 4, max(1, mgr.key_count()))
+    # PDF_RENDER_LOCK serializes thumbnail/title-block rendering while I/O workers
+    # safely overlap Gemini HTTP waits (3 on Render 512MB, up to 5 on Railway 8GB with >=6 keys).
+    kc = max(1, mgr.key_count())
+    max_w = 3 if is_render else (5 if kc >= 6 else 4)
+    workers = min(max_w, kc)
     done_cnt = 0
     total_refine = len(to_refine)
     from pdf_engine.pdf_loader import release_memory

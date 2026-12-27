@@ -139,19 +139,24 @@ def render_smart_table_crops(
                         clips.append(fitz.Rect(r.x0, r.y0, r.x1, mid_y + ph * 0.03))
                         clips.append(fitz.Rect(r.x0, mid_y - ph * 0.03, r.x1, r.y1))
 
+                is_render = os.environ.get("RENDER") in ("true", "1")
+                crop_max_px = 1200.0 if is_render else 2000.0
+                crop_max_scale = 2.5 if is_render else 3.5
+                crop_jpg_q = 84 if is_render else 92
+
                 for clip in clips[:max(1, max_crops)]:
                     max_side = max(clip.width, clip.height)
                     if max_side <= 1:
                         continue
-                    # Cap rendered crop to <= 1200px longest side (~4MB RAM max!)
-                    scale = min(1200.0 / max_side, 2.5)
+                    # High-res 2000px schedule zoom on Railway 8GB; bounded 1200px on 512MB Render
+                    scale = min(crop_max_px / max_side, crop_max_scale)
                     pix = page.get_pixmap(
                         matrix=fitz.Matrix(scale, scale),
                         clip=clip,
                         colorspace=fitz.csRGB,
                         alpha=False,
                     )
-                    jpg_bytes = pix.tobytes("jpeg", jpg_quality=84)
+                    jpg_bytes = pix.tobytes("jpeg", jpg_quality=crop_jpg_q)
                     del pix
                     if jpg_bytes:
                         crops.append(jpg_bytes)
