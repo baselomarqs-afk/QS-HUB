@@ -1,5 +1,4 @@
-*.png filter=lfs diff=lfs merge=lfs -text
-*.pdf filter=lfs diff=lfs merge=lfs -text
+# Binary assets are stored directly in Git (not Git LFS) so Railway and CI
+# receive real PNG/MP4/PDF bytes without requiring git-lfs during builds.
 *.db filter=lfs diff=lfs merge=lfs -text
 *.sqlite filter=lfs diff=lfs merge=lfs -text
-*.mp4 filter=lfs diff=lfs merge=lfs -text

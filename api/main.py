@@ -267,6 +267,7 @@ def _rate_client_ip(request: Request) -> str:
     peer = request.client.host if request.client else "unknown"
     behind_proxy = (
         os.environ.get("RENDER") in ("true", "1")
+        or bool(os.environ.get("RAILWAY_ENVIRONMENT"))
         or bool(os.environ.get("SPACE_ID"))
         or os.environ.get("TRUST_PROXY_HEADERS") == "1"
     )
