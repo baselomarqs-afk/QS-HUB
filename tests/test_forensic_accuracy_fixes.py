@@ -323,3 +323,42 @@ def test_confirm_endpoint_never_stamps_user_verified_on_untouched_none_fields(mo
     assert cad["sources"]["solid_block_height"] == "missing"
     assert cad["sources"]["neck_column_height"] == "User Verified"
     assert cad["neck_column_height"] == 1.35
+
+
+def test_key_manager_v1beta_default_7_strong_models_and_daily_rpd_handling():
+    from google import genai
+    from utils.key_manager import (
+        KeyManager, STRONG_MODELS, MODEL_DAILY_LIMITS, is_daily_quota_error,
+    )
+
+    # 1. genai.Client must default to api_version='v1beta' so preview/4th-gen models never 404 on /v1
+    c = genai.Client(api_key="DUMMY_TEST_KEY", http_options={"timeout": 15.0})
+    http_opts = getattr(c._api_client, "_http_options", None)
+    api_ver = http_opts.get("api_version") if isinstance(http_opts, dict) else getattr(http_opts, "api_version", None)
+    assert api_ver == "v1beta"
+
+    # 2. All 7 Free-Tier strong models must be active in STRONG_MODELS
+    expected_strong = {
+        "gemini-2.5-flash",
+        "gemini-3-flash-preview",
+        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
+        "gemini-helium",
+        "gemini-3.5-flash",
+        "gemini-3.6-flash",
+    }
+    assert expected_strong.issubset(set(STRONG_MODELS))
+    assert MODEL_DAILY_LIMITS["gemini-3.6-flash"] == 20
+    assert MODEL_DAILY_LIMITS["gemini-3.5-flash-lite"] == 500
+
+    # 3. Daily quota 429 (PerDay) disables combo for the day, while RPM 429 stays temporary
+    assert is_daily_quota_error("429 RESOURCE_EXHAUSTED: GenerateRequestsPerDayPerProjectPerModel-FreeTier") is True
+    assert is_daily_quota_error("429 RESOURCE_EXHAUSTED: RequestsPerMinute limit exceeded") is False
+
+    mgr = KeyManager(["k1"])
+    mgr.mark_rate_limited("k1", "gemini-3.6-flash", err_text="429 RESOURCE_EXHAUSTED: GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+    assert mgr._usage[("k1", "gemini-3.6-flash")]["permanent"] is True
+    mgr.mark_rate_limited("k1", "gemini-3.8-flash", err_text="429 RESOURCE_EXHAUSTED: PerMinute burst")
+    assert mgr._usage[("k1", "gemini-3.8-flash")]["exhausted"] is True
+    assert mgr._usage[("k1", "gemini-3.8-flash")]["permanent"] is False
+

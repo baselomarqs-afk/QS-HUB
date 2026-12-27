@@ -240,7 +240,10 @@ def run_cross_sheet_audit(
                 zero_skips += 1
                 continue
             if any(k in low for k in ("429", "503", "unavailable", "resource_exhausted", "overloaded", "quota")):
-                mgr.mark_rate_limited(api_key, model)
+                try:
+                    mgr.mark_rate_limited(api_key, model, err_text=err)
+                except TypeError:
+                    mgr.mark_rate_limited(api_key, model)
             attempts += 1
             time.sleep(0.5)
 

@@ -731,7 +731,10 @@ async def _ask_ai_with_retry(
                 continue
 
             if is_transient:
-                mgr.mark_rate_limited(current_key, current_model)
+                try:
+                    mgr.mark_rate_limited(current_key, current_model, err_text=last_err)
+                except TypeError:
+                    mgr.mark_rate_limited(current_key, current_model)
                 if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
                     mgr.mark_model_overloaded(current_model)
             consecutive_failures += 1
@@ -1493,7 +1496,10 @@ Return ONLY this JSON structure (null for not found):
                 continue
 
             if is_transient:
-                mgr.mark_rate_limited(current_key, current_model)
+                try:
+                    mgr.mark_rate_limited(current_key, current_model, err_text=last_err)
+                except TypeError:
+                    mgr.mark_rate_limited(current_key, current_model)
                 if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
                     mgr.mark_model_overloaded(current_model)
             consecutive_failures += 1

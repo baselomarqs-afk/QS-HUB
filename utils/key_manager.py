@@ -33,13 +33,22 @@ try:
             http_opts['httpx_async_client'] = httpx.AsyncClient(timeout=t_cfg, http2=False)
             
             clean_opts = {k: v for k, v in http_opts.items() if k != 'timeout'}
+            # Default to v1beta so preview & 4th-gen models (e.g. gemini-3-flash-preview,
+            # gemini-3.8-flash, gemini-4-hydrogen, gemini-helium) never 404 on /v1!
+            if not clean_opts.get('api_version'):
+                clean_opts['api_version'] = 'v1beta'
             # Disable google-genai SDK hidden exponential-backoff retries (up to 19 min on 503!).
-            # Our KeyManager immediately rotates across 20 keys & 6 models instead.
+            # Our KeyManager immediately rotates across all healthy keys & models instead.
             if no_sdk_retry is not None and 'retry_options' not in clean_opts:
                 clean_opts['retry_options'] = no_sdk_retry
-            kwargs['http_options'] = types.HttpOptions(**clean_opts)
-        elif isinstance(http_opts, types.HttpOptions):
+            if hasattr(types, "HttpOptions"):
+                kwargs['http_options'] = types.HttpOptions(**clean_opts)
+            else:
+                kwargs['http_options'] = clean_opts
+        elif hasattr(types, "HttpOptions") and isinstance(http_opts, types.HttpOptions):
             t_cfg = httpx.Timeout(connect=10.0, read=45.0, write=15.0, pool=10.0)
+            if not getattr(http_opts, 'api_version', None):
+                http_opts.api_version = 'v1beta'
             if not http_opts.httpx_client:
                 http_opts.httpx_client = httpx.Client(timeout=t_cfg, http2=False)
             if not http_opts.httpx_async_client:
@@ -57,8 +66,11 @@ except Exception:
 ROTATION_MODELS = [
     "gemini-2.5-flash",
     "gemini-3-flash-preview",
-    "gemini-2.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-helium",
     "gemini-3.5-flash",
+    "gemini-2.5-flash-lite",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-3.6-flash",
@@ -66,11 +78,15 @@ ROTATION_MODELS = [
 
 # Two-tier model routing:
 # - Classification tier allows fast `lite` models freely.
-# - Quantity & Schedule Extraction tier strictly prefers STRONG_MODELS across ALL healthy
+# - Quantity & Schedule Extraction tier strictly prefers STRONG_MODELS (all 7 Free-Tier
+#   full-capability models: 7 x 20 RPD = 140 strong requests/key/day) across ALL healthy
 #   keys with bounded backoff before ever falling back to LITE_MODELS.
 STRONG_MODELS = (
     "gemini-2.5-flash",
     "gemini-3-flash-preview",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-helium",
     "gemini-3.5-flash",
     "gemini-3.6-flash",
 )
@@ -86,16 +102,38 @@ def is_lite_model(model: Optional[str]) -> bool:
     return ("lite" in m) or (m in LITE_MODELS)
 
 # ── حدود النماذج المختلفة (RPD) ──────────────────────────────────────────────
+# Reflects verified Google AI Studio Free-Tier RPD quotas (set GEMINI_PAID_TIER=1 on paid billing).
+_PAID_TIER = os.environ.get("GEMINI_PAID_TIER", "").strip().lower() in ("1", "true", "yes")
 MODEL_DAILY_LIMITS = {
-    "gemini-2.5-flash":           1500,
-    "gemini-2.5-flash-lite":      1500,
-    "gemini-3-flash-preview":     1500,
-    "gemini-3.5-flash":           1500,
-    "gemini-3.5-flash-lite":      1500,
-    "gemini-3.1-flash-lite":      500,
-    "gemini-3.6-flash":           1500,
-    "default":                    1500,
+    "gemini-2.5-flash":           1500 if _PAID_TIER else 20,
+    "gemini-3-flash-preview":     1500 if _PAID_TIER else 20,
+    "gemini-3.8-flash":           1500 if _PAID_TIER else 20,
+    "gemini-4-hydrogen":          1500 if _PAID_TIER else 20,
+    "gemini-helium":              1500 if _PAID_TIER else 20,
+    "gemini-3.5-flash":           1500 if _PAID_TIER else 20,
+    "gemini-3.6-flash":           1500 if _PAID_TIER else 20,
+    "gemini-2.5-flash-lite":      1500 if _PAID_TIER else 20,
+    "gemini-3.5-flash-lite":      1500 if _PAID_TIER else 500,
+    "gemini-3.1-flash-lite":      1500 if _PAID_TIER else 500,
+    "default":                    1500 if _PAID_TIER else 20,
 }
+
+
+def is_daily_quota_error(err_text: str) -> bool:
+    """Detect Gemini 429 responses caused by daily (RPD) exhaustion rather than 1-min RPM burst."""
+    low = (err_text or "").lower()
+    if not any(tok in low for tok in ("429", "resource_exhausted", "quota")):
+        return False
+    return any(
+        marker in low
+        for marker in (
+            "perday",
+            "requestsperday",
+            "per_day",
+            "daily limit",
+            "dayperproject",
+        )
+    )
 
 
 def is_zero_quota_error(err_text: str) -> bool:
@@ -219,13 +257,18 @@ class KeyManager:
                 self._model_cooldown_until[model] = time.time() + cooldown_seconds
                 self._model_503_streak[model] = 0
 
-    def mark_rate_limited(self, key: str, model: str):
-        """استدعِ هذا عند استقبال 429 أو 503 — يتخطى هذه التركيبة لمدة 60 ثانية فقط."""
+    def mark_rate_limited(self, key: str, model: str, err_text: str = ""):
+        """استدعِ هذا عند استقبال 429 أو 503.
+        - إذا كان الخطأ نفاد الحصة اليومية (PerDay / RPD) يعطّل هذه التركيبة لبقية اليوم
+          حتى لا يُهدر وقت الاستخراج بإعادة المحاولة كل 60 ثانية.
+        - غير ذلك (RPM / 503 مؤقت) يتخطاها لمدة 60 ثانية فقط."""
         with self._lock:
             combo = (key, model)
             if combo in self._usage:
                 self._usage[combo]["exhausted"] = True
                 self._usage[combo]["exhausted_at"] = time.time()
+                if err_text and is_daily_quota_error(err_text):
+                    self._usage[combo]["permanent"] = True
 
     def mark_zero_quota(self, key: str, model: str):
         """Permanently disable ONLY this restricted (key, model) pair for the day when

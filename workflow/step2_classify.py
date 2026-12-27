@@ -893,7 +893,10 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = "", title_crop_bytes
                     time.sleep(0.5)
                     continue
                 if any(code in low for code in ("429", "resource_exhausted", "quota")):
-                    mgr.mark_rate_limited(api_key, current_model)
+                    try:
+                        mgr.mark_rate_limited(api_key, current_model, err_text=err)
+                    except TypeError:
+                        mgr.mark_rate_limited(api_key, current_model)
                     time.sleep(min(2.5, 0.5 * attempts_used))
                     continue
                 time.sleep(0.5)
