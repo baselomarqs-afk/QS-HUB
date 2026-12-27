@@ -12,7 +12,10 @@ scratch/
 _dev_scripts/
 _schedule_images/
 *.sqlite3
+*.sqlite
 *.db
+_arch_data.json
+_schedule_data.json
 
 # Runtime user data & cache (must never be committed — privacy + bloat)
 .qto_storage/

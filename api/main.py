@@ -216,8 +216,7 @@ def test_health():
 _DEFAULT_ALLOWED_ORIGINS = [
     "https://qshub.online",
     "https://www.qshub.online",
-    "https://villa-qto.onrender.com",
-    "https://basel0-qshub.hf.space",
+    "https://qshub-production.up.railway.app",
     "http://localhost:5173",
     "http://localhost:8000",
     "http://127.0.0.1:5173",
@@ -478,11 +477,6 @@ async def save_settings(request: Request, admin: dict = Depends(verify_admin)):
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     return {"status": "success"}
-
-@app.get("/test-html", response_class=HTMLResponse)
-def test_html():
-    print("HTML ENDPOINT HIT!")
-    return "<html><body>Hello HF Space!</body></html>"
 
 @app.get("/api/logs")
 async def get_logs(admin: dict = Depends(verify_admin)):

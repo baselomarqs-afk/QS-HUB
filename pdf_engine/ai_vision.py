@@ -88,7 +88,7 @@ def _page_to_png_bytes(page_array: np.ndarray) -> bytes:
 
 def local_fallback_takeoff(page_array: np.ndarray, floor_name: str, pixels_per_meter: float) -> Dict:
     """
-    Local OpenCV + EasyOCR fallback takeoff if AI is unavailable.
+    Local OpenCV geometric fallback takeoff if AI is unavailable.
     """
     ppm = pixels_per_meter if pixels_per_meter > 0 else 100.0  # Default scale fallback
     
@@ -134,7 +134,7 @@ def local_fallback_takeoff(page_array: np.ndarray, floor_name: str, pixels_per_m
         "doors": [],
         "windows": [],
         "floor_height_m": 3.2,
-        "notes": "Calculated locally using OpenCV/EasyOCR local algorithms (AI Offline Fallback).",
+        "notes": "Calculated locally using OpenCV geometric algorithms (AI Offline Fallback).",
         "confidence": "medium",
         "_api_success": False,
         "_local_fallback": True

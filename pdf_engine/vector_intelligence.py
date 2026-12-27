@@ -12,7 +12,6 @@ Covers:
   3. Wall geometry filtered by line-weight (dimension/grid lines dropped).
   4. A compact geometry context string to hand the vision model.
   5. Reconciliation of two independently-derived values into a confidence.
-  6. Scale from a graphical scale bar (OCR of the numbers under the bar).
 """
 from __future__ import annotations
 
@@ -177,37 +176,6 @@ def calibrate_scale_from_dimensions(page) -> Optional[dict]:
         if agree < 4 or conf < 0.6:
             return None
         return {"ratio": int(snapped), "confidence": conf, "samples": len(candidates)}
-    except Exception:
-        return None
-
-
-def scale_from_scale_bar(page_array) -> Optional[int]:
-    """OCR the numbers beneath a graphical scale bar (bottom of the sheet) and
-    derive the scale ratio. Returns a standard ratio or None. Best-effort."""
-    try:
-        import numpy as np  # noqa
-        import cv2
-        from pdf_engine.ocr_engine import extract_all_text
-        h, w = page_array.shape[:2]
-        crop = page_array[int(h * 0.82):, :]
-        texts = extract_all_text(crop, preprocess=True)
-        # a scale bar reads like "0 1 2 3 4 5 m" — find the max metre number and
-        # the horizontal extent of those number labels.
-        metre_labels = []
-        for t in texts:
-            tok = (t.get("text") or "").strip().lower().replace("m", "")
-            if re.fullmatch(r"\d{1,2}", tok):
-                metre_labels.append((int(tok), t["center_x"]))
-        if len(metre_labels) < 3:
-            return None
-        metre_labels.sort(key=lambda z: z[1])
-        real_span = metre_labels[-1][0] - metre_labels[0][0]
-        px_span = metre_labels[-1][1] - metre_labels[0][1]
-        if real_span <= 0 or px_span <= 0:
-            return None
-        # We cannot know DPI reliably here, so only use the bar to sanity-flag,
-        # not to set an absolute scale. Return None (kept for future wiring).
-        return None
     except Exception:
         return None
 

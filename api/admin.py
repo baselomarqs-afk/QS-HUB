@@ -84,43 +84,36 @@ async def get_system_stats(admin: dict = Depends(verify_admin)):
     for env in required_env:
         env_status[env] = bool(os.environ.get(env))
 
-    # 3. Cache directory check
-    cache_dir = os.path.join(ROOT, ".qto_cache")
+    # 3. Cache directory check (matches upload/classification/extraction `_qto_cache` volume)
+    cache_dir = os.path.join(ROOT, "_qto_cache")
     cache_exists = os.path.exists(cache_dir)
     cache_count = 0
     cache_size_mb = 0.0
     if cache_exists:
-        files = [f for f in os.listdir(cache_dir) if f.endswith(".json")]
-        cache_count = len(files)
-        for f in os.listdir(cache_dir):
-            fp = os.path.join(cache_dir, f)
-            if os.path.isfile(fp):
+        for walk_root, _dirs, walk_files in os.walk(cache_dir):
+            for f in walk_files:
+                cache_count += 1
+                fp = os.path.join(walk_root, f)
                 try:
                     cache_size_mb += os.path.getsize(fp) / (1024 * 1024)
-                except:
+                except OSError:
                     pass
 
-    # 4. OCR Ready Check — Primary OCR is Gemini Vision (multi-key); EasyOCR is optional local fallback
+    # 4. AI Vision OCR Check (Gemini Multi-Key Vision + PyMuPDF Vector Text)
     vision_ocr_keys = 0
     try:
         from utils.key_manager import get_key_manager
         vision_ocr_keys = get_key_manager().key_count()
     except Exception:
         pass
-    easyocr_ok = False
-    try:
-        import easyocr
-        easyocr_ok = True
-    except Exception:
-        pass
-    ocr_ok = vision_ocr_keys > 0 or easyocr_ok
+    ocr_ok = vision_ocr_keys > 0
 
     # 5. PyMuPDF Blueprint Engine Check
     pdf_ok = False
     try:
-        import fitz
+        import fitz  # noqa: F401
         pdf_ok = True
-    except:
+    except Exception:
         pass
 
     # 6. User and Project Analytics
@@ -173,7 +166,6 @@ async def get_system_stats(admin: dict = Depends(verify_admin)):
         },
         "ocr_ready": ocr_ok,
         "vision_ocr_keys": vision_ocr_keys,
-        "easyocr_installed": easyocr_ok,
         "pdf_ready": pdf_ok,
         "system_perfect": db_ok and all(env_status.values()) and ocr_ok and pdf_ok,
         "analytics": {
