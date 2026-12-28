@@ -956,6 +956,156 @@ def test_roof_slab_plot_cap_gf_underread_half_bbox_subgrade_and_gf_compound_wall
     assert col_sz["W2"] == (1.80, 1.50)
 
 
+def test_8_root_causes_walls_plumbing_subgrade_compound_2f_stack_1f_and_classification(tmp_path):
+    """Comprehensive unit tests covering all 8 general engineering root-cause fixes:
+    #1 Sub-grade B.O.F + pcc_thk & plinth_height_m solver;
+    #2A walls[fk].internal_10cm_m plumbing sync (never dropped to 0.0!);
+    #3 fitz.search_for zoomed W# mark crops on PDF;
+    #4 Balanced compound wall (plot perimeter - gate_w when no existing neighbor walls, deduplicated);
+    #5 No silent 1.25×gf_area overwrite of valid 324.32 m² roof slab + 2F floor-stack cap + reject plot bbox;
+    #6 Independent 1F area (never copies GF) & all-floor wet rooms;
+    #8 Title-block-first classification (no setting_out false positives, spaced ROOF PLAN / TIE BEAM, structural levels)."""
+    import fitz
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.project_boq_bridge import compute_all_quantities, build_inputs
+    from workflow.structural_extractors import compute_subgrade_depths_from_levels, extract_subgrade_from_pdf_text
+    from workflow.step3_extract import _render_window_mark_crops
+
+    # #1 Sub-grade: B.O.F -1.50 + 100mm PCC -> exc=1.60; plinth 0.60 + ftg 0.50 + tb 0.60 -> neck=1.00, solid=1.00
+    rx = extract_subgrade_from_pdf_text("N.G.L +0.00  PLINTH HEIGHT 600mm  BOTTOM OF FOOTING -1.50  100mm PCC")
+    assert rx["plinth_height_m"] == 0.60
+    sub = compute_subgrade_depths_from_levels({
+        **rx,
+        "footing_thickness_m": 0.50,
+        "tb_depth": 0.60,
+    })
+    assert sub["excavation_depth"] == 1.60
+    assert sub["neck_column_height"] == 1.00
+    assert sub["solid_block_height"] == 1.00
+
+    # #2A Walls 10cm plumbing: pre-existing walls.gf with internal_10cm_m=0 MUST sync real 10cm & residual
+    st_w = {
+        "extraction_results": {
+            "arch_p1_gf": {
+                "_ok": True,
+                "drawing_type": "ground_floor_plan",
+                "total_floor_area": 240.0,
+                "ext_perimeter": 64.0,
+                "int_walls_length": 62.15,
+                "int_walls_20cm_m": 48.5,
+                "int_walls_10cm_m": 0.0,
+            },
+            "arch_p2_1f": {
+                "_ok": True,
+                "drawing_type": "first_floor_plan",
+                "total_floor_area": 195.0,  # Distinct from GF 240 m²!
+                "ext_perimeter": 58.0,
+                "int_walls_20cm_m": 38.0,
+                "int_walls_10cm_m": 14.0,
+                "rooms": [
+                    {"name": "Master Bath", "length_m": 3.0, "width_m": 2.5},
+                    {"name": "Balcony", "length_m": 5.0, "width_m": 2.0},
+                ],
+            },
+            "arch_p3_2f": {
+                "_ok": True,
+                "drawing_type": "second_floor_plan",
+                "total_floor_area": 333.65,  # Over-read including open terrace (> 1.15 × 240)!
+                "ext_perimeter": 40.0,
+            },
+            "str_p1_slab2": {"_ok": True, "drawing_type": "slab_2nd", "slab_area": 110.0, "slab_thickness": 0.25},
+            "str_p2_roof": {"_ok": True, "drawing_type": "roof_slab", "slab_area": 324.32, "slab_thickness": 0.25},
+            "str_p3_fnd": {"_ok": True, "drawing_type": "foundations", "longest_length": 34.18, "longest_width": 49.15},  # Plot bbox = 1680!
+            "arch_p4_site": {
+                "_ok": True,
+                "drawing_type": "setting_out",
+                "plot_length_m": 34.18,
+                "plot_width_m": 49.15,
+                "plot_area": 1680.0,
+                "gate_opening_width_m": 5.0,
+                "has_existing_neighbor_walls": False,
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(st_w)
+    cad = st_w["confirmed_auto_data"]
+
+    # #2A: GF residual 62.15 - 48.5 = 13.65 m synced into walls.gf.internal_10cm_m, and 1F 14.0 m preserved!
+    assert cad["walls"]["gf"]["internal_10cm_m"] == 13.65
+    assert cad["walls"]["1f"]["internal_10cm_m"] == 14.0
+    res_w, _ = compute_all_quantities({
+        "structural_levels": 3,
+        "gf_area": cad["gf_area"],
+        "plot_area": cad["plot_area"],
+        "roof_slab_area": cad["roof_slab_area"],
+        "ext_perimeter": cad["ext_perimeter"],
+        "floors": cad["floors"],
+        "walls": cad["walls"],
+        "schedules": cad["schedules"],
+        "openings": cad["openings"],
+        "compound_length": cad["compound_length"],
+    })
+    assert res_w["internal_block_10_gf"] > 0.0
+    assert res_w["internal_block_10_1f"] > 0.0
+
+    # #4: Compound length derived from plot boundary minus 5m gate (166.66 - 5 = 161.66) when no neighbor exclusion
+    assert cad["compound_length"] == round(2.0 * (34.18 + 49.15) - 5.0, 2)
+    # #5a: Real 324.32 m² roof slab preserved (NOT replaced by 1.25 × gf_area!)
+    assert cad["roof_slab_area"] == 324.32
+    # #5b: 2F 333.65 m² cross-checked down to real slab_2nd = 110.0 m²!
+    assert cad["floors"]["2f"]["area"] == 110.0
+    # #5c: Plot-sized bbox flagged & rejected from inflating gf_area (gf_area stays 240.0!)
+    assert cad["gf_area"] == 240.0
+    # #6: 1F area stays independent (195.0 != 240.0) and preserves wet/balcony areas
+    assert cad["floors"]["1f"]["area"] == 195.0
+    assert cad["floors"]["1f"]["wet_area"] == 7.5
+    assert cad["floors"]["1f"]["balcony_area"] == 10.0
+
+    # #3: fitz.search_for zoomed W# mark crop renders cleanly on a vector PDF
+    pdf_p = tmp_path / "win_detail.pdf"
+    doc = fitz.open()
+    pg = doc.new_page(width=842, height=595)
+    pg.insert_text((120, 200), "W1  1500 x 2400 mm", fontsize=12)
+    pg.insert_text((420, 220), "W2  1800 x 2100 mm", fontsize=12)
+    doc.save(str(pdf_p))
+    doc.close()
+    crops = _render_window_mark_crops(str(pdf_p), 0, ["W1", "W2"], max_crops=2)
+    assert len(crops) >= 1 and crops[0][:2] == b"\xff\xd8"
+
+    # #8a: Elevation sheet mentioning "SETTING OUT" in body notes -> MUST stay elevations (NOT setting_out!)
+    elev_res = _classify_single(
+        "SEE SETTING OUT PLAN FOR GATE LEVEL\nF.F.L +0.60\nF.F.L +4.20\nF.F.L +7.80",
+        "architectural",
+        title_block_text="DRAWING TITLE: FRONT & REAR ELEVATIONS\nSHEET: A-06",
+    )
+    assert elev_res["detected_type"] == "elevations"
+
+    # #8b: Spaced AutoCAD title-block 'R O O F  P L A N' & 'T I E  B E A M  L A Y O U T' -> NOT unknown!
+    roof_tb = _classify_single(
+        "PARAPET +9.20",
+        "architectural",
+        title_block_text="DRAWING TITLE: R O O F   P L A N\nSHEET: A-05",
+    )
+    assert roof_tb["detected_type"] == "roof_floor_plan"
+
+    tb_str = _classify_single(
+        "TB1 300x600",
+        "structural",
+        title_block_text="DRAWING TITLE: T I E   B E A M   L A Y O U T\nSHEET: S-02",
+    )
+    assert tb_str["detected_type"] == "tie_beam"
+
+    # #8c: Structural level disambiguation strictly from Title Block (body mentions ROOF SLAB, TB says FIRST FLOOR SLAB!)
+    s1_res = _classify_single(
+        "NOTE: COLUMNS CONTINUE TO ROOF SLAB ABOVE\nB1 200x600",
+        "structural",
+        title_block_text="DRAWING TITLE: FIRST FLOOR SLAB LAYOUT\nSHEET: S-04",
+    )
+    assert s1_res["detected_type"] == "slab_1st"
+
+
+
 
 
 

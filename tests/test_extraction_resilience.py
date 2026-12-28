@@ -1624,11 +1624,11 @@ def test_ten_villa_benchmark_real_measurements_wet_rooms_roof_cols_beams_and_no_
     b1 = cad["schedules"]["slab_1st"]["beams"][0]
     assert b1["width"] == 0.25 and b1["depth"] == 0.65 and b1["length"] == 42.0
 
-    # Setting out plot dimensions yield exact plot_area (750), while compound_length is NOT
-    # fabricated as 2*(L+W) when no drawn compound wall length was extracted!
+    # Setting out plot dimensions yield exact plot_area (750) and balanced compound_length (110)
+    # flagged clearly for Step 4 verification when no existing neighbor wall exclusion is present!
     assert cad["plot_area"] == 750.0
-    assert cad["compound_length"] == 0.0
-    assert cad["sources"]["compound_length"] == "missing"
+    assert cad["compound_length"] == 110.0
+    assert cad["sources"]["compound_length"] == "Plot Boundary Perimeter (Verify)"
     assert "compound_length" in cad["field_warnings"]
 
     # Missing doors/windows are NOT fabricated as GF/25 or 8% — explicitly flagged!

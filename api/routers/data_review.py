@@ -605,12 +605,23 @@ def reconstruct_project_inputs(state_data: dict):
                     floors[fk]["wet_perimeter"] = page_wet_perim
                 if page_balc_area > float(floors[fk].get("balcony_area") or 0.0):
                     floors[fk]["balcony_area"] = page_balc_area
+            p_tot = float(page.get("int_walls_total_m") or page.get("int_walls_length") or 0.0)
+            p_10 = float(page.get("int_walls_10cm_m") or 0.0)
+            p_20 = float(page.get("int_walls_20cm_m") or 0.0)
             if fk not in walls or not walls[fk].get("internal_total_m"):
                 walls[fk] = {
-                    "internal_total_m": page.get("int_walls_length") or 0.0,
-                    "internal_10cm_m": page.get("int_walls_10cm_m") or 0.0,
-                    "internal_20cm_m": page.get("int_walls_20cm_m") or 0.0,
+                    "internal_total_m": p_tot or round(p_10 + p_20, 2),
+                    "internal_10cm_m": p_10,
+                    "internal_20cm_m": p_20,
                 }
+            else:
+                # Never drop extracted 10cm/20cm wall lengths when merging multi-page floor plans!
+                if p_10 > 0 and float(walls[fk].get("internal_10cm_m") or 0.0) <= 0.0:
+                    walls[fk]["internal_10cm_m"] = p_10
+                if p_20 > 0 and float(walls[fk].get("internal_20cm_m") or 0.0) <= 0.0:
+                    walls[fk]["internal_20cm_m"] = p_20
+                if p_tot > float(walls[fk].get("internal_total_m") or 0.0):
+                    walls[fk]["internal_total_m"] = p_tot
                 
     confirmed["floors"] = floors
     confirmed["walls"] = walls
@@ -842,6 +853,23 @@ def reconstruct_project_inputs(state_data: dict):
                             w_fk["internal_total_m"] = round(tot_iw, 2)
                 else:
                     _wall_any_missing = True
+            elif not confirmed.get("walls_user_verified"):
+                # Fix #2A plumbing: ALWAYS sync extracted per-floor 10cm & 20cm values into walls[fk]
+                # so project_boq_bridge.py NEVER drops extracted int_walls_10cm_m to 0.0!
+                w_fk = walls.setdefault(fk, {"internal_total_m": 0.0, "internal_10cm_m": 0.0, "internal_20cm_m": 0.0})
+                if val_10 > 0 and float(w_fk.get("internal_10cm_m") or 0.0) <= 0.0:
+                    w_fk["internal_10cm_m"] = round(val_10, 2)
+                if val_20 > 0 and float(w_fk.get("internal_20cm_m") or 0.0) <= 0.0:
+                    w_fk["internal_20cm_m"] = round(val_20, 2)
+                # If total > 20cm and 10cm was missing on walls[fk], infer missing residual cleanly
+                _wt = float(w_fk.get("internal_total_m") or 0.0)
+                _w20 = float(w_fk.get("internal_20cm_m") or 0.0)
+                _w10 = float(w_fk.get("internal_10cm_m") or 0.0)
+                if _w10 <= 0.0 and val_10 <= 0.0 and _wt > _w20 + 1.0 and _w20 > 0:
+                    _res10 = round(_wt - _w20, 2)
+                    w_fk["internal_10cm_m"] = _res10
+                    val_10 = _res10
+                w_fk["internal_total_m"] = round(max(_wt, float(w_fk.get("internal_10cm_m") or 0.0) + float(w_fk.get("internal_20cm_m") or 0.0)), 2)
             _record_origin("int_walls_20cm_m", page_key, page)
             _record_origin("int_walls_10cm_m", page_key, page)
 
@@ -947,7 +975,7 @@ def reconstruct_project_inputs(state_data: dict):
     field_warnings: dict[str, str] = {}
 
     # Normalize Plot Area from sq.ft -> m² FIRST so plot_area serves as a reliable physical upper bound
-    # for gf_area cross-checks! (UAE site plans often print 3,000-10,000 sq.ft = 280-930 m².)
+    # for gf_area & bbox cross-checks! (UAE site plans often print 3,000-10,000 sq.ft = 280-930 m².)
     _pa_pre = float(confirmed.get("plot_area") or 0.0)
     _ga_pre = float(confirmed.get("gf_area") or 0.0)
     if _pa_pre > 2200.0 and _ga_pre > 0 and (_pa_pre / _ga_pre) > 9.0 and sources.get("plot_area") != "User Verified":
@@ -955,6 +983,35 @@ def reconstruct_project_inputs(state_data: dict):
         sources["plot_area"] = "AI OCR (Converted sq.ft → m²)"
     _plot_cap = float(confirmed.get("plot_area") or 0.0)
     _max_sane_floor = min(_plot_cap, 1500.0) if _plot_cap >= 120.0 else 1500.0
+
+    # Fix #5c: Reject plot-boundary dimensions accidentally read as building longest_length/width
+    # (e.g. 34.18 × 49.15 = 1680 m² when plot_area ≈ 1680 m² and villa has setbacks / gf_area ≈ 320 m²!).
+    _bbox_is_plot = bool(
+        (_plot_cap >= 120.0 and _bbox >= _plot_cap * 0.88 and (_ga_pre <= 0 or _ga_pre < _plot_cap * 0.72))
+        or (_ga_pre >= 100.0 and _bbox > max(_ga_pre * 2.4, 700.0))
+    )
+    if _bbox_is_plot and sources.get("longest_length") != "User Verified":
+        # Prefer structural foundation/slab dimensions if any non-plot bbox was extracted; else clear broken plot bbox
+        _alt_ll, _alt_lw = 0.0, 0.0
+        for _pk_b, _pg_b in _ordered_pages:
+            _cll = float(_pg_b.get("longest_length") or _pg_b.get("overall_length_m") or 0)
+            _clw = float(_pg_b.get("longest_width") or _pg_b.get("overall_width_m") or 0)
+            _cb = _cll * _clw
+            if _cll >= 7.5 and _clw >= 7.5 and _cb < (_plot_cap * 0.82 if _plot_cap >= 120.0 else 900.0):
+                _alt_ll, _alt_lw = _cll, _clw
+                break
+        if _alt_ll > 0 and _alt_lw > 0:
+            confirmed["longest_length"] = round(_alt_ll, 2)
+            confirmed["longest_width"] = round(_alt_lw, 2)
+            _ll, _lw, _bbox = _alt_ll, _alt_lw, _alt_ll * _alt_lw
+            sources["longest_length"] = "Cross-Checked (Rejected Plot Boundary)"
+            sources["longest_width"] = "Cross-Checked (Rejected Plot Boundary)"
+        else:
+            field_warnings["longest_length"] = (
+                f"Extracted footprint ({_ll:.1f}×{_lw:.1f} m = {_bbox:.0f} m²) matched the outer plot boundary "
+                f"rather than the villa building walls — please verify."
+            )
+            _bbox = 0.0  # Do not let a plot-sized bbox distort gf_area or roof checks!
 
     # General Ground-Floor Area (gf_area) Cross-Check Guard:
     # 1. A villa's gf_area can NEVER exceed its plot_area (when plot_area > 0).
@@ -1011,18 +1068,14 @@ def reconstruct_project_inputs(state_data: dict):
             f"cross-checked to {_healed_gf:.1f} m²; please verify."
         )
     elif sources.get("gf_area") != "User Verified":
-        # Under-read gf_area check (general rule):
-        # Trigger when:
-        # (a) broken < 100 m² read (e.g. single room 32.99 m²), OR
-        # (b) gf_area / bbox < 0.55 with valid bbox <= plot_area (e.g. 107.87 m² vs 220 m² footprint!), OR
-        # (c) gf_area < 0.65 × valid structural slab/floor peers (strictly <= plot_area).
-        _bbox_valid_vs_plot = bool(_bbox >= 120.0 and _bbox <= 900.0 and (_plot_cap <= 0 or _bbox <= _plot_cap))
+        # Under-read gf_area check (Fix #5a — NEVER substitute silent bbox×0.85 over valid extracted
+        # floor/slab areas! Always prioritize real extracted structural slabs / peer floors first):
+        _bbox_valid_vs_plot = bool(_bbox >= 120.0 and _bbox <= 900.0 and (_plot_cap <= 0 or _bbox <= _plot_cap * 0.88))
         _gf_half_bbox = bool(_cur_gf > 0 and _bbox_valid_vs_plot and (_cur_gf / _bbox) < 0.55)
         _peers_for_heal = list(_slab_floor_peers)
-        if (_cur_gf < 100.0 or _gf_half_bbox) and _bbox_valid_vs_plot and 100.0 <= (_bbox * 0.85) <= _max_sane_floor:
-            # Prefer valid floor/slab peers consistent with bbox; include bbox*0.85 when peers absent or smaller
-            _consistent_peers = [a for a in _slab_floor_peers if a >= _bbox * 0.55]
-            _peers_for_heal = _consistent_peers if _consistent_peers else [round(_bbox * 0.85, 2)]
+        # Only use bbox×0.85 when NO real floor/slab peers exist AND gf_area is severely broken (<100 or <0.55×bbox)
+        if (_cur_gf < 100.0 or _gf_half_bbox) and not _peers_for_heal and _bbox_valid_vs_plot and 100.0 <= (_bbox * 0.85) <= _max_sane_floor:
+            _peers_for_heal = [round(_bbox * 0.85, 2)]
         if _peers_for_heal:
             _peers_for_heal.sort()
             _peer_ref = round(_peers_for_heal[len(_peers_for_heal) // 2], 2)
@@ -1061,11 +1114,31 @@ def reconstruct_project_inputs(state_data: dict):
                     sources["ext_perimeter"] = "Cross-Checked vs Footprint (Verify)"
                     field_warnings["ext_perimeter"] = f"Perimeter healed from {_cur_ep:.1f} m to {_new_ep:.1f} m; please verify."
 
-    # General Roof Slab Area Plot-Cap & Main-Roof Selection (runs AFTER plot_area, gf_area & 1F settle):
-    # - Reject any roof candidate > plot_area (when plot_area >= 120 m²) OR > 1.25 * max(valid gf, valid 1f).
-    # - Among realistic candidates, select the LARGEST main-roof slab (rejecting stairhead stubs < 45 m²
-    #   or < 35% of main floor when a larger realistic candidate exists).
-    # - NEVER overwrite an existing valid roof_slab_area with None/0.0!
+    # Fix #5b: Physical Floor-Stack Check for 2F / Penthouse (never let an open-terrace 2F sheet
+    # exceed 1.15 × max(gf_area, 1f_area) and blow up dry flooring, external blockwork, and slabs!):
+    _f2_obj = (confirmed.get("floors") or {}).get("2f")
+    _gf_f1_max = max(
+        float(confirmed.get("gf_area") or 0),
+        float((confirmed.get("floors") or {}).get("1f", {}).get("area") or 0),
+        float((confirmed.get("schedules") or {}).get("slab_1st", {}).get("slab_area") or 0),
+    )
+    if isinstance(_f2_obj, dict) and not _f2_obj.get("is_stair_room") and _gf_f1_max >= 100.0:
+        _f2_raw = float(_f2_obj.get("area") or 0)
+        if _f2_raw > _gf_f1_max * 1.15:
+            _s2_real = float((confirmed.get("schedules") or {}).get("slab_2nd", {}).get("slab_area") or 0)
+            if 20.0 <= _s2_real <= _gf_f1_max * 1.15:
+                _f2_obj["area"] = round(_s2_real, 2)
+                sources["2f_area"] = "Cross-Checked vs Slab 2F (Verify)"
+            else:
+                _f2_obj["area"] = round(_gf_f1_max, 2)
+                sources["2f_area"] = "Floor-Stack Cap vs GF/1F (Verify)"
+            field_warnings["2f_area"] = (
+                f"2F/Penthouse area ({_f2_raw:.1f} m²) exceeded 1.15× main floor ({_gf_f1_max:.1f} m² — likely included open roof terrace) — "
+                f"adjusted to {_f2_obj['area']:.1f} m²; please verify."
+            )
+
+    # General Roof Slab Area Plot-Cap & Main-Roof Selection (Fix #5a — NEVER overwrite a valid
+    # extracted structural roof slab with a fabricated 1.25×gf_area cap!):
     _main_floor_ref = max(
         float(confirmed.get("gf_area") or 0),
         float((confirmed.get("floors") or {}).get("1f", {}).get("area") or 0),
@@ -1075,7 +1148,7 @@ def reconstruct_project_inputs(state_data: dict):
     if _plot_cap >= 120.0:
         _roof_bounds.append(_plot_cap)
     if _main_floor_ref >= 100.0:
-        _roof_bounds.append(round(_main_floor_ref * 1.25, 2))
+        _roof_bounds.append(round(_main_floor_ref * 1.45, 2))
     _roof_upper_cap = min(_roof_bounds)
 
     if sources.get("roof_slab_area") != "User Verified":
@@ -1096,13 +1169,14 @@ def reconstruct_project_inputs(state_data: dict):
             elif "roof_slab_area" not in sources:
                 sources["roof_slab_area"] = "AI OCR"
         elif _all_rc and _prev_ra <= 0:
-            # Every roof candidate exceeded plot/footprint cap -> pick smallest over-cap candidate capped cleanly & warn
+            # Every roof candidate exceeded plot/footprint cap -> pick smallest candidate capped to plot_cap/main_floor (never fabricate 1.25×!)
             _over_val = min(c[0] for c in _all_rc)
-            confirmed["roof_slab_area"] = round(_roof_upper_cap, 2)
+            _safe_cap = round(min(_plot_cap, _main_floor_ref) if (_plot_cap >= 120.0 and _main_floor_ref >= 100.0) else _roof_upper_cap, 2)
+            confirmed["roof_slab_area"] = _safe_cap
             sources["roof_slab_area"] = "Capped vs Plot/Footprint (Verify)"
             field_warnings["roof_slab_area"] = (
                 f"Extracted roof slab area ({_over_val:.1f} m²) exceeded plot/footprint limit ({_roof_upper_cap:.1f} m²) — "
-                f"capped to {_roof_upper_cap:.1f} m²; please verify."
+                f"adjusted to {_safe_cap:.1f} m²; please verify."
             )
 
     _rs_now = float(confirmed.get("roof_slab_area") or 0)
@@ -1216,16 +1290,34 @@ def reconstruct_project_inputs(state_data: dict):
 
     # Advanced CV Extractor & QS Heuristics Fallbacks
     
-    # 1. Plot area from setting-out dimensions (never fabricate compound_length as 2*(L+W)!)
-    if not confirmed.get("plot_area") or confirmed.get("plot_area") == 0.0:
-        for page_key, page in ext_res.items():
-            if page.get("drawing_type") == "setting_out" or page.get("detected_type") == "setting_out":
-                pl = float(page.get("plot_length") or page.get("plot_length_m") or 0.0)
-                pw = float(page.get("plot_width") or page.get("plot_width_m") or 0.0)
-                if pl > 5.0 and pw > 5.0:
-                    confirmed["plot_area"] = round(pl * pw, 2)
-                    sources["plot_area"] = "Setting Out Plot Dimensions"
-                    break
+    # 1. Plot area & balanced compound wall recovery (Fix #4):
+    # - Deduplicate across sheets (setting_out authoritative over ground_floor_plan — never sum!).
+    # - If no explicit compound_length was extracted AND the setting_out sheet has real plot
+    #   dimensions WITHOUT "existing neighbor wall" exclusions, derive plot_perimeter - gate_width
+    #   and flag clearly for Step 4 verification!
+    for page_key, page in ext_res.items():
+        if page.get("drawing_type") == "setting_out" or page.get("detected_type") == "setting_out":
+            pl = float(page.get("plot_length") or page.get("plot_length_m") or 0.0)
+            pw = float(page.get("plot_width") or page.get("plot_width_m") or 0.0)
+            if (not confirmed.get("plot_area") or confirmed.get("plot_area") == 0.0) and pl > 5.0 and pw > 5.0:
+                confirmed["plot_area"] = round(pl * pw, 2)
+                sources["plot_area"] = "Setting Out Plot Dimensions"
+            if (not confirmed.get("compound_length") or confirmed.get("compound_length") == 0.0) and pl > 5.0 and pw > 5.0:
+                if not page.get("has_existing_neighbor_walls"):
+                    gate_w = float(page.get("gate_opening_width_m") or 0.0)
+                    if not (0.0 <= gate_w <= 12.0):
+                        gate_w = 0.0
+                    perim_net = round(max(0.0, 2.0 * (pl + pw) - gate_w), 2)
+                    if perim_net > 10.0:
+                        confirmed["compound_length"] = perim_net
+                        confirmed["compound_length_is_estimated"] = True
+                        sources["compound_length"] = "Plot Boundary Perimeter (Verify)"
+                        field_warnings["compound_length"] = (
+                            f"Compound wall length derived from drawn plot boundary ({pl:.1f}×{pw:.1f} m"
+                            + (f" minus {gate_w:.1f} m gate" if gate_w > 0 else "")
+                            + ") — verify if any side is an existing neighbor wall."
+                        )
+            break
     if not confirmed.get("compound_length") or confirmed.get("compound_length") == 0.0:
         confirmed["compound_length"] = 0.0
         confirmed["compound_length_is_estimated"] = True

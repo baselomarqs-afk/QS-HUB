@@ -494,48 +494,69 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
     except Exception as _ce:
         print(f"Error counting per-floor columns with PyMuPDF: {_ce}")
 
-    # Also cross-count column schedule marks (when AI returned count=1 for every column type!)
-    # against ANY column layout / foundation / slab layout pages in the structural PDF.
+    # Also cross-count column schedule marks (when AI returned count=1 for every column type
+    # or omitted Qty!) across ALL column layout / foundation pages using normalized marks (`C-01` == `C1`).
     col_layout_pages = [
         p for p in ready
-        if p["pdf"] == "structural" and p["detected_type"] in ("column_layout", "ground_columns", "columns_1f", "columns_2f", "columns_roof", "foundations")
+        if p["pdf"] == "structural" and p["detected_type"] in ("column_layout", "neck_columns", "ground_columns", "columns_1f", "columns_2f", "columns_roof", "foundations")
     ]
     if col_layout_pages:
-        from _pdf_utils import count_token_in_page
+        import fitz as _fitz_col
         for k, data in results.items():
             if data.get("drawing_type") in ("upper_columns", "column_schedule"):
                 cols = data.get("columns") or []
-                all_marks = [str(c.get("mark", "")).strip().upper() for c in cols if c.get("mark")]
-                if not all_marks:
+                norm_cols = {normalize_mark(str(c.get("mark", "")).strip()): c for c in cols if c.get("mark")}
+                if not norm_cols:
                     continue
                 all_unit_counts = all(
                     max(int(c.get("count_gf") or 0), int(c.get("count_1f") or 0), int(c.get("count") or 0)) <= 1
                     for c in cols
                 )
-                layout_targets = [p for p in col_layout_pages if p["detected_type"] == "column_layout"] or col_layout_pages[:2]
-                for lp in layout_targets:
+                for lp in col_layout_pages:
                     pdf_idx = lp["page_index"]
-                    str_pdf_path, internal_idx = _resolve_pdf_page("str", pdf_idx)
-                    if str_pdf_path and os.path.exists(str_pdf_path):
-                        try:
-                            counts = count_token_in_page(str_pdf_path, internal_idx, all_marks)
-                            if sum(counts.values()) >= max(3, len(all_marks)):
-                                for c in cols:
-                                    m = str(c.get("mark", "")).strip().upper()
-                                    if m in counts and counts[m] > 0:
-                                        if all_unit_counts or int(c.get("count_gf") or 0) <= 1:
-                                            c["count_gf"] = counts[m]
-                                        if all_unit_counts or int(c.get("count_1f") or 0) <= 1:
-                                            c["count_1f"] = counts[m]
-                                        if lp["detected_type"] == "columns_2f":
-                                            c["count_2f"] = counts[m]
-                                        if lp["detected_type"] == "columns_roof":
-                                            c["count_roof"] = counts[m]
-                                        c["count_source"] = "column_layout_fitz"
-                        except Exception as ex:
-                            print(f"Error counting columns with PyMuPDF: {ex}")
-                        finally:
-                            _release_memory()
+                    str_pdf_path, internal_idx = _resolve_pdf_page("str", int(pdf_idx))
+                    if not (str_pdf_path and os.path.exists(str_pdf_path)):
+                        continue
+                    try:
+                        with _fitz_col.open(str_pdf_path) as _cdoc:
+                            if internal_idx >= len(_cdoc):
+                                continue
+                            _cpg = _cdoc[internal_idx]
+                            _cph, _cpw = _cpg.rect.height, _cpg.rect.width
+                            plan_c: dict[str, int] = {}
+                            tot_c: dict[str, int] = {}
+                            for _w in _cpg.get_text("words"):
+                                ntok = normalize_mark(str(_w[4] or "").strip().rstrip("*#,:;"))
+                                if ntok in norm_cols:
+                                    tot_c[ntok] = tot_c.get(ntok, 0) + 1
+                                    if ((_w[1] + _w[3]) / 2.0) < _cph * 0.76 and ((_w[0] + _w[2]) / 2.0) < _cpw * 0.80:
+                                        plan_c[ntok] = plan_c.get(ntok, 0) + 1
+                        counts = plan_c if sum(plan_c.values()) >= max(3, len(norm_cols)) else {
+                            mk: max(1, cnt - 1) if cnt > 1 else cnt for mk, cnt in tot_c.items()
+                        }
+                        if sum(counts.values()) >= max(3, len(norm_cols)):
+                            ltype = lp["detected_type"]
+                            for nmk, c in norm_cols.items():
+                                cnt_v = int(counts.get(nmk) or 0)
+                                if cnt_v <= 0:
+                                    continue
+                                if ltype == "neck_columns" and (all_unit_counts or int(c.get("count_neck") or 0) <= 1):
+                                    c["count_neck"] = cnt_v
+                                elif ltype in ("ground_columns", "column_layout", "foundations") and (all_unit_counts or int(c.get("count_gf") or 0) <= 1):
+                                    c["count_gf"] = cnt_v
+                                    if ltype in ("column_layout", "foundations") and (all_unit_counts or int(c.get("count_1f") or 0) <= 1):
+                                        c["count_1f"] = cnt_v
+                                elif ltype == "columns_1f" and (all_unit_counts or int(c.get("count_1f") or 0) <= 1):
+                                    c["count_1f"] = cnt_v
+                                elif ltype == "columns_2f" and (all_unit_counts or int(c.get("count_2f") or 0) <= 1):
+                                    c["count_2f"] = cnt_v
+                                elif ltype == "columns_roof" and (all_unit_counts or int(c.get("count_roof") or 0) <= 1):
+                                    c["count_roof"] = cnt_v
+                                c["count_source"] = "column_layout_fitz"
+                    except Exception as ex:
+                        print(f"Error counting columns with PyMuPDF: {ex}")
+                    finally:
+                        _release_memory()
 
     # Cross-check footing mark counts (F1, F2, CF1...) on foundations layout PDF pages using
     # normalized marks (so F-01 == F1). Runs whenever ANY footing mark has count <= 1 OR
@@ -625,7 +646,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
         if not isinstance(_rv, dict) or not _rv.get("_ok"):
             continue
         for _lk in (
-            "ffl_m", "ngl_m", "top_of_tie_beam_m", "bottom_of_tie_beam_m", "tb_depth",
+            "ffl_m", "ngl_m", "plinth_height_m", "top_of_tie_beam_m", "bottom_of_tie_beam_m", "tb_depth",
             "top_of_footing_m", "bottom_of_footing_m", "top_of_pcc_m", "bottom_of_pcc_m",
             "pcc_thickness_m", "pcc_thickness",
             "excavation_depth", "neck_column_height", "solid_block_height", "solid_block_subgrade_height",
@@ -650,7 +671,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
         _scan_pages = list(ready) + [
             p for p in classified
             if p.get("detected_type") == "unknown"
-            and any(kw in str(p.get("text_preview") or "").upper() for kw in ("FOOTING", "FOUNDING", "EXCAVATION", "TIE BEAM", "N.G.L", "NGL", "PARAPET", "SECTION", "P.C.C", "PCC", "BLINDING"))
+            and any(kw in str(p.get("text_preview") or "").upper() for kw in ("FOOTING", "FOUNDING", "EXCAVATION", "TIE BEAM", "N.G.L", "NGL", "F.F.L", "FFL", "PLINTH", "T.O.F", "B.O.F", "PARAPET", "SECTION", "P.C.C", "PCC", "BLINDING"))
         ]
         _target_rk = next(
             (k for k, v in results.items() if isinstance(v, dict) and v.get("_ok") and (v.get("drawing_type") or v.get("detected_type")) in ("foundations", "tie_beam", "sections", "elevations")),
@@ -808,11 +829,28 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             for w in _cur_wins_list
             if (w.get("mark") and (float(w.get("width_m") or 0) <= 0 or float(w.get("height_m") or 0) <= 0))
         ]
-        _win_prio = ("schedules", "window_schedule", "arch_windows", "elevations", "ground_floor_plan", "first_floor_plan", "second_floor_plan")
-        _win_cands = sorted(
-            [p for p in ready if p.get("pdf") == "architectural" and p.get("detected_type") in _win_prio],
-            key=lambda p: (_win_prio.index(p["detected_type"]), int(p.get("page_index", 0))),
-        )
+        _win_prio = ("schedules", "window_schedule", "arch_windows", "unknown", "elevations", "ground_floor_plan", "first_floor_plan", "second_floor_plan")
+        # Include ANY architectural sheet (including `unknown` detail sheets!) whose PDF text contains
+        # window marks (`W1`, `W2`, `CW1`, `DW1`, `WINDOW`, `ALUMINIUM`) so window elevation/detail sheets
+        # are NEVER excluded from W×H size recovery!
+        _win_token_re = re.compile(r"\b(?:W[\-\s]?0*[1-9]\d?|CW[\-\s]?0*[1-9]\d?|DW[\-\s]?0*[1-9]\d?|SW[\-\s]?0*[1-9]\d?|WINDOW|ALUMINI?UM|GLAZING)\b", re.IGNORECASE)
+        _win_cands = []
+        _seen_w_idx = set()
+        for p in list(ready) + [cp for cp in classified if cp.get("pdf") == "architectural" and cp.get("detected_type") == "unknown"]:
+            if p.get("pdf") != "architectural":
+                continue
+            dt_w = p.get("detected_type") or "unknown"
+            w_idx_c = int(p.get("page_index", 0))
+            if w_idx_c in _seen_w_idx or dt_w not in _win_prio:
+                continue
+            if dt_w == "unknown":
+                w_pdf_u, w_ii_u = _resolve_pdf_page("arch", w_idx_c)
+                txt_u = _read_full_pdf_page_text(w_pdf_u, w_ii_u, arch_texts[w_idx_c] if w_idx_c < len(arch_texts) else "")
+                if not txt_u or not _win_token_re.search(txt_u):
+                    continue
+            _seen_w_idx.add(w_idx_c)
+            _win_cands.append(p)
+        _win_cands.sort(key=lambda p: (_win_prio.index(p.get("detected_type") or "unknown"), int(p.get("page_index", 0))))
         _recovered_sizes: dict[str, tuple[float, float]] = {}
         _cand_texts: dict[int, str] = {}
 

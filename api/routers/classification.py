@@ -138,12 +138,20 @@ def execute_project_classification(project_id: int, user_id: int, progress_cb=No
 
     str_boundaries = state_data.get("str_boundaries") or []
     str_texts = []
+    str_title_blocks = []
     for b in str_boundaries:
         pdf_p = os.path.join(project_cache, b.get("pdf_path", ""))
         if os.path.exists(pdf_p):
-            str_texts.extend(extract_page_text(pdf_p))
+            p_texts = extract_page_text(pdf_p)
+            str_texts.extend(p_texts)
+            tb_texts = extract_title_block_texts(pdf_p)
+            if len(tb_texts) == len(p_texts):
+                str_title_blocks.extend(tb_texts)
+            else:
+                str_title_blocks.extend([""] * len(p_texts))
     if not str_texts:
         str_texts = state_data.get("str_texts") or []
+        str_title_blocks = []
 
     arch_boundaries = state_data.get("arch_boundaries") or []
     arch_texts = []
@@ -165,7 +173,8 @@ def execute_project_classification(project_id: int, user_id: int, progress_cb=No
     classified = []
 
     for i, txt in enumerate(str_texts):
-        cls_info = _classify_single(txt, "structural")
+        tb_txt = str_title_blocks[i] if i < len(str_title_blocks) else None
+        cls_info = _classify_single(txt, "structural", title_block_text=tb_txt)
         entry = {
             "pdf": "structural",
             "page_index": i,

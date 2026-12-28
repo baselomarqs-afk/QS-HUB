@@ -360,13 +360,65 @@ def _is_non_takeoff_sheet(raw_text: str, clean_text: str, pdf_type: str) -> tupl
     return False, ""
 
 
-def _classify_structural(raw_text: str, clean_text: str) -> dict:
-    """High-precision deterministic classifier for UAE structural PDF pages."""
-    is_skip, reason = _is_non_takeoff_sheet(raw_text, clean_text, "structural")
+def _classify_structural(raw_text: str, clean_text: str, title_block_text: str | None = None) -> dict:
+    """High-precision deterministic classifier for UAE structural PDF pages.
+    Uses normalized Title Block text first (collapsing spaced/vertical AutoCAD titles like
+    'R O O F  S L A B' or 'T I E  B E A M') to disambiguate structural levels strictly from
+    the sheet title rather than incidental cross-references in body notes."""
+    tb_up = _normalize_title_block_text(title_block_text) if title_block_text else ""
+    body_up = _normalize_title_block_text(clean_text) if clean_text else ""
+    combined_raw = (raw_text or "") + ("\n" + tb_up if tb_up else "")
+    combined_clean = (body_up or "") + ("\n" + tb_up if tb_up else "")
+    is_skip, reason = _is_non_takeoff_sheet(combined_raw, combined_clean, "structural")
     if is_skip:
         return {"detected_type": "unknown", "confidence": "high", "items": [], "reason": reason}
 
-    up = clean_text.upper()
+    # Prefer Title Block text for level & sheet-type disambiguation when it contains an explicit
+    # structural drawing title; fall back to full normalized page text when title block is empty/generic.
+    def _match_str(pattern: str) -> bool:
+        if tb_up and _has_kw(tb_up, pattern):
+            return True
+        return False
+
+    up = combined_clean
+    # Check title block FIRST for strict structural level/type identification (Fix #8b & #8c):
+    if tb_up:
+        # 1. Title-block Staircase
+        if _match_str(r"\b(?:STAIR\s*CASE|STAIRS?\s+(?:DET(?:AILS?|IALS?)|LAYOUT|SECTION|PLAN|RFT|REINFORCEMENT)|STAIR\s+(?:SECTION|DET(?:AILS?|IALS?)|LAYOUT|PLAN|FLIGHT|WAIST))\b") and not _match_str(r"\b(?:SLAB|FOOTING|FOUNDATION|TIE\s+BEAM)\b"):
+            return {"detected_type": "staircase", "confidence": "high", "items": PAGE_ITEMS_MAP["staircase"]["extract_items"]}
+        # 2. Title-block Column Level Disambiguation (neck / ground / 1f / 2f / roof / schedule)
+        _tb_col = _match_str(r"\b(?:COLUMN\s+AXIS\s+LAYOUT|COLUMNS?\s+(?:LAYOUT|LOCATION|PLAN|SCHEDULE|DETAIL(?:S)?)|(?:GROUND|1ST|FIRST|2ND|SECOND|ROOF|NECK)\s+(?:FLOOR\s+)?COLUMNS?|COL\.?\s*SCH\.?|UP\s*TO\s+TIE\s+BEAM|FOUNDATION\s+TO\s+TIE\s+BEAM)\b")
+        if _tb_col:
+            if _match_str(r"\b(?:UP\s*TO\s+TIE\s+BEAM|FOUNDATION\s+TO\s+TIE\s+BEAM|NECK\s+COL\w*)\b"):
+                best_c = "neck_columns"
+            elif _match_str(r"\b(?:TIE\s+BEAM\s+TO\s+(?:F\.?\s*FLOOR|FIRST|1ST)|GROUND\s+FLOOR\s+COL\w*|G\.?F\.?\s+COL\w*)\b"):
+                best_c = "ground_columns"
+            elif _match_str(r"\b(?:(?:2ND|SECOND)\s*(?:SLAB|FLOOR)?\s*TO\s+ROOF|(?:2ND|SECOND)\s+FLOOR\s+COL\w*)\b"):
+                best_c = "columns_2f"
+            elif _match_str(r"\b(?:(?:F\.?\s*FLOOR|FIRST|1ST)\s*(?:SLAB|FLOOR)?\s*TO\s+(?:ROOF|2ND|SECOND)|(?:FIRST|1ST|FISRT)\s+FLOOR\s+COL\w*)\b"):
+                best_c = "columns_1f"
+            elif _match_str(r"\b(?:ROOF\s+(?:FLOOR\s+)?COL\w*|PENTHOUSE\s+COL\w*|UPPER\s+ROOF\s+COL\w*|STAIR\s*(?:ROOM|CASE)\s+COL\w*|ROOF\s+TO\s+(?:UPPER|TOP))\b"):
+                best_c = "columns_roof"
+            elif _match_str(r"\b(?:COLUMN\s+SCHEDULE|COLUMNS?\s+SCHEDULE|SCHEDULE\s+OF\s+COLUMNS?|COL\.?\s*SCH\.?)\b"):
+                best_c = "upper_columns"
+            else:
+                best_c = "column_layout"
+            return {"detected_type": best_c, "confidence": "high", "items": PAGE_ITEMS_MAP.get(best_c, {}).get("extract_items", [])}
+        # 3. Title-block Foundations / Footings
+        if _match_str(r"\b(?:FOOTING\s+(?:AXIS\s+)?LAYOUT|FOOTINGS?\s+PLAN|FOUNDATION\s+(?:LAYOUT|PLAN|SCHEDULE)|SCHEDULE\s+(?:OF|FOR)\s+FOOTINGS?|FOOTING\s+SCHEDULE|ISOLATED\s+FOOTING)\b"):
+            return {"detected_type": "foundations", "confidence": "high", "items": PAGE_ITEMS_MAP["foundations"]["extract_items"]}
+        # 4. Title-block Tie Beam
+        if _match_str(r"\b(?:TIE\s+BEAMS?\s+(?:LAYOUT|PLAN|SCHEDULE|DETAILS?|FRAMING)|FOUNDATION\s+TIE\s+BEAMS?|GROUND\s+BEAMS?\s+(?:LAYOUT|PLAN|SCHEDULE)|GRADE\s+BEAMS?\s+(?:LAYOUT|PLAN)|PLINTH\s+BEAMS?\s+(?:LAYOUT|PLAN)|T\.?B\.?\s+(?:LAYOUT|PLAN|SCHEDULE))\b"):
+            return {"detected_type": "tie_beam", "confidence": "high", "items": PAGE_ITEMS_MAP["tie_beam"]["extract_items"]}
+        # 5. Title-block Slab Level Disambiguation (Roof vs 2nd vs 1st strictly from Title Block!)
+        if _match_str(r"\b(?:(?:MAIN\s+|TOP\s+|UPPER\s+|PENTHOUSE\s+|STAIR\s*(?:CASE|ROOM)\s+)?ROOF\s+(?:FLOOR\s+)?(?:LAYOUT\s+)?SLAB|ROOF\s+SLAB\s+(?:LAYOUT|PLAN|STEEL|FRAMING|RFT|REINFORCEMENT|DETAILS?)|UPPER\s+ROOF\s+(?:SLAB|FRAMING)|TOP\s+ROOF\s+(?:SLAB|FRAMING)|ROOF\s+FRAMING\s+PLAN)\b"):
+            return {"detected_type": "roof_slab", "confidence": "high", "items": PAGE_ITEMS_MAP["roof_slab"]["extract_items"]}
+        if _match_str(r"\b(?:(?:2ND|SECOND)\s+(?:FLOOR\s+)?(?:LAYOUT\s+)?SLAB|(?:2ND|SECOND)\s+FLOOR\s+(?:SLAB\s+)?(?:LAYOUT|PLAN|FRAMING|RFT))\b"):
+            return {"detected_type": "slab_2nd", "confidence": "high", "items": PAGE_ITEMS_MAP["slab_2nd"]["extract_items"]}
+        if _match_str(r"\b(?:(?:1ST|FIRST|F\.?)\s*FLOOR\s+(?:LAYOUT\s+)?SLAB|(?:1ST|FIRST)\s+(?:LAYOUT\s+)?SLAB|(?:G\.?|GROUND)\s*FLOOR\s+(?:CEILING|COVERING|ROOF)\s+SLAB|G\.?\s*FLOOR\s+(?:LAYOUT\s+)?SLAB|(?:1ST|FIRST)\s+FLOOR\s+(?:SLAB\s+)?(?:FRAMING|RFT|REINFORCEMENT)|SLAB\s*&\s*BEAM\s+PLAN)\b"):
+            return {"detected_type": "slab_1st", "confidence": "high", "items": PAGE_ITEMS_MAP["slab_1st"]["extract_items"]}
+        if _match_str(r"\b(?:BEAM\s*(?:&|AND|/)?\s*SLAB\s+SCHEDULE|SLAB\s*(?:&|AND|/)?\s*BEAM\s+SCHEDULE|SCHEDULE\s+(?:OF|FOR)\s+(?:BEAMS?|SLABS?)|BEAMS?\s+SCHEDULE)\b"):
+            return {"detected_type": "beam_slab_schedule", "confidence": "high", "items": PAGE_ITEMS_MAP["beam_slab_schedule"]["extract_items"]}
 
     # 0. Dedicated Staircase Structural Layout / Section / Reinforcement Detail Sheet
     if _has_kw(
@@ -542,11 +594,11 @@ def _normalize_title_block_text(text: str) -> str:
     if not text:
         return ""
     cleaned = _clean_text(text).upper()
-    # Collapse runs of >= 4 single uppercase letters separated by single spaces or newlines
-    # (e.g. "S E C T I O N" -> "SECTION", "E L E V A T I O N" -> "ELEVATION")
+    # Collapse runs of >= 3 single uppercase letters separated by single spaces or newlines
+    # (e.g. "T I E" -> "TIE", "R O O F" -> "ROOF", "S E C T I O N" -> "SECTION")
     def _join_spaced(m: re.Match) -> str:
         return re.sub(r"[\s]+", "", m.group(0))
-    cleaned = re.sub(r"(?<![A-Z])(?:[A-Z][ \t\r\n]){3,}[A-Z](?![A-Z])", _join_spaced, cleaned)
+    cleaned = re.sub(r"(?<![A-Z])(?:[A-Z][ \t\r\n]){2,}[A-Z](?![A-Z])", _join_spaced, cleaned)
     # Also normalize spaced hyphenated cut letters like "A - A" or "A  A" after SECTION/SEC.
     cleaned = re.sub(r"\b(SECTIONS?|SEC\.?)\s+([A-Z])\s*[-–—]\s*([A-Z])\b", r"\1 \2-\3", cleaned)
     return cleaned
@@ -590,11 +642,30 @@ def _classify_architectural(raw_text: str, clean_text: str, title_block_text: st
     if is_skip:
         return {"detected_type": "unknown", "confidence": "high", "items": [], "reason": reason}
 
-    up = clean_text.upper()
+    up = _normalize_title_block_text(clean_text) if clean_text else ""
     tb_up = _normalize_title_block_text(title_block_text) if title_block_text is not None else None
     room_hits = len(_ROOM_WORDS_RE.findall(up))
     mark_hits = len(_PLAN_MARK_RE.findall(up))
     level_markers = _LEVEL_MARKER_RE.findall(up)
+
+    # Explicit Title-Block Elevation / Detail / Non-takeoff Guard (Fix #8a: prevents body notes
+    # mentioning "SITE" or "SETTING OUT" from hijacking Elevations or Detail sheets into setting_out!)
+    _TB_ELEV_PAT = (
+        r"\b(?:ELEVATION\s+FINISHING|(?:FRONT|REAR|BACK|LEFT|RIGHT|SIDE|NORTH|SOUTH|EAST|WEST)\s*"
+        r"(?:(?:&|AND|/)\s*(?:FRONT|REAR|BACK|LEFT|RIGHT|SIDE|NORTH|SOUTH|EAST|WEST)\s*)?(?:SIDE\s+)?ELEVATIONS?|"
+        r"VILLA\s+ELEVATIONS?|EXTERIOR\s+ELEVATIONS?|MAIN\s+ELEVATIONS?|ELEVATIONS?\s*&\s*SECTIONS?|"
+        r"ELEVATION\s*[\-:]?\s*[A-D1-4])\b"
+    )
+    _TB_DETAIL_OR_BW_PAT = (
+        r"\b(?:ARCHITECTURAL\s+DETAILS?|CONSTRUCTION\s+DETAILS?|WATERPROOFING\s+DETAILS?|"
+        r"PARAPET\s+DETAILS?|TOILET\s+DETAILS?|KITCHEN\s+DETAILS?|TYPICAL\s+DETAILS?|DETAIL\s+SHEET|"
+        r"(?:BOUNDARY|COMPOUND)\s+WALL\s+(?:LAYOUT|PLAN|ELEVATIONS?|SECTIONS?|DETAILS?)|"
+        r"DRAINAGE\s+(?:LAYOUT|PLAN)|PLUMBING\s+(?:LAYOUT|PLAN)|ELECTRICAL\s+(?:LAYOUT|PLAN)|"
+        r"HVAC\s+(?:LAYOUT|PLAN)|LIGHTING\s+(?:LAYOUT|PLAN)|FURNITURE\s+(?:LAYOUT|PLAN)|"
+        r"AREA\s+CALCULATION|BUILT[\s\-]*UP\s+AREA)\b"
+    )
+    _tb_explicit_elev = bool(tb_up and _has_kw(tb_up, _TB_ELEV_PAT))
+    _tb_explicit_detail = bool(tb_up and _has_kw(tb_up, _TB_DETAIL_OR_BW_PAT))
 
     # 1. Door & Window Schedules (explicit schedule title OR repeated DOOR-01 / WINDOW-01 blocks without room layout)
     has_sched_title = _has_kw(
@@ -625,22 +696,32 @@ def _classify_architectural(raw_text: str, clean_text: str, title_block_text: st
             "items": PAGE_ITEMS_MAP["schedules"]["extract_items"],
         }
 
-    # 2. Explicit Setting Out / Site Plan / Affection Plan / Interlocking Site Plan TITLE
-    has_site_title = _has_kw(
-        up,
+    # 2. Explicit Setting Out / Site Plan / Affection Plan / Interlocking Site Plan TITLE (Fix #8a):
+    #    When Title Block text is present, require setting-out keywords to appear in the Title Block
+    #    (so body notes on Elevations / Detail / Boundary-Wall sheets NEVER trigger setting_out!).
+    _SITE_TITLE_PAT = (
         r"\b(?:SETTING[\s\-]+OUT(?:\s+(?:PLAN|LAYOUT|DRAWING|DETAILS?|NOTES))?|"
         r"SETTING\s+LAYOUT|AFFECTION\s+PLAN|DEMARCATION\s+PLAN|SURVEY\s+PLAN|"
         r"KERB\s*(?:&|AND|/)\s*INTERLOCK\w*|INTERLOCK(?:ING)?\s*(?:&|AND|/)?\s*KERB\w*|"
         r"INTERLOCK(?:ING)?\s+(?:PLAN|LAYOUT|PAVING|TILES?\s+LAYOUT)|"
         r"EXTERNAL\s+(?:WORKS|PAVING)\s+(?:PLAN|LAYOUT)|PAVEMENT\s+(?:LAYOUT|PLAN|SECTION|DETAILS?)|"
-        r"SITE\s+(?:PLAN|LAYOUT)|PLOT\s+(?:PLAN|LAYOUT)|BLOCK\s+PLAN|MASTER\s+PLAN|LOCATION\s+PLAN)\b",
+        r"SITE\s+(?:PLAN|LAYOUT)|PLOT\s+(?:PLAN|LAYOUT)|BLOCK\s+PLAN|MASTER\s+PLAN|LOCATION\s+PLAN)\b"
     )
+    if tb_up is not None and tb_up.strip():
+        has_site_title = _has_kw(tb_up, _SITE_TITLE_PAT) and not _tb_explicit_elev and not _tb_explicit_detail
+    else:
+        has_site_title = _has_kw(up, _SITE_TITLE_PAT) and not _has_kw(up, _TB_ELEV_PAT) and not _has_kw(up, _TB_DETAIL_OR_BW_PAT)
     if has_site_title:
         return {
             "detected_type": "setting_out",
             "confidence": "high",
             "items": PAGE_ITEMS_MAP["setting_out"]["extract_items"],
         }
+
+    # If the Title Block explicitly says DETAIL / BOUNDARY WALL / MEP / AREA CALCULATION (and NOT
+    # a floor plan, section, or elevation), cleanly classify as `unknown` instead of falling into setting_out!
+    if _tb_explicit_detail and not _tb_explicit_elev and not _has_kw(tb_up or "", r"\b(?:GROUND|1ST|FIRST|2ND|SECOND|ROOF)\s+(?:FLOOR\s+)?PLAN\b"):
+        return {"detected_type": "unknown", "confidence": "high", "items": [], "reason": "title_block_detail_or_mep"}
 
     # 2b. Dedicated Staircase Details / Sections Sheet (checked BEFORE floor plans so
     #     "STAIRCASE DETAILS (GROUND FLOOR / FIRST FLOOR)" never gets misclassified as ground_floor_plan!)
@@ -717,27 +798,37 @@ def _classify_architectural(raw_text: str, clean_text: str, title_block_text: st
                 "confidence": "high",
                 "items": PAGE_ITEMS_MAP["sections"]["extract_items"],
             }
+        # Explicit Title-Block Elevations (Fix #8a & #8b: normalized spaced/vertical ELEVATIONS title block
+        # beats incidental site/setting-out body notes and never falls into unknown!)
+        if _tb_explicit_elev and not _tb_has_floor and not _tb_has_sec and mark_hits < 6:
+            return {
+                "detected_type": "elevations",
+                "confidence": "high",
+                "items": PAGE_ITEMS_MAP["elevations"]["extract_items"],
+            }
 
-    # 3. Explicit Floor Plan Titles (beats in-drawing section-cut arrows & exterior elevation callout arrows!)
-    if _has_kw(up, r"\b(?:GROUND\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|G\.?F\.?\s*(?:FLOOR\s+)?PLAN|PROPOSED\s+GROUND\s+FLOOR)\b") and not _has_kw(up, r"\bSTAIR\s+PLAN\b"):
+    # 3. Explicit Floor Plan Titles (check both normalized body & normalized Title Block so spaced
+    #    AutoCAD titles like "R O O F  P L A N" never fall into `unknown`!)
+    up_all = up + ("\n" + tb_up if tb_up else "")
+    if _has_kw(up_all, r"\b(?:GROUND\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|G\.?F\.?\s*(?:FLOOR\s+)?PLAN|PROPOSED\s+GROUND\s+FLOOR)\b") and not _has_kw(up_all, r"\bSTAIR\s+PLAN\b"):
         return {
             "detected_type": "ground_floor_plan",
             "confidence": "high",
             "items": PAGE_ITEMS_MAP["ground_floor_plan"]["extract_items"],
         }
-    if _has_kw(up, r"\b(?:(?:1ST|FIRST)\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|1F\s+PLAN|F\.?F\.?\s+PLAN)\b") and not _has_kw(up, r"\bSTAIR\s+PLAN\b"):
+    if _has_kw(up_all, r"\b(?:(?:1ST|FIRST)\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|1F\s+PLAN|F\.?F\.?\s+PLAN)\b") and not _has_kw(up_all, r"\bSTAIR\s+PLAN\b"):
         return {
             "detected_type": "first_floor_plan",
             "confidence": "high",
             "items": PAGE_ITEMS_MAP["first_floor_plan"]["extract_items"],
         }
-    if _has_kw(up, r"\b(?:(?:2ND|SECOND)\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|2F\s+PLAN)\b"):
+    if _has_kw(up_all, r"\b(?:(?:2ND|SECOND)\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|2F\s+PLAN)\b"):
         return {
             "detected_type": "second_floor_plan",
             "confidence": "high",
             "items": PAGE_ITEMS_MAP["second_floor_plan"]["extract_items"],
         }
-    if _has_kw(up, r"\b(?:(?:MAIN\s+|TOP\s+|UPPER\s+)?ROOF\s+(?:FLOOR\s+)?(?:PLAN|LAYOUT)|PENTHOUSE\s+(?:FLOOR\s+)?PLAN|TERRACE\s+(?:FLOOR\s+)?PLAN)\b"):
+    if _has_kw(up_all, r"\b(?:(?:MAIN\s+|TOP\s+|UPPER\s+)?ROOF\s+(?:FLOOR\s+)?(?:PLAN|LAYOUT)|PENTHOUSE\s+(?:FLOOR\s+)?PLAN|TERRACE\s+(?:FLOOR\s+)?PLAN)\b"):
         return {
             "detected_type": "roof_floor_plan",
             "confidence": "high",
@@ -784,8 +875,9 @@ def _classify_architectural(raw_text: str, clean_text: str, title_block_text: st
             "items": PAGE_ITEMS_MAP["elevations"]["extract_items"],
         }
 
-    # 4c. Soft Setting Out content fallback (ONLY after ruling out explicit elevations, sections, and floor plans)
-    if has_site_content:
+    # 4c. Soft Setting Out content fallback (ONLY after ruling out explicit elevations, sections,
+    #     detail/boundary-wall title blocks, and floor plans — Fix #8a!)
+    if has_site_content and not _tb_explicit_elev and not _tb_explicit_detail and not (tb_up and tb_up.strip() and not _has_kw(tb_up, r"\b(?:SITE|PLOT|SETTING|INTERLOCK|EXTERNAL|PAVING|LAYOUT|BLOCK|MASTER|AFFECTION)\b")):
         return {
             "detected_type": "setting_out",
             "confidence": "high",
@@ -853,7 +945,7 @@ def _classify_single(text: str, pdf_type: str, title_block_text: str | None = No
         }
     clean = _clean_text(text)
     if pdf_type == "structural":
-        return _classify_structural(text or "", clean)
+        return _classify_structural(text or "", clean, title_block_text=title_block_text)
     if pdf_type == "architectural":
         return _classify_architectural(text or "", clean, title_block_text=title_block_text)
     return {"detected_type": "unknown", "confidence": "low", "items": []}

@@ -6,11 +6,11 @@ logger = logging.getLogger(__name__)
 
 ARCH_PROMPT = """This is a floor plan of a UAE villa. Your task is to extract the overall building footprint dimensions and the complete list of rooms.
 
-First, identify the MAXIMUM outer bounding box of the ENTIRE villa building footprint (NEVER a single room or single bay!):
-- "overall_length_m": The TOTAL outermost dimension spanning the full length of the building (sum the outer dimension chain if needed; typically 12-30m for a UAE villa, NEVER a single 5-6m room).
-- "overall_width_m": The TOTAL outermost orthogonal dimension spanning the full width of the building (typically 10-25m for a UAE villa).
-- "printed_floor_area_m2": If the drawing explicitly prints a total floor area / BUA for THIS floor (in m²), enter it here, else null.
-- "balcony_terrace_area_m2": Total area (sqm) of any external balconies or terraces shown on this floor.
+First, identify the MAXIMUM outer bounding box of the VILLA BUILDING OUTER WALLS ONLY (NEVER the outer plot/land boundary dimensions, and NEVER a single room or single bay!):
+- "overall_length_m": The TOTAL outermost dimension spanning the full length of the VILLA BUILDING outer walls (sum the building's outer dimension chain if needed; typically 12-28m for a UAE villa — NEVER the plot boundary length like 35-50m and NEVER a single 5-6m room!).
+- "overall_width_m": The TOTAL outermost orthogonal dimension spanning the full width of the VILLA BUILDING outer walls (typically 10-24m — NEVER the plot boundary width!).
+- "printed_floor_area_m2": If the drawing explicitly prints a total BUILT-UP floor area (BUA) for THIS specific floor (in m², EXCLUDING open roof terraces/patios!), enter it here, else null.
+- "balcony_terrace_area_m2": Total area (sqm) of any open external balconies or terraces shown on this floor (do NOT include open roof terrace area inside indoor room areas or printed_floor_area_m2).
 - "compound_length": ONLY if a plot boundary / compound / fence wall is drawn & dimensioned around the villa on THIS ground-floor site plan (labelled BOUNDARY WALL / COMPOUND WALL / FENCE WALL — excluding existing neighbor walls), enter the total new wall length in metres, else null.
 
 Then, list EVERY SINGLE room and space shown on the plan (including ALL corridors, lobbies, halls, foyers, majlis, living, dining, bedrooms, dressing rooms, maid room, store, staircase hall, AND all wet rooms). For each room:

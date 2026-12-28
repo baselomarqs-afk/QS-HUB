@@ -549,7 +549,7 @@ def extract_openings_for_project(
     plan_by_pdf: dict[str, list[int]] = defaultdict(list)
     sched_by_pdf: dict[str, list[int]] = defaultdict(list)
     if classified_pages:
-        _PLAN_TYPES = {"ground_floor_plan", "first_floor_plan", "second_floor_plan"}
+        _PLAN_TYPES = {"ground_floor_plan", "first_floor_plan", "second_floor_plan", "roof_floor_plan"}
         _SCHED_TYPES = {"schedules", "door_schedule", "window_schedule", "arch_doors", "arch_windows"}
         for p in classified_pages:
             if p.get("pdf") != "architectural":

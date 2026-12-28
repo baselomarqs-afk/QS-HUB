@@ -91,6 +91,17 @@ def extract_subgrade_from_pdf_text(text: str) -> dict:
             if lv is not None and -10.0 <= lv <= 25.0:
                 out[lk] = lv
 
+    # Explicit plinth / FFL height above NGL (e.g. "PLINTH HEIGHT 600mm", "FFL +0.60 ABOVE NGL")
+    m_plinth = re.compile(
+        r"(?:PLINTH\s+(?:HEIGHT|LEVEL|HT\.?)|F\.?F\.?L\.?\s+ABOVE\s+(?:N\.?G\.?L\.?|G\.?L\.?|ROAD\s+LEVEL))"
+        r"[^\n\d]{0,20}(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?\b",
+        re.IGNORECASE,
+    ).search(text)
+    if m_plinth:
+        ph_v = _parse_positive_len_m(m_plinth.group(1), m_plinth.group(2) or "", min_m=0.15, max_m=1.8)
+        if ph_v is not None:
+            out["plinth_height_m"] = round(ph_v, 2)
+
     # Explicit excavation / founding depth patterns (both "FOUNDING DEPTH 1.50m" and "1.10m BELOW NGL")
     exc_patterns = (
         re.compile(
@@ -230,20 +241,28 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         top_pcc = round(bot_pcc + pcc_thk, 3)
     if top_ftg is None and bot_ftg is not None and ftg_thk is not None and 0.20 <= ftg_thk <= 1.50:
         top_ftg = round(bot_ftg + ftg_thk, 3)
+    if top_ftg is None and top_pcc is not None and ftg_thk is not None and 0.20 <= ftg_thk <= 1.50:
+        top_ftg = round(top_pcc + ftg_thk, 3)
 
     out = {}
     derivation_log = []
     derived_from_levels = []
 
-    # 1. Excavation depth = NGL - Bottom of PCC (or explicit printed depth below NGL)
+    # 1. Excavation depth = abs(NGL - Bottom of PCC) OR abs(NGL - B.O.F) + pcc_thk OR printed depth
     exc_val = None
-    ref_ground = ngl if ngl is not None else (0.0 if (bot_pcc is not None and bot_pcc < 0) else None)
+    ref_ground = ngl if ngl is not None else (0.0 if ((bot_pcc is not None and bot_pcc < 0) or (bot_ftg is not None and bot_ftg < 0)) else None)
     if ref_ground is not None and bot_pcc is not None:
-        cand = round(ref_ground - bot_pcc, 2)
+        cand = round(abs(ref_ground - bot_pcc), 2)
         if 0.6 <= cand <= 5.5:
             exc_val = cand
             derived_from_levels.append("excavation_depth")
             derivation_log.append(f"excavation_depth={exc_val}m (NGL {ref_ground:+.2f} - BottomPCC {bot_pcc:+.2f})")
+    elif ref_ground is not None and bot_ftg is not None:
+        cand = round(abs(ref_ground - bot_ftg) + pcc_thk, 2)
+        if 0.6 <= cand <= 5.5:
+            exc_val = cand
+            derived_from_levels.append("excavation_depth")
+            derivation_log.append(f"excavation_depth={exc_val}m (NGL {ref_ground:+.2f} - BOF {bot_ftg:+.2f} + pcc {pcc_thk:.2f})")
     if exc_val is None:
         raw_exc = _to_signed_level_m(data.get("excavation_depth"))
         if raw_exc is not None:
@@ -254,12 +273,25 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     if exc_val is not None:
         out["excavation_depth"] = exc_val
 
+    # Resolve real plinth rise above NGL (FFL - NGL, explicit plinth_height_m, or positive FFL when NGL=0)
+    plinth_rise = _to_signed_level_m(data.get("plinth_height_m") if data.get("plinth_height_m") is not None else data.get("ffl_rise_above_ngl"))
+    if plinth_rise is not None and not (0.05 <= plinth_rise <= 1.80):
+        plinth_rise = None
+    if plinth_rise is None:
+        if ffl is not None and ngl is not None and 0.0 < (ffl - ngl) <= 1.80:
+            plinth_rise = round(ffl - ngl, 3)
+        elif ffl is not None and ngl is None and 0.15 <= ffl <= 1.80:
+            plinth_rise = round(ffl, 3)
+        elif top_tb is not None and ngl is not None and 0.0 < (top_tb - ngl) <= 1.80:
+            plinth_rise = round(top_tb - ngl, 3)
+    if plinth_rise is None:
+        plinth_rise = 0.0
+
     # 2. Neck column height:
     #    (a) Printed level difference: Bottom (or Top) of Tie Beam - Top of Footing
     #    (b) Explicit printed neck_column_height
-    #    (c) Deterministic structural formula when ALL 4 values are explicitly printed on the drawings:
-    #        excavation_depth - pcc_thickness - footing_thickness - tie_beam_depth
-    #        (plus any printed NGL-to-FFL plinth rise if FFL > NGL and top_of_tie_beam wasn't printed separately)
+    #    (c) Deterministic structural formula from real extracted depths + plinth rise:
+    #        (excavation_depth + plinth_rise) - pcc_thk - footing_thickness - tb_depth
     neck_val = None
     tb_ref = bot_tb if bot_tb is not None else top_tb
     if tb_ref is not None and top_ftg is not None:
@@ -281,28 +313,19 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         and exc_val is not None
         and ftg_thk is not None and 0.20 <= ftg_thk <= 1.50
     ):
-        # Deterministic geometry from real extracted drawing depths:
-        # - PCC blinding under footings uses explicit printed thickness when available, else
-        #   standard 0.10m blinding (consistent with foundation PCC specification).
-        # - Plinth rise above NGL uses printed (FFL - NGL), or printed positive FFL when NGL=0.00 datum.
-        plinth_rise = 0.0
-        if ffl is not None and ngl is not None and 0.0 < (ffl - ngl) <= 1.50:
-            plinth_rise = round(ffl - ngl, 3)
-        elif ffl is not None and ngl is None and 0.15 <= ffl <= 1.50:
-            plinth_rise = round(ffl, 3)
         if tb_depth is not None and 0.25 <= tb_depth <= 1.20:
             cand = round(exc_val + plinth_rise - pcc_thk - ftg_thk - tb_depth, 2)
-            if 0.30 <= cand <= 4.0:
+            if 0.35 <= cand <= 4.0:
                 neck_val = cand
                 derived_from_levels.append("neck_column_height")
                 rise_note = f" + rise {plinth_rise:.2f}" if plinth_rise > 0 else ""
                 derivation_log.append(
                     f"neck_column_height={neck_val}m (exc {exc_val:.2f}{rise_note} - pcc {pcc_thk:.2f} - ftg {ftg_thk:.2f} - tb {tb_depth:.2f})"
                 )
-        # When tie-beam sits at/above NGL (so exc - pcc - ftg - tb < 0.30 because FFL wasn't printed),
-        # exact clear height from Top of Footing up to NGL / tie-beam soffit = exc_val - pcc_thk - ftg_thk.
+        # When tie-beam sits at/above NGL (and plinth rise wasn't printed on the section),
+        # clear height from Top of Footing up to NGL / tie-beam soffit = exc_val - pcc_thk - ftg_thk.
         if neck_val is None:
-            cand_ngl = round(exc_val - pcc_thk - ftg_thk, 2)
+            cand_ngl = round(exc_val + plinth_rise - pcc_thk - ftg_thk, 2) if plinth_rise == 0 else round(exc_val - pcc_thk - ftg_thk, 2)
             if 0.35 <= cand_ngl <= 4.0:
                 neck_val = cand_ngl
                 derived_from_levels.append("neck_column_height")
@@ -312,15 +335,16 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     if neck_val is not None:
         out["neck_column_height"] = neck_val
 
-    # 3. Sub-grade solid block height = Bottom of Tie Beam - Top of Footing / Top of PCC (or explicit printed note).
-    #    When neck_column_height was deterministically derived from real foundation/excavation geometry
-    #    and no separate solid-block height was printed, sub-grade solid block spans the same clear
-    #    sub-grade band below tie-beam soffit down to footing/blinding level.
+    # 3. Sub-grade solid block height (under tie beams along external perimeter — matches item_calculator._calc_solid_bw):
+    #    (a) Printed level difference: Bottom of Tie Beam - Top of Footing/PCC
+    #    (b) Explicit printed solid_block_height
+    #    (c) Derived sub-grade height below tie beam matching derived neck_column_height (never under-reads
+    #        by dropping the sub-grade wall band when levels are split across sheets!).
     block_val = None
     base_ref = top_ftg if top_ftg is not None else top_pcc
     if bot_tb is not None and base_ref is not None:
         cand = round(bot_tb - base_ref, 2)
-        if 0.25 <= cand <= 3.5:
+        if 0.35 <= cand <= 3.5:
             block_val = cand
             derived_from_levels.append("solid_block_height")
             blbl = "TopFtg" if top_ftg is not None else "TopPCC"
@@ -333,13 +357,13 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         )
         if raw_blk is not None:
             raw_blk = abs(raw_blk)
-            if 0.25 <= raw_blk <= 3.5:
+            if 0.35 <= raw_blk <= 3.5:
                 block_val = round(raw_blk, 2)
                 derivation_log.append(f"solid_block_height={block_val}m (printed)")
-    if block_val is None and neck_val is not None and "neck_column_height" in derived_from_levels and 0.25 <= neck_val <= 3.5:
+    if block_val is None and neck_val is not None and 0.35 <= neck_val <= 3.5:
         block_val = round(neck_val, 2)
         derived_from_levels.append("solid_block_height")
-        derivation_log.append(f"solid_block_height={block_val}m (from derived sub-grade band below tie beam)")
+        derivation_log.append(f"solid_block_height={block_val}m (from sub-grade band below tie beam)")
     if block_val is not None:
         out["solid_block_height"] = block_val
 
@@ -364,9 +388,9 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
 # ==========================================
 
 FOUNDATION_DIMS_PROMPT = """You are reading a FOUNDATION / FOOTING plan & typical footing sections of a UAE villa.
-Extract the overall building boundary dimensions AND every printed elevation/sub-grade level (ALL in METRES, signed relative to 0.00 datum where applicable — NEVER guess or invent defaults; return null if not printed on this sheet):
-- "longest_length": building footprint overall longest length (m)
-- "longest_width":  building footprint overall width (m)
+Extract the overall VILLA BUILDING footprint dimensions (measured between outer building walls/axes — NEVER the outer plot/land boundary dimensions!) AND every printed elevation/sub-grade level (ALL in METRES, signed relative to 0.00 datum where applicable — NEVER guess or invent defaults; return null if not printed on this sheet):
+- "longest_length": VILLA BUILDING footprint overall longest length (m — outer building grid/walls ONLY, NEVER plot boundary length!)
+- "longest_width":  VILLA BUILDING footprint overall width (m — outer building grid/walls ONLY, NEVER plot boundary width!)
 - "ffl_m": Finished Floor Level of Ground Floor (e.g. +0.60 -> 0.60), else null
 - "ngl_m": Natural Ground Level / Road Level / Gate Level (e.g. +0.00 -> 0.00, -0.30 -> -0.30), else null
 - "top_of_tie_beam_m": Top of Tie Beam / Ground Beam level (m), else null

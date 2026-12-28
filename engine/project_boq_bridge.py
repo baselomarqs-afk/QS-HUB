@@ -741,7 +741,7 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                     f"Roof slab area ({round(base['roof_slab_area'], 1)} m2) is < 40% of main floor "
                     f"({round(_footprint)} m2) — may be stair-room/upper-roof only; confirm main roof slab in Step 4."
                 )
-        _roof_cap = round(min(_footprint * 1.25, _max_sane_area), 2)
+        _roof_cap = round(min(_footprint * 1.45, _max_sane_area), 2)
         if base["roof_slab_area"] > _roof_cap:
             _rs = base["roof_slab_area"]
             _alt_valid = [
@@ -839,40 +839,45 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         # an architectural roof_floor_plan stairhead room area (e.g. 24 m² vs 205 m² roof slab)!
         area = (base["roof_slab_area"] or f.get("area") or 0.0) if fk == "roof" else (f.get("area") or 0.0)
 
+        # Fix #6a: Extract 1F / 2F area independently from its own floor plan or structural slab
+        # sheet — NEVER silently copy gf_area into 1f.area when 1F or slab_1st has a real area!
         slab_key  = slab_keys[fk]
-        # Check if slab plan extracted an area
-        if slab_key and area == 0.0:
+        _sched_slab_area = 0.0
+        if slab_key:
             alt_keys = {"slab_1f": ["slab_1st", "slab_1f"], "slab_2f": ["slab_2nd", "slab_2f"], "slab_roof": ["roof_slab", "slab_roof"]}
             for k in alt_keys.get(slab_key, [slab_key]):
                 sa = (project.get("schedules", {}).get(k, {}).get("slab_area"))
                 if sa:
-                    area = safe_float(sa)
+                    _sched_slab_area = safe_float(sa)
                     break
+        if slab_key and area == 0.0 and _sched_slab_area > 0.0:
+            area = _sched_slab_area
 
-        # Clamp any over-read floor/roof slab area to the footprint ONLY when the footprint
-        # itself is a valid villa size (>= 100 m²) — NEVER crush valid slabs down to a broken 33 m² gf_area!
-        if _footprint >= 100.0 and area > _footprint * 1.35:
+        # Clamp any over-read floor/roof slab area ONLY when it genuinely exceeds 1.35x footprint (or plot_area)
+        _floor_upper = min(_footprint * 1.35, _max_sane_area) if _footprint >= 100.0 else _max_sane_area
+        if _footprint >= 100.0 and area > _floor_upper:
             _a = area
-            area = round(_footprint * 1.20, 2)
+            if _sched_slab_area > 0 and _sched_slab_area <= _floor_upper:
+                area = round(_sched_slab_area, 2)
+            else:
+                area = round(min(_footprint, _max_sane_area), 2)
             estimates.append(
-                f"{fk}: slab area over-read ({round(_a)} m2 vs a ~{round(_footprint)} m2 "
-                f"footprint) - capped to {area} m2; confirm in review."
+                f"{fk}: floor/slab area over-read ({round(_a)} m2 vs a ~{round(_footprint)} m2 "
+                f"footprint) - adjusted to {area} m2; confirm in review."
             )
 
-        # Lower bound: an upper floor / roof of a villa is never a tiny fraction
-        # of the ground-floor footprint. If the floor-plan area came out far too
-        # small (e.g. the extractor caught one room, or a detail), slab concrete,
-        # rebar and floor/ceiling finishes for that level collapse to almost zero
-        # (the "Slab (1st Floor) = 3.75 m3 while Roof = 106" case). Bound it to the
-        # footprint and flag it clearly as ESTIMATED for the reviewer.
-        if fk != "gf" and _footprint > 0 and 0 <= area < _footprint * 0.35:
+        # Lower bound: ONLY replace when floor/slab area is truly missing (<= 0) or broken (< 25% of footprint
+        # AND NOT a deliberate small roof/stairhead room) — prefer real structural slab area over gf_area!
+        if fk != "gf" and not f.get("is_stair_room") and _footprint > 0 and 0 <= area < _footprint * 0.25:
             _a = area
-            area = round(_footprint * 0.95, 2)
-            estimates.append(
-                f"ESTIMATED - {fk} floor/slab area could not be measured reliably "
-                f"({round(_a)} m2 on a ~{round(_footprint)} m2 building) - set to {area} m2; "
-                f"please confirm or correct."
-            )
+            if _sched_slab_area >= _footprint * 0.25 and _sched_slab_area <= _floor_upper:
+                area = round(_sched_slab_area, 2)
+            elif area <= 0.0:
+                area = round(_footprint * 0.95, 2)
+                estimates.append(
+                    f"ESTIMATED - {fk} floor/slab area missing "
+                    f"(on a ~{round(_footprint)} m2 building) - set to {area} m2; please confirm or correct."
+                )
 
         # Suspended slabs (1F/2F/roof): thickness READ FROM THE DRAWING, with a
         # 0.25 m (25 cm) minimum per the QS spec. (Slab-on-grade is 10 cm, handled
@@ -955,6 +960,17 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
             or safe_float((_walls_all.get(_k) or {}).get("internal_total_m")) > 0
             for _k in ("gf", "1f", "2f")
         )
+        _w10_fk = safe_float(w.get("internal_10cm_m"))
+        _w20_fk = safe_float(w.get("internal_20cm_m"))
+        _wtot_fk = safe_float(w.get("internal_total_m") or f.get("int_walls_length"))
+        # Fix #2A plumbing: if per-floor internal_10cm_m is 0 but internal_total_m > internal_20cm_m
+        # (or top-level int_walls_10cm_m > 0 while all per-floor 10cm are 0), recover it cleanly!
+        if _w10_fk <= 0.0 and _wtot_fk > _w20_fk + 0.5 and _w20_fk > 0.0:
+            _w10_fk = round(_wtot_fk - _w20_fk, 2)
+        _any_floor_10cm = any(safe_float((_walls_all.get(_k) or {}).get("internal_10cm_m")) > 0 for _k in ("gf", "1f", "2f"))
+        if _w10_fk <= 0.0 and not _any_floor_10cm and safe_float(project.get("int_walls_10cm_m")) > 0.0 and fk == "gf":
+            _w10_fk = round(safe_float(project.get("int_walls_10cm_m")), 2)
+
         floors[fk] = {
             "floor_id":         fk,
             "is_ground_floor":  bool(f.get("is_ground_floor", fk == "gf")),
@@ -964,9 +980,9 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
             "floor_height":     project.get(heights.get(fk, ""), 0.0) or f.get("height") or _default_fh,
             "ext_perimeter":    (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0,
             "external_perimeter": (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0,
-            "int_walls_length": project.get("int_walls_length") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_length") is not None) else (w.get("internal_total_m") or f.get("int_walls_length") or 0.0),
-            "int_walls_10cm": project.get("int_walls_10cm_m") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_10cm_m") is not None) else (w.get("internal_10cm_m") or 0.0),
-            "int_walls_20cm": project.get("int_walls_20cm_m") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_20cm_m") is not None) else (w.get("internal_20cm_m") or 0.0),
+            "int_walls_length": project.get("int_walls_length") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_length") is not None) else _wtot_fk,
+            "int_walls_10cm": project.get("int_walls_10cm_m") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_10cm_m") is not None) else _w10_fk,
+            "int_walls_20cm": project.get("int_walls_20cm_m") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_20cm_m") is not None) else _w20_fk,
             "wet_area":         f.get("wet_area") or 0.0,
             "wet_perimeter":    f.get("wet_perimeter") or 0.0,
             "dry_perimeter":    f.get("dry_perimeter") or 0.0,

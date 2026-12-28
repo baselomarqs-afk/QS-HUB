@@ -177,19 +177,21 @@ SETTING_OUT_PROMPT = """You are reading a SETTING OUT (site layout / master plan
 Extract (ALL in METRES / SQUARE METRES — read ONLY explicit printed plot boundary dimensions, plot area table, and paved/interlock callouts; NEVER confuse building footprint with plot area, and return null if plot dimensions are NOT drawn on this sheet):
 - "plot_length_m": Longest outer side length of the plot boundary (m), else null
 - "plot_width_m": Shorter outer side width of the plot boundary (m), else null
+- "gate_opening_width_m": Width of the main car/pedestrian gate opening in the compound wall (m, e.g. 4.0 or 5.0) ONLY if shown/dimensioned, else null
 - "plot_area": The total area of the PLOT / SITE BOUNDARY in SQUARE METRES (m²) — NOT the building built-up area!
   CRITICAL UAE UNIT RULE: Dubai/UAE site plans almost always print BOTH SQ.FT and SQ.M (1 m² = 10.7639 sq.ft).
   ALWAYS return SQUARE METRES (m²) — NEVER SQ.FT! If only SQ.FT is printed (e.g. 6,458 SQ.FT), divide by 10.7639 (= 600 m²).
   If plot boundary side dimensions are shown (e.g. 25.0m x 30.0m), verify plot_area ≈ plot_length_m * plot_width_m.
-- "compound_length": The TOTAL length (m) of the ACTUAL DRAWN / LABELLED NEW/PROPOSED COMPOUND / BOUNDARY / FENCE WALL runs shown on this site plan (look for labels like "BOUNDARY WALL", "COMPOUND WALL", "FENCE WALL", "B.W.", or hatched/dimensioned wall runs around the plot).
+- "compound_length": The TOTAL length (m) of the ACTUAL DRAWN / LABELLED NEW/PROPOSED COMPOUND / BOUNDARY / FENCE WALL runs shown on this site plan (look for labels like "BOUNDARY WALL", "COMPOUND WALL", "FENCE WALL", "B.W.", or hatched/dimensioned wall runs around the plot, minus any gate/driveway opening width).
   * If compound/boundary wall runs ARE clearly drawn and dimensioned on the site plan, SUM their actual lengths — do NOT return null or 0!
   * EXCLUDE sides explicitly labelled "EXISTING BOUNDARY WALL" / "NEIGHBOR WALL" and exclude open driveway/gate gaps when only specific sides have a new compound wall — do NOT blindly copy the full plot perimeter 2*(L+W) when only partial sides have a compound wall.
   * Return null ONLY if no compound/boundary wall is shown or dimensioned anywhere on the sheet.
+- "has_existing_neighbor_walls": true ONLY if the site plan explicitly labels one or more plot sides as "EXISTING BOUNDARY WALL" / "EXISTING WALL" / "NEIGHBOR WALL", else false
 - "interlock_area_m2": Explicit printed paved/interlock/hardscape area (m²) ONLY if directly labelled in the site-plan area table or hatched paving zone with printed dimensions, else null
 - "landscape_pool_area_m2": Explicit printed garden/landscape/softscape/swimming-pool unpaved area (m²) ONLY if directly labelled on the site plan, else null
 
 Return ONLY this JSON (no extra text):
-{"plot_length_m":null, "plot_width_m":null, "plot_area":null, "compound_length":null, "interlock_area_m2":null, "landscape_pool_area_m2":null,
+{"plot_length_m":null, "plot_width_m":null, "gate_opening_width_m":null, "plot_area":null, "compound_length":null, "has_existing_neighbor_walls":false, "interlock_area_m2":null, "landscape_pool_area_m2":null,
  "confidence":"high|medium|low", "notes":""}"""
 
 FLOORPLAN_TYPES = {"ground_floor_plan", "first_floor_plan", "second_floor_plan"}
@@ -1957,6 +1959,94 @@ def parse_window_sizes_from_text(text: str) -> dict[str, tuple[float, float]]:
     return out
 
 
+def _render_window_mark_crops(
+    pdf_path: str | None,
+    internal_page_idx: int | None,
+    missing_marks: list[str],
+    max_crops: int = 2,
+) -> list[bytes]:
+    """Locate bounding boxes of `W#` / `CW#` / `DW#` / `SW#` tokens via `fitz.search_for`
+    and render crisp zoomed high-res crops around those marks (strictly under PDF_RENDER_LOCK
+    with immediate buffer release) so Vision reads tiny printed W×H callouts on elevations & detail sheets."""
+    if not pdf_path or internal_page_idx is None or not os.path.exists(pdf_path):
+        return []
+    import fitz
+    from pdf_engine.pdf_loader import PDF_RENDER_LOCK, release_memory
+
+    search_tokens = []
+    seen_tok = set()
+    for mk in (missing_marks or [])[:16]:
+        nmk = normalize_mark(str(mk))
+        if not nmk:
+            continue
+        m_parts = re.match(r"^([A-Z]+)(\d+)$", nmk)
+        variants = [nmk]
+        if m_parts:
+            pref, num = m_parts.group(1), m_parts.group(2)
+            variants.extend([f"{pref}-{num}", f"{pref}-0{num}" if len(num) == 1 else f"{pref}-{num}"])
+        for v in variants:
+            if v not in seen_tok:
+                seen_tok.add(v)
+                search_tokens.append(v)
+    if not search_tokens:
+        search_tokens = ["W1", "W2", "W3", "W-1", "W-01", "CW1", "DW1", "WINDOW"]
+
+    crops: list[bytes] = []
+    try:
+        with PDF_RENDER_LOCK:
+            with fitz.open(pdf_path) as doc:
+                idx = int(internal_page_idx)
+                if idx < 0 or idx >= len(doc):
+                    return []
+                page = doc[idx]
+                r = page.rect
+                pw, ph = float(r.width or 0), float(r.height or 0)
+                if pw <= 10 or ph <= 10:
+                    return []
+                rects = []
+                for tok in search_tokens:
+                    for hit in (page.search_for(tok) or []):
+                        if hit.width > 0 and hit.height > 0:
+                            rects.append(hit)
+                if not rects:
+                    return []
+                # Cluster hit rects into 1-2 tight zoom regions (split left/right if wide across sheet)
+                xs0 = sorted(rc.x0 for rc in rects)
+                ys0 = sorted(rc.y0 for rc in rects)
+                xs1 = sorted(rc.x1 for rc in rects)
+                ys1 = sorted(rc.y1 for rc in rects)
+                pad_x, pad_y = pw * 0.08, ph * 0.10
+                full_box = fitz.Rect(
+                    max(r.x0, xs0[0] - pad_x),
+                    max(r.y0, ys0[0] - pad_y),
+                    min(r.x1, xs1[-1] + pad_x),
+                    min(r.y1, ys1[-1] + pad_y),
+                )
+                clips = []
+                if full_box.width > pw * 0.58 and max_crops >= 2:
+                    mid_x = (full_box.x0 + full_box.x1) / 2.0
+                    clips.append(fitz.Rect(full_box.x0, full_box.y0, min(r.x1, mid_x + pw * 0.04), full_box.y1))
+                    clips.append(fitz.Rect(max(r.x0, mid_x - pw * 0.04), full_box.y0, full_box.x1, full_box.y1))
+                else:
+                    clips.append(full_box)
+
+                is_render = os.environ.get("RENDER") in ("true", "1")
+                cap_px = 1200.0 if is_render else 1600.0
+                for clip in clips[:max(1, max_crops)]:
+                    ms = max(1.0, clip.width, clip.height)
+                    scale = min(cap_px / ms, 3.0)
+                    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, colorspace=fitz.csRGB, alpha=False)
+                    jpg = pix.tobytes("jpeg", jpg_quality=86)
+                    del pix
+                    if jpg:
+                        crops.append(jpg)
+    except Exception:
+        return []
+    finally:
+        release_memory()
+    return crops
+
+
 def extract_window_sizes_targeted(
     image_path: str | None,
     pdf_path: str | None,
@@ -1966,8 +2056,8 @@ def extract_window_sizes_targeted(
     page_texts: str = "",
 ) -> dict[str, tuple[float, float]]:
     """Recover missing `{NORMALIZED_MARK: (width_m, height_m)}` from a candidate sheet
-    (schedules / elevations / floor plans) using deterministic text parsing first,
-    then a fast, focused single-crop strong Vision call (no slow thinking/multi-crop chain)."""
+    (schedules / window detail sheets / elevations / floor plans) using deterministic text parsing first,
+    then zoomed `fitz.search_for` token crops around `W#` marks (or smart table crop) + fast strong Vision."""
     found = parse_window_sizes_from_text(page_texts or "")
     target_set = {normalize_mark(m) for m in (missing_marks or []) if m}
     if target_set and target_set.issubset(found.keys()):
@@ -1985,14 +2075,17 @@ def extract_window_sizes_targeted(
         if mgr.key_count() == 0:
             return found
 
-        # Keep recovery calls fast & focused: max 1 sharp table crop (+ main image = 2 images max)
-        crops = render_smart_table_crops(
-            pdf_path,
-            internal_page_idx,
-            drawing_type or "schedules",
-            max_crops=1,
-            force_zoom=True,
-        )
+        # Prefer exact `fitz.search_for` zoomed crops around actual W# tokens on the sheet;
+        # fall back to 1 sharp Smart Table Crop if marks are raster/SHX strokes.
+        crops = _render_window_mark_crops(pdf_path, internal_page_idx, list(target_set), max_crops=2)
+        if not crops:
+            crops = render_smart_table_crops(
+                pdf_path,
+                internal_page_idx,
+                drawing_type or "schedules",
+                max_crops=1,
+                force_zoom=True,
+            )
         with open(image_path, "rb") as f:
             img_bytes = f.read()
 

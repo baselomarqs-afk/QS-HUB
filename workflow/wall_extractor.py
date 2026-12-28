@@ -11,7 +11,7 @@ STRICT ANTI-DOUBLE-COUNT RULES:
 1. EXCLUDE ALL EXTERNAL PERIMETER WALLS completely — NEVER include outer facade walls in internal wall totals.
 2. COUNT EACH SHARED INTERNAL WALL BETWEEN TWO ADJACENT ROOMS ONCE ONLY (never add both sides of the same wall).
 3. NEVER COUNT THE SAME WALL IN BOTH `int_walls_20cm_m` AND `int_walls_10cm_m` — the two groups must be strictly mutually exclusive (`int_walls_total_m = int_walls_20cm_m + int_walls_10cm_m`).
-4. DO NOT GUESS OR FABRICATE `10cm` WALLS: Measure `int_walls_10cm_m` ONLY for internal partitions that are explicitly labelled `100mm` / `10cm` / `100 THK` OR visibly drawn noticeably thinner (half thickness) than the 200mm walls (e.g. thin bathroom/WC/closet/duct dividers). If no `10cm` / `100mm` partitions are labelled or visibly thinner on this plan, return `0.0` for `int_walls_10cm_m` and set `wall_thickness_printed: false`.
+4. DISTINGUISH 10cm/15cm THIN PARTITIONS FROM 20cm MAIN WALLS: Check the drawing's wall-thickness legend/notes AND compare drawn wall thicknesses carefully. Put thin non-structural interior partitions (visibly thinner lines around bathrooms/WCs, closets/dressing rooms, pantries, shafts/ducts, light kitchen dividers, OR labelled `100mm`/`10cm`/`150mm`) in `int_walls_10cm_m`, and put standard 200mm (20cm) main room-dividing walls in `int_walls_20cm_m`. DO NOT fabricate `10cm` walls if all internal walls on the plan are clearly 200mm thick — return `0.0` and `wall_thickness_printed: false` when no thinner partitions exist.
 
 Extract (ALL in METRES):
 - "int_walls_20cm_m": total length (METRES) of internal 20cm (200mm) main room-dividing walls on this floor.
