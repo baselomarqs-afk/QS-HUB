@@ -252,9 +252,12 @@ _TOKEN_NORM_RE = re.compile(r'[\s\-_./]+')
 def normalize_mark(token: str) -> str:
     """
     Canonicalize a label token for robust matching.
-    Handles 'D1' / 'D 1' / 'D-01' / 'D.1' / 'D/1' / 'd1' → 'D1'.
+    Handles 'D1' / 'D 1' / 'D-01' / 'D.1' / 'DOOR-01' / 'DR-1' → 'D1',
+    and 'W1' / 'W-01' / 'WIN-01' / 'WINDOW-1' → 'W1'.
     """
     norm = _TOKEN_NORM_RE.sub('', str(token or '')).upper()
+    norm = re.sub(r'^(?:WINDOW|WIN)0*([1-9]\d*)$', r'W\1', norm)
+    norm = re.sub(r'^(?:DOOR|DR)0*([1-9]\d*)$', r'D\1', norm)
     return re.sub(r'^([A-Z]+)0+([1-9]\d*)$', r'\1\2', norm)
 
 

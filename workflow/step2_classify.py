@@ -536,13 +536,46 @@ def _classify_structural(raw_text: str, clean_text: str) -> dict:
     return {"detected_type": "unknown", "confidence": "low", "items": []}
 
 
-def _classify_architectural(raw_text: str, clean_text: str) -> dict:
+def extract_title_block_texts(pdf_path: str) -> list[str]:
+    """Extract ONLY text sitting inside CAD Title Block regions (bottom 26% strip OR right 24% border)
+    for every page of `pdf_path` (<1MB RAM, zero rendering). Used to distinguish true Drawing Titles
+    (e.g. 'SECTION A-A' in the title block) from in-drawing section-cut callout bubbles on floor/site plans."""
+    if not pdf_path or not os.path.exists(pdf_path):
+        return []
+    out: list[str] = []
+    try:
+        import fitz
+        from pdf_engine.pdf_loader import release_memory
+        with fitz.open(pdf_path) as doc:
+            for page in doc:
+                r = page.rect
+                pw, ph = float(r.width or 0), float(r.height or 0)
+                if pw <= 0 or ph <= 0:
+                    out.append("")
+                    continue
+                tb_chunks: list[str] = []
+                for blk in (page.get_text("blocks") or []):
+                    x0, y0, x1, y1, btxt = float(blk[0]), float(blk[1]), float(blk[2]), float(blk[3]), str(blk[4] or "")
+                    if not btxt.strip():
+                        continue
+                    # Bottom title bar (bottom 26%) OR right-hand vertical title border (right 24%)
+                    if y1 >= (r.y0 + ph * 0.74) or x0 >= (r.x0 + pw * 0.76):
+                        tb_chunks.append(btxt.strip())
+                out.append("\n".join(tb_chunks))
+        release_memory()
+    except Exception:
+        return []
+    return out
+
+
+def _classify_architectural(raw_text: str, clean_text: str, title_block_text: str | None = None) -> dict:
     """High-precision deterministic classifier for UAE architectural PDF pages."""
     is_skip, reason = _is_non_takeoff_sheet(raw_text, clean_text, "architectural")
     if is_skip:
         return {"detected_type": "unknown", "confidence": "high", "items": [], "reason": reason}
 
     up = clean_text.upper()
+    tb_up = _clean_text(title_block_text).upper() if title_block_text is not None else None
     room_hits = len(_ROOM_WORDS_RE.findall(up))
     mark_hits = len(_PLAN_MARK_RE.findall(up))
     level_markers = _LEVEL_MARKER_RE.findall(up)
@@ -607,10 +640,23 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
             "items": PAGE_ITEMS_MAP["staircase"]["extract_items"],
         }
 
-    # 2c. Explicit Building Section / Cross-Section / Foundation Detail Title
-    # Checked BEFORE floor-plan title match so a section sheet mentioning "GROUND FLOOR" along
-    # the vertical cut (e.g. T3 arch:8) or displaying 3+ FFL markers (T1/T5/T6/T10) routes to
-    # `sections` instead of `ground_floor_plan` or `elevations`!
+    # 2c. Explicit Floor Plan Titles (MUST run BEFORE generic section-cut matching so a floor/roof
+    #     plan containing an in-drawing "SECTION A-A" cut arrow NEVER gets hijacked into `sections`!)
+    #     Exception: if the TITLE BLOCK ITSELF explicitly says SECTION (and NOT a floor plan),
+    #     route directly to `sections` below!
+    _SEC_TITLE_PAT = (
+        r"\b(?:CROSS\s+SECTIONS?|LONGITUDINAL\s+SECTIONS?|BUILDING\s+SECTIONS?|"
+        r"TYPICAL\s+(?:WALL\s+|BUILDING\s+)?SECTIONS?|WALL\s+SECTIONS?|"
+        r"FOUNDATION\s+(?:DETAILS?|SECTIONS?)|SUBSTRUCTURE\s+SECTIONS?|"
+        r"SECTIONS?\s*[\-:]?\s*(?:[A-Z]\s*[\-]?\s*[A-Z]|[1-4]\s*[\-]\s*[1-4])|"
+        r"SEC\.?\s*[\-:]?\s*(?:[A-Z]\s*[\-]\s*[A-Z]|[1-4]\s*[\-]\s*[1-4]))\b"
+    )
+    _FLOOR_TITLE_PAT = (
+        r"\b(?:GROUND\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|G\.?F\.?\s*(?:FLOOR\s+)?PLAN|PROPOSED\s+GROUND\s+FLOOR|"
+        r"(?:1ST|FIRST)\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|1F\s+PLAN|F\.?F\.?\s+PLAN|"
+        r"(?:2ND|SECOND)\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|2F\s+PLAN|"
+        r"(?:MAIN\s+|TOP\s+|UPPER\s+)?ROOF\s+(?:FLOOR\s+)?(?:PLAN|LAYOUT)|PENTHOUSE\s+(?:FLOOR\s+)?PLAN|TERRACE\s+(?:FLOOR\s+)?PLAN)\b"
+    )
     has_elev_finishing = _has_kw(
         up,
         r"\b(?:ELEVATION\s+FINISHING|FRONT\s*&\s*(?:BACK|REAR)\s+ELEVATIONS?|"
@@ -629,36 +675,26 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
             up,
         )
     )
-    has_section_title = _has_kw(
-        up,
-        r"\b(?:CROSS\s+SECTIONS?|LONGITUDINAL\s+SECTIONS?|BUILDING\s+SECTIONS?|"
-        r"TYPICAL\s+(?:WALL\s+|BUILDING\s+)?SECTIONS?|WALL\s+SECTIONS?|"
-        r"FOUNDATION\s+(?:DETAILS?|SECTIONS?)|SUBSTRUCTURE\s+SECTIONS?|"
-        r"SECTIONS?\s*[\-:]?\s*(?:[A-Z]\s*[\-]?\s*[A-Z]|[1-4]\s*[\-]\s*[1-4])|"
-        r"SEC\.?\s*[\-:]?\s*(?:[A-Z]\s*[\-]\s*[A-Z]|[1-4]\s*[\-]\s*[1-4]))\b",
-    )
-    has_explicit_floor_plan_title = _has_kw(
-        up,
-        r"\b(?:GROUND\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|G\.?F\.?\s*(?:FLOOR\s+)?PLAN|"
-        r"(?:1ST|FIRST|2ND|SECOND)\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|"
-        r"ROOF\s+(?:FLOOR\s+)?(?:PLAN|LAYOUT))\b",
-    )
-    # Explicit SECTION A-A / SEC. A-A beats incidental single elevation callout notes (e.g. T1 arch:8);
-    # only defer to elevations if the sheet has a combined/multi-facade elevation title!
-    if (
-        has_section_title
-        and not has_elev_finishing
-        and len(_distinct_dir_elevs) < 2
-        and not (has_explicit_floor_plan_title and mark_hits >= 4)
-        and mark_hits < 6
-    ):
-        return {
-            "detected_type": "sections",
-            "confidence": "high",
-            "items": PAGE_ITEMS_MAP["sections"]["extract_items"],
-        }
 
-    # 3. Explicit Floor Plan Titles (beats exterior elevation callout arrows on the same sheet!)
+    # When title-block text is available (all real PDFs), check `SECTION` strictly inside the
+    # Title Block first: an explicit SECTION drawing title beats incidental elevation notes in
+    # the drawing body, while in-drawing "SECTION A-A" cut bubbles on floor/site plans are ignored!
+    if tb_up is not None and tb_up.strip():
+        _tb_has_sec = _has_kw(tb_up, _SEC_TITLE_PAT)
+        _tb_has_floor = _has_kw(tb_up, _FLOOR_TITLE_PAT)
+        _tb_has_elev = _has_kw(
+            tb_up,
+            r"\b(?:ELEVATION\s+FINISHING|(?:FRONT|REAR|BACK|LEFT|RIGHT|NORTH|SOUTH|EAST|WEST)\s*(?:&\s*(?:FRONT|REAR|BACK|LEFT|RIGHT|NORTH|SOUTH|EAST|WEST)\s*)?ELEVATIONS?|"
+            r"VILLA\s+ELEVATIONS?|EXTERIOR\s+ELEVATIONS?|MAIN\s+ELEVATIONS?|SIDE\s+ELEVATIONS?|ELEVATIONS?\s*&\s*SECTIONS?)\b",
+        )
+        if _tb_has_sec and not _tb_has_floor and not _tb_has_elev and mark_hits < 6:
+            return {
+                "detected_type": "sections",
+                "confidence": "high",
+                "items": PAGE_ITEMS_MAP["sections"]["extract_items"],
+            }
+
+    # 3. Explicit Floor Plan Titles (beats in-drawing section-cut arrows & exterior elevation callout arrows!)
     if _has_kw(up, r"\b(?:GROUND\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|G\.?F\.?\s*(?:FLOOR\s+)?PLAN|PROPOSED\s+GROUND\s+FLOOR)\b") and not _has_kw(up, r"\bSTAIR\s+PLAN\b"):
         return {
             "detected_type": "ground_floor_plan",
@@ -684,6 +720,31 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
             "items": PAGE_ITEMS_MAP["roof_floor_plan"]["extract_items"],
         }
 
+    # 3b. Soft Setting Out / Site Plan check BEFORE fallback section-cut matching so a site plan
+    #     carrying a "SECTION A-A" cut arrow across the plot/yard is NEVER misclassified as `sections`!
+    has_site_content = (
+        _has_kw(up, r"\b(?:INTERLOCK(?:ING)?\s+PAV\w*|CAR\s+PARK(?:ING)?|CAR\s+ENTRANCE|PLOT\s+LIMIT|PLOT\s+BOUNDARY|SETBACK)\b")
+        and room_hits < 3
+    )
+
+    # 3c. Fallback Section Sheet Match (when title_block_text wasn't supplied, e.g. raw-text mode,
+    #     OR when title block used SHX strokes while section title appears in body text without
+    #     any floor-plan or site-plan markers).
+    _sec_source = tb_up if (tb_up is not None and tb_up.strip()) else up
+    has_section_title = _has_kw(_sec_source, _SEC_TITLE_PAT)
+    if (
+        has_section_title
+        and not has_elev_finishing
+        and len(_distinct_dir_elevs) < 2
+        and not has_site_content
+        and mark_hits < 6
+    ):
+        return {
+            "detected_type": "sections",
+            "confidence": "high",
+            "items": PAGE_ITEMS_MAP["sections"]["extract_items"],
+        }
+
     # 4. Exterior Villa Elevations (sections already routed above!)
     distinct_levels = {re.search(r"\d+\.\d{1,2}", m).group(0) for m in level_markers if re.search(r"\d+\.\d{1,2}", m)}
     if (has_elev_finishing or has_elev_words) and mark_hits < 6 and room_hits < 4:
@@ -700,10 +761,6 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
         }
 
     # 4c. Soft Setting Out content fallback (ONLY after ruling out explicit elevations, sections, and floor plans)
-    has_site_content = (
-        _has_kw(up, r"\b(?:INTERLOCK(?:ING)?\s+PAV\w*|CAR\s+PARK(?:ING)?|CAR\s+ENTRANCE|PLOT\s+LIMIT|PLOT\s+BOUNDARY|SETBACK)\b")
-        and room_hits < 3
-    )
     if has_site_content:
         return {
             "detected_type": "setting_out",
@@ -754,7 +811,7 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
     return {"detected_type": "unknown", "confidence": "low", "items": [], "needs_vision": True}
 
 
-def _classify_single(text: str, pdf_type: str) -> dict:
+def _classify_single(text: str, pdf_type: str, title_block_text: str | None = None) -> dict:
     """
     Deterministic first-pass page classifier (fast, word-boundary safe, domain-isolated).
     Returns {detected_type, confidence ('high'|'medium'|'low'), items, ...}.
@@ -773,7 +830,7 @@ def _classify_single(text: str, pdf_type: str) -> dict:
     if pdf_type == "structural":
         return _classify_structural(text or "", clean)
     if pdf_type == "architectural":
-        return _classify_architectural(text or "", clean)
+        return _classify_architectural(text or "", clean, title_block_text=title_block_text)
     return {"detected_type": "unknown", "confidence": "low", "items": []}
 
 

@@ -49,10 +49,37 @@ def sanity_check(data: Dict[str, Any], custom_bounds: Dict[str, Any] = None) -> 
             lo, hi = bounds[k]
             warns.append(f"{k} = {v} is outside typical range ({lo}-{hi})")
 
+    # ── Physical plot_area vs gf_area check ───────────────────────────────────
+    pa = data.get("plot_area")
+    ga = data.get("gf_area")
+    if pa and ga:
+        try:
+            if float(pa) > 0 and float(ga) > float(pa):
+                warns.append(
+                    f"[CRITICAL] gf_area ({float(ga):.1f} m²) exceeds plot_area ({float(pa):.1f} m²) — "
+                    f"impossible for a villa footprint; verify Ground Floor area and Plot area."
+                )
+        except Exception:
+            pass
+
+    # ── Roof slab area vs main floor area (stair-room / upper-roof check) ─────
+    rs_a = data.get("roof_slab_area")
+    if rs_a and ga:
+        try:
+            f1_a = float((data.get("floors") or {}).get("1f", {}).get("area") or 0)
+            s1_a = float((data.get("schedules") or {}).get("slab_1st", {}).get("slab_area") or 0)
+            main_a = max(float(ga), f1_a, s1_a)
+            if main_a >= 100.0 and 0 < float(rs_a) < (main_a * 0.40):
+                warns.append(
+                    f"[WARNING] roof_slab_area ({float(rs_a):.1f} m²) is < 40% of main floor area ({main_a:.1f} m²) — "
+                    f"may have extracted only the stair-room / upper-roof slab; verify main roof slab area."
+                )
+        except Exception:
+            pass
+
     # ── Bbox vs gf_area cross-check ───────────────────────────────────────────
     ll = data.get("longest_length")
     lw = data.get("longest_width")
-    ga = data.get("gf_area")
     if ll and lw and ga:
         try:
             ratio = float(ga) / (float(ll) * float(lw))

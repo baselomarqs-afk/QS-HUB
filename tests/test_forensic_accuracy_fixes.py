@@ -729,5 +729,118 @@ def test_503_single_flight_probe_classify_lite_sections_and_no_easyocr():
     assert "easyocr" not in src_code
 
 
+def test_gf_area_plot_ceiling_and_roof_slab_stairhead_distinction():
+    """Verify: (1) valid gf_area (~235 m²) is NEVER inflated above plot_area (503 m²) by an
+    over-read bbox (32×31m -> 843 m²); (2) an over-read gf_area > plot_area is caught by both
+    reconstruct_project_inputs and sanity_check; (3) a 44.75 m² stairhead slab never blocks
+    a 223 m² main roof slab and flags Step 4 when only a stairhead slab exists."""
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.project_boq_bridge import build_inputs, compute_all_quantities
+    from engine.sanity_checker import sanity_check
+
+    # Case A: valid gf_area=235, plot_area=503, over-read bbox=32x31=992 -> gf_area MUST stay 235!
+    state_a = {
+        "extraction_results": {
+            "str_p1_fnd": {"_ok": True, "drawing_type": "foundations", "longest_length": 32.0, "longest_width": 31.0},
+            "str_p2_roof_upper": {"_ok": True, "drawing_type": "roof_slab", "slab_area": 44.75, "slab_thickness": 0.25},
+            "str_p3_roof_main": {"_ok": True, "drawing_type": "roof_slab", "slab_area": 223.0, "slab_thickness": 0.25},
+            "arch_p1_gf": {"_ok": True, "drawing_type": "ground_floor_plan", "total_floor_area": 235.0, "ext_perimeter": 64.0},
+            "arch_p2_1f": {"_ok": True, "drawing_type": "first_floor_plan", "total_floor_area": 228.0, "ext_perimeter": 64.0},
+            "arch_p3_site": {"_ok": True, "drawing_type": "setting_out", "plot_area": 503.0},
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state_a)
+    cad_a = state_a["confirmed_auto_data"]
+    assert cad_a["gf_area"] == 235.0
+    assert cad_a["gf_area"] <= cad_a["plot_area"]
+    # Main roof slab (223 m²) beats earlier 44.75 m² stairhead slab!
+    assert cad_a["roof_slab_area"] == 223.0
+
+    # Interlock must stay positive (503 - 235 = 268), NOT zeroed by inflated gf_area!
+    res_a, _ = compute_all_quantities({
+        "structural_levels": 2,
+        "plot_area": cad_a["plot_area"],
+        "gf_area": cad_a["gf_area"],
+        "roof_slab_area": cad_a["roof_slab_area"],
+        "floors": cad_a["floors"],
+        "schedules": cad_a["schedules"],
+    })
+    assert res_a["interlock_paving"] == 268.0
+
+    # Case B: only 44.75 m² stairhead roof slab extracted on a 235 m² villa -> flagged in Step 4 & sanity_check
+    state_b = {
+        "extraction_results": {
+            "str_p2_roof_upper": {"_ok": True, "drawing_type": "roof_slab", "slab_area": 44.75, "slab_thickness": 0.25},
+            "arch_p1_gf": {"_ok": True, "drawing_type": "ground_floor_plan", "total_floor_area": 235.0, "ext_perimeter": 64.0},
+            "arch_p2_1f": {"_ok": True, "drawing_type": "first_floor_plan", "total_floor_area": 228.0, "ext_perimeter": 64.0},
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state_b)
+    assert "roof_slab_area" in state_b["confirmed_auto_data"]["field_warnings"]
+    sc_warns = sanity_check({"plot_area": 503.0, "gf_area": 852.0, "roof_slab_area": 44.75})
+    assert any("exceeds plot_area" in w for w in sc_warns)
+    assert any("roof_slab_area" in w for w in sc_warns)
+
+    # Case C: bridge also enforces gf_area <= plot_area
+    base_c, _, _ = build_inputs({
+        "plot_area": 503.0,
+        "gf_area": 852.0,
+        "longest_length": 32.0,
+        "longest_width": 31.0,
+        "floors": {"gf": {"area": 852.0}, "1f": {"area": 228.0}},
+    })
+    assert base_c["gf_area"] == 228.0
+
+
+def test_window_text_recovery_and_title_block_sections_vs_plans():
+    """Verify: (1) WIN-1 / W-01 normalize to W1 and parse mm/cm/m W×H sizes; (2) in-drawing
+    'SECTION A-A' cut bubbles on roof_floor_plan or setting_out NEVER hijack them into sections,
+    while title-block 'SECTION A-A' classifies as sections even with elevation notes in body."""
+    from _pdf_utils import normalize_mark
+    from workflow.step3_extract import parse_window_sizes_from_text, SETTING_OUT_PROMPT
+
+    assert normalize_mark("WIN-1") == "W1"
+    assert normalize_mark("WINDOW-02") == "W2"
+    assert normalize_mark("W-01") == "W1"
+    assert normalize_mark("DR-03") == "D3"
+
+    txt_sched = "WINDOW SCHEDULE\nW-01  1500 x 2400 mm\nWIN-2  180 x 210 cm\nSW-03  2.40 X 2.60 m"
+    sz = parse_window_sizes_from_text(txt_sched)
+    assert sz["W1"] == (1.50, 2.40)
+    assert sz["W2"] == (1.80, 2.10)
+    assert sz["SW3"] == (2.40, 2.60)
+
+    # Roof plan with in-drawing SECTION A-A cut bubble -> MUST stay roof_floor_plan!
+    roof_res = _classify_single(
+        "MAIN ROOF PLAN\nPARAPET WALL\nSECTION A-A\nSECTION B-B\nF.F.L +8.20",
+        "architectural",
+        title_block_text="PROJECT: VILLA\nDRAWING TITLE: ROOF FLOOR PLAN\nSHEET: A-05",
+    )
+    assert roof_res["detected_type"] == "roof_floor_plan"
+
+    # Site/setting-out plan with in-drawing SECTION A-A cut bubble -> MUST stay setting_out!
+    site_res = _classify_single(
+        "INTERLOCKING PAVING\nPLOT BOUNDARY\nCAR ENTRANCE\nSETBACK 3.0M\nSECTION A-A",
+        "architectural",
+        title_block_text="PROJECT: VILLA\nDRAWING TITLE: SITE LAYOUT\nSHEET: A-01",
+    )
+    assert site_res["detected_type"] == "setting_out"
+
+    # True section sheet with SECTION A-A in Title Block + elevation note in body -> MUST be sections!
+    sec_res = _classify_single(
+        "SECTION A-A\nSEE FRONT ELEVATION AND REAR ELEVATION FOR CLADDING\nF.F.L +0.60\nF.F.L +4.20\nF.F.L +7.80",
+        "architectural",
+        title_block_text="PROJECT: VILLA\nDRAWING TITLE: SECTION A-A\nSHEET: A-08",
+    )
+    assert sec_res["detected_type"] == "sections"
+
+    # Setting-out prompt explicitly covers drawn boundary/compound wall runs & excludes existing neighbor walls
+    assert "BOUNDARY WALL" in SETTING_OUT_PROMPT
+    assert "EXISTING BOUNDARY WALL" in SETTING_OUT_PROMPT
+
+
+
 
 

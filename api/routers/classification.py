@@ -9,7 +9,7 @@ from PIL import Image
 from api.auth import get_current_user
 from utils.db import safe_query, safe_execute
 from pdf_engine.smart_classifier import PAGE_ITEMS_MAP
-from workflow.step2_classify import _classify_single, classify_pages_hybrid
+from workflow.step2_classify import _classify_single, classify_pages_hybrid, extract_title_block_texts
 
 router = APIRouter()
 
@@ -147,12 +147,20 @@ def execute_project_classification(project_id: int, user_id: int, progress_cb=No
 
     arch_boundaries = state_data.get("arch_boundaries") or []
     arch_texts = []
+    arch_title_blocks = []
     for b in arch_boundaries:
         pdf_p = os.path.join(project_cache, b.get("pdf_path", ""))
         if os.path.exists(pdf_p):
-            arch_texts.extend(extract_page_text(pdf_p))
+            p_texts = extract_page_text(pdf_p)
+            arch_texts.extend(p_texts)
+            tb_texts = extract_title_block_texts(pdf_p)
+            if len(tb_texts) == len(p_texts):
+                arch_title_blocks.extend(tb_texts)
+            else:
+                arch_title_blocks.extend([""] * len(p_texts))
     if not arch_texts:
         arch_texts = state_data.get("arch_texts") or []
+        arch_title_blocks = []
 
     classified = []
 
@@ -170,7 +178,8 @@ def execute_project_classification(project_id: int, user_id: int, progress_cb=No
         classified.append(entry)
 
     for i, txt in enumerate(arch_texts):
-        cls_info = _classify_single(txt, "architectural")
+        tb_txt = arch_title_blocks[i] if i < len(arch_title_blocks) else None
+        cls_info = _classify_single(txt, "architectural", title_block_text=tb_txt)
         classified.append({
             "pdf": "architectural",
             "page_index": i,

@@ -113,8 +113,9 @@ Return ONLY this JSON:
  "confidence":"high|medium|low","notes":""}"""
 
 ROOF_SLAB_PROMPT = """You are reading a ROOF SLAB / BEAM framing plan + schedule of a UAE villa.
+CRITICAL DISTINCTION: Extract the MAIN ROOF SLAB area covering the upper floor below (typically similar in scale to the Ground/First Floor slab, e.g. 120-450 m²) — NEVER extract ONLY the tiny stair-room / staircase-head / upper-roof / penthouse slab (e.g. 20-50 m²)!
 Extract (ALL in METRES):
-- "slab_area": total roof slab area (m²)
+- "slab_area": MAIN roof slab area covering the building footprint below (m²) — NOT just the small stairhead/upper-roof slab!
 - "slab_thickness": slab thickness (m, e.g. 0.25)
 - "roof_perimeter": TOTAL outer main-roof parapet perimeter (m) = exact perimeter around the FULL outer boundary of the main roof slab (excluding any small interior stairhead/penthouse sub-loop when tracing the main roof perimeter — NEVER return only a 20-28m stairhead room perimeter!)
 - "beams": list EVERY suspended roof beam mark (RB1, RFB1, B1 — EXCLUDE tie/ground beams TB/GB; mark hidden/flat beams with "is_hidden":true):
@@ -129,13 +130,13 @@ Return ONLY this JSON:
 SCHEDULE_PROMPT = """You are reading DOOR and/or WINDOW SCHEDULES of a UAE villa.
 
 IMPORTANT RULES:
-- Extract EVERY SINGLE ROW of the window, glazing, curtain wall, louver, and door schedule tables on this sheet (W1..W30, SW1.., CW1.., V1.., P1.., D1..D30, MD1.., SD1..). DO NOT truncate or stop after the first few rows!
-- Dimensions (width, height) come FROM THE SCHEDULE TABLE — read them precisely.
+- Extract EVERY SINGLE ROW of the window, glazing, curtain wall, louver, and door schedule tables on this sheet (W1..W30, WIN-1.., SW1.., CW1.., V1.., P1.., D1..D30, MD1.., SD1..). DO NOT truncate or stop after the first few rows!
+- Dimensions (width, height) come FROM THE SCHEDULE TABLE — read them precisely, including merged "SIZE (W x H)" or "DIMENSIONS (W × H)" columns!
+- CHECK UNITS CAREFULLY (mm, cm, or m) and ALWAYS convert to MILLIMETRES in the output: e.g. 1.50 m -> 1500, 150 cm -> 1500, 1500 mm -> 1500.
 - READ THE QUANTITY / TOTAL COLUMN (QTY / NO. / COUNT / NOS / TOTAL) for EACH mark — this is the
   authoritative TOTAL number of that door/window TYPE in the whole villa. If a schedule splits counts
   by floor (e.g. GF + 1F + Roof), SUM them into "count". NEVER default the count to 1 when a quantity
   column is printed!
-- Return dimensions in MILLIMETRES so the system can convert them accurately.
 - STRICT RULE: This is a RESIDENTIAL VILLA. Ignore only explicitly commercial "SHOP" / "RETAIL" rows.
 
 Extract every residential row of the door schedule table:
@@ -180,7 +181,10 @@ Extract (ALL in METRES / SQUARE METRES — read ONLY explicit printed plot bound
   CRITICAL UAE UNIT RULE: Dubai/UAE site plans almost always print BOTH SQ.FT and SQ.M (1 m² = 10.7639 sq.ft).
   ALWAYS return SQUARE METRES (m²) — NEVER SQ.FT! If only SQ.FT is printed (e.g. 6,458 SQ.FT), divide by 10.7639 (= 600 m²).
   If plot boundary side dimensions are shown (e.g. 25.0m x 30.0m), verify plot_area ≈ plot_length_m * plot_width_m.
-- "compound_length": ONLY the actual drawn or scheduled COMPOUND / BOUNDARY WALL length (m) shown on the site plan (exclude open driveway/gate gaps or unwalled boundaries; do NOT blindly compute 2*(plot_length+plot_width) unless the compound wall is explicitly drawn along all 4 sides). Return null if not drawn/labelled.
+- "compound_length": The TOTAL length (m) of the ACTUAL DRAWN / LABELLED NEW/PROPOSED COMPOUND / BOUNDARY / FENCE WALL runs shown on this site plan (look for labels like "BOUNDARY WALL", "COMPOUND WALL", "FENCE WALL", "B.W.", or hatched/dimensioned wall runs around the plot).
+  * If compound/boundary wall runs ARE clearly drawn and dimensioned on the site plan, SUM their actual lengths — do NOT return null or 0!
+  * EXCLUDE sides explicitly labelled "EXISTING BOUNDARY WALL" / "NEIGHBOR WALL" and exclude open driveway/gate gaps when only specific sides have a new compound wall — do NOT blindly copy the full plot perimeter 2*(L+W) when only partial sides have a compound wall.
+  * Return null ONLY if no compound/boundary wall is shown or dimensioned anywhere on the sheet.
 - "interlock_area_m2": Explicit printed paved/interlock/hardscape area (m²) ONLY if directly labelled in the site-plan area table or hatched paving zone with printed dimensions, else null
 - "landscape_pool_area_m2": Explicit printed garden/landscape/softscape/swimming-pool unpaved area (m²) ONLY if directly labelled on the site plan, else null
 
@@ -1870,6 +1874,146 @@ def merge_schedule_json_to_results(results: dict):
                 sched_entry["_ok"] = True
         except Exception as e:
             print(f"Error loading _openings_data.json: {e}")
+
+
+# ── General Window Dimension Recovery (when marks are counted but W x H are missing) ──
+
+WINDOW_SIZES_RECOVERY_PROMPT = """You are reading an architectural sheet (Window Schedule, Elevation, or Floor Plan) of a UAE villa.
+Window marks were counted on the floor plans, but their real Width × Height dimensions are still missing.
+Look carefully at ALL schedule tables, merged `SIZE (W x H)` columns, dimension lines, and window callouts for these marks: {marks_hint}
+
+UNIT RULES (CRITICAL):
+- Read printed units carefully (`mm`, `cm`, or `m`) and return EVERY width and height strictly in METRES:
+  * Millimetres (e.g. 1500 x 2400 mm) -> width_m: 1.50, height_m: 2.40
+  * Centimetres (e.g. 150 x 240 cm) -> width_m: 1.50, height_m: 2.40
+  * Metres (e.g. 1.50 x 2.40 m) -> width_m: 1.50, height_m: 2.40
+- Handle any mark prefix format (`W1`, `W-01`, `WIN-1`, `WINDOW-1`, `SW1`, `CW1`, `V1`, `P1`).
+- NEVER invent or guess sizes — return ONLY marks whose real dimensions are printed on this sheet!
+
+Return ONLY this JSON (no markdown):
+{{"windows": [{{"mark": "W1", "width_m": 1.50, "height_m": 2.40}}], "confidence": "high|medium|low"}}"""
+
+
+def _coerce_opening_dim_to_m(raw_val, unit_hint: str = "") -> float:
+    """Convert a printed window width/height (m, cm, or mm) reliably into metres."""
+    try:
+        v = float(str(raw_val).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return 0.0
+    if v <= 0:
+        return 0.0
+    u = (unit_hint or "").strip().lower()
+    if u == "mm":
+        v /= 1000.0
+    elif u == "cm":
+        v /= 100.0
+    elif u == "m":
+        pass
+    else:
+        if v >= 450.0:
+            v /= 1000.0
+        elif v > 20.0:
+            v /= 100.0
+    return round(v, 3) if 0.20 <= v <= 12.0 else 0.0
+
+
+def parse_window_sizes_from_text(text: str) -> dict[str, tuple[float, float]]:
+    """Deterministically extract `{NORMALIZED_MARK: (width_m, height_m)}` from PDF text
+    for window schedules / callouts (`W-01 1500x2400`, `WIN-1 150 x 210 cm`, `W2 1.80 x 1.50 m`)."""
+    if not text or not text.strip():
+        return {}
+    out: dict[str, tuple[float, float]] = {}
+    pat = re.compile(
+        r"(?<![A-Z0-9.])((?:WINDOW|WIN|CW|KW|SW|AW|FW|LW|RW|TW|VW|BW|DW|LV|EV|W|V)[\-\s]?0*[1-9]\d?)"
+        r"[^\n\d]{0,30}?(\d{1,4}(?:\.\d{1,2})?)\s*(mm|cm|m)?\s*[xX×\*]\s*(\d{1,4}(?:\.\d{1,2})?)\s*(mm|cm|m)?\b",
+        re.IGNORECASE,
+    )
+    for m in pat.finditer(text):
+        mk = normalize_mark(m.group(1))
+        u1 = m.group(3) or m.group(5) or ""
+        u2 = m.group(5) or m.group(3) or ""
+        w_m = _coerce_opening_dim_to_m(m.group(2), u1)
+        h_m = _coerce_opening_dim_to_m(m.group(4), u2)
+        if mk and w_m > 0 and h_m > 0 and mk not in out:
+            out[mk] = (round(w_m, 2), round(h_m, 2))
+    return out
+
+
+def extract_window_sizes_targeted(
+    image_path: str | None,
+    pdf_path: str | None,
+    internal_page_idx: int | None,
+    drawing_type: str,
+    missing_marks: list[str],
+    page_texts: str = "",
+) -> dict[str, tuple[float, float]]:
+    """Recover missing `{NORMALIZED_MARK: (width_m, height_m)}` from a candidate sheet
+    (schedules / elevations / floor plans) using deterministic text parsing first,
+    then high-res Smart Table Crop + strong Vision if needed."""
+    found = parse_window_sizes_from_text(page_texts or "")
+    target_set = {normalize_mark(m) for m in (missing_marks or []) if m}
+    if target_set and target_set.issubset(found.keys()):
+        return found
+
+    if not image_path or not os.path.exists(image_path):
+        return found
+
+    try:
+        import asyncio
+        from utils.key_manager import get_key_manager
+        from workflow.table_cropper import render_smart_table_crops
+
+        mgr = get_key_manager()
+        if mgr.key_count() == 0:
+            return found
+
+        crops = render_smart_table_crops(
+            pdf_path,
+            internal_page_idx,
+            drawing_type or "schedules",
+            max_crops=3,
+            force_zoom=True,
+        )
+        with open(image_path, "rb") as f:
+            img_bytes = f.read()
+
+        marks_hint = ", ".join(sorted(target_set)[:30]) if target_set else "W1..W30, SW1.., CW1.., V1.."
+        prompt = WINDOW_SIZES_RECOVERY_PROMPT.format(marks_hint=marks_hint)
+        if page_texts and page_texts.strip():
+            prompt += f"\n\n--- RAW TEXT ---\n{page_texts[:3500]}\n-----------------"
+
+        raw = asyncio.run(
+            _ask_ai_with_retry(
+                img_bytes,
+                prompt,
+                mgr,
+                force_reextract=True,
+                extra_images=crops,
+                use_thinking=True,
+                thinking_budget=1024,
+                tier="quantity",
+            )
+        )
+        parsed = parse_json(raw)
+        for item in (parsed.get("windows") or []):
+            if not isinstance(item, dict):
+                continue
+            mk = normalize_mark(str(item.get("mark") or item.get("type") or "").strip())
+            if not mk:
+                continue
+            w_raw = item.get("width_m") if item.get("width_m") not in (None, "") else (item.get("width_mm") or item.get("width_cm") or item.get("width"))
+            h_raw = item.get("height_m") if item.get("height_m") not in (None, "") else (item.get("height_mm") or item.get("height_cm") or item.get("height"))
+            wu = "mm" if (item.get("width_mm") and not item.get("width_m")) else ("cm" if (item.get("width_cm") and not item.get("width_m")) else "")
+            hu = "mm" if (item.get("height_mm") and not item.get("height_m")) else ("cm" if (item.get("height_cm") and not item.get("height_m")) else "")
+            w_m = _coerce_opening_dim_to_m(w_raw, wu)
+            h_m = _coerce_opening_dim_to_m(h_raw, hu)
+            if w_m > 0 and h_m > 0 and mk not in found:
+                found[mk] = (round(w_m, 2), round(h_m, 2))
+    except Exception as exc:
+        print(f"  [window_size_recovery] skipped ({drawing_type}): {exc}")
+
+    return found
+
 
 
 

@@ -410,8 +410,9 @@ Return ONLY this JSON:
 {"slab_area":null,"slab_thickness":0.20,"confidence":"high|medium|low","notes":""}"""
 
 ROOF_SLAB_AREA_PROMPT = """You are reading a ROOF SLAB framing plan of a UAE villa.
-Extract the roof slab dimensions, FULL parapet perimeter, AND any columns rising above the roof slab (ALL in METRES):
-- "slab_area": total roof slab area (m²)
+CRITICAL DISTINCTION: Extract the MAIN ROOF SLAB area covering the upper floor below (typically similar in scale to the Ground/First Floor slab, e.g. 120-450 m²) — NEVER extract ONLY the tiny stair-room / staircase-head / upper-roof / penthouse slab (e.g. 20-50 m²)!
+Extract the main roof slab dimensions, FULL outer parapet perimeter, AND any columns rising above the roof slab (ALL in METRES):
+- "slab_area": MAIN roof slab area covering the building footprint below (m²) — NOT just the small stairhead/upper-roof slab!
 - "slab_thickness": slab thickness (m, e.g. 0.25)
 - "roof_perimeter": TOTAL outer main-roof parapet perimeter (m) = exact perimeter around the FULL outer boundary of the main roof slab (excluding any small interior stairhead/penthouse sub-loop when tracing the main roof perimeter — NEVER return only a 20-28m stairhead room perimeter!)
 - "roof_columns": list of any columns continuing above the roof slab (staircase head / lift core / penthouse columns shown on this plan), e.g. [{"mark":"C1","width_m":0.20,"length_m":0.60,"count":4}], else []

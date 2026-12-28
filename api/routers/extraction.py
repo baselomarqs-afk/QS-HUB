@@ -773,20 +773,94 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
 
     # Build targeted re-zoom retry queue (max 2 sheets, max 1 retry per sheet, 95s budget with live heartbeats)
     retry_map = get_pages_to_retry_from_warnings(warnings) if warnings else {}
-    # Hard Window Invariant: if windows were counted (> 0) but window_area == 0.0, ALWAYS force
-    # targeted re-zoom on schedule & elevation sheets before ever flagging missing dimensions!
+    # General Window Size Recovery Pass: whenever window marks were counted (> 0) on floor
+    # plans but window_area is still 0.0 m² (missing W × H), run a bounded high-res crop pass
+    # over schedules -> elevations -> GF/1F plans to recover real printed dimensions!
     _op_tot = (confirmed.get("openings") or {}).get("totals") or {}
-    _win_cnt_chk = int(_op_tot.get("window_count") or len((confirmed.get("openings") or {}).get("windows") or []))
+    _cur_wins_list = (confirmed.get("openings") or {}).get("windows") or []
+    _win_cnt_chk = int(_op_tot.get("window_count") or len(_cur_wins_list))
     _win_area_chk = float(_op_tot.get("window_area") or 0.0)
     if _win_cnt_chk > 0 and _win_area_chk <= 0.0:
-        _win_retry_msg = (
-            f"Hard Window Invariant: {_win_cnt_chk} windows were counted on the plans, "
-            "but extracted window_area is 0.0 m². Zoom into every row of the Window Schedule / "
-            "Elevations and extract exact width_mm x height_mm for every window mark."
+        import time as _t_win
+        from workflow.step3_extract import extract_window_sizes_targeted
+
+        _missing_win_marks = [
+            normalize_mark(str(w.get("mark") or "").strip())
+            for w in _cur_wins_list
+            if (w.get("mark") and (float(w.get("width_m") or 0) <= 0 or float(w.get("height_m") or 0) <= 0))
+        ]
+        _win_prio = ("schedules", "window_schedule", "arch_windows", "elevations", "ground_floor_plan", "first_floor_plan")
+        _win_cands = sorted(
+            [p for p in ready if p.get("pdf") == "architectural" and p.get("detected_type") in _win_prio],
+            key=lambda p: (_win_prio.index(p["detected_type"]), int(p.get("page_index", 0))),
         )
-        for _wdt in ("schedules", "window_schedule", "arch_windows", "elevations"):
-            if any(p.get("detected_type") == _wdt for p in ready):
-                retry_map.setdefault(_wdt, []).append(_win_retry_msg)
+        _recovered_sizes: dict[str, tuple[float, float]] = {}
+        _win_deadline = _t_win.monotonic() + 45.0
+        _emit(87, "Recovering missing window W×H dimensions from schedules & elevations...")
+        for wp in _win_cands[:3]:
+            if _t_win.monotonic() >= _win_deadline:
+                break
+            w_idx = int(wp.get("page_index", 0))
+            w_img = os.path.join(project_cache, f"arch_page_{w_idx}.jpg")
+            w_pdf, w_iidx = _resolve_pdf_page("arch", w_idx)
+            w_txt = _read_full_pdf_page_text(w_pdf, w_iidx, arch_texts[w_idx] if w_idx < len(arch_texts) else "")
+            rem_w = max(8.0, _win_deadline - _t_win.monotonic())
+            got_w = _run_bounded(
+                f"win_size_recovery_{wp['detected_type']}",
+                lambda _img=w_img, _pdf=w_pdf, _ii=w_iidx, _dt=wp["detected_type"], _tx=w_txt: extract_window_sizes_targeted(
+                    _img, _pdf, _ii, _dt, _missing_win_marks, _tx
+                ),
+                timeout_s=rem_w,
+            ) or {}
+            for mk_r, sz_r in got_w.items():
+                if mk_r not in _recovered_sizes:
+                    _recovered_sizes[mk_r] = sz_r
+            _release_memory()
+            if _missing_win_marks and all(m in _recovered_sizes for m in _missing_win_marks):
+                break
+
+        if _recovered_sizes:
+            # Attach recovered real dimensions onto _vector_openings and/or schedule results
+            _vo = state_data.get("_vector_openings")
+            if isinstance(_vo, dict) and _vo.get("windows"):
+                for vw in _vo["windows"]:
+                    nmk = normalize_mark(str(vw.get("mark") or "").strip())
+                    if nmk in _recovered_sizes and (float(vw.get("width_m") or 0) <= 0 or float(vw.get("height_m") or 0) <= 0):
+                        vw["width_m"], vw["height_m"] = _recovered_sizes[nmk]
+                        vw["size_source"] = "targeted_crop_recovery"
+            # Also update or attach schedule window records so reconstruct_project_inputs sees them
+            _sched_target = next(
+                (v for v in results.values() if isinstance(v, dict) and v.get("_ok") and (v.get("drawing_type") or v.get("detected_type")) in ("schedules", "window_schedule", "arch_windows")),
+                None,
+            )
+            if _sched_target is not None:
+                _existing_sw = list(_sched_target.get("windows") or [])
+                _sw_by_mk = {normalize_mark(str(x.get("mark") or "").strip()): x for x in _existing_sw if x.get("mark")}
+                for mk_r, (wm_r, hm_r) in _recovered_sizes.items():
+                    if mk_r in _sw_by_mk:
+                        if float(_sw_by_mk[mk_r].get("width_m") or 0) <= 0:
+                            _sw_by_mk[mk_r]["width_m"] = wm_r
+                        if float(_sw_by_mk[mk_r].get("height_m") or 0) <= 0:
+                            _sw_by_mk[mk_r]["height_m"] = hm_r
+                    else:
+                        _existing_sw.append({"mark": mk_r, "width_m": wm_r, "height_m": hm_r, "count": 1})
+                _sched_target["windows"] = _existing_sw
+            state_data["extraction_results"] = results
+            reconstruct_project_inputs(state_data)
+            confirmed = state_data.get("confirmed_auto_data") or {}
+            warnings = sanity_check(confirmed, custom_settings)
+            _op_tot = (confirmed.get("openings") or {}).get("totals") or {}
+            _win_area_chk = float(_op_tot.get("window_area") or 0.0)
+
+        if _win_area_chk <= 0.0:
+            _win_retry_msg = (
+                f"Hard Window Invariant: {_win_cnt_chk} windows were counted on the plans, "
+                "but extracted window_area is 0.0 m². Zoom into every row of the Window Schedule / "
+                "Elevations and extract exact width_mm x height_mm for every window mark."
+            )
+            for _wdt in ("schedules", "window_schedule", "arch_windows", "elevations"):
+                if any(p.get("detected_type") == _wdt for p in ready):
+                    retry_map.setdefault(_wdt, []).append(_win_retry_msg)
     for afl in audit_flags:
         if afl.get("should_rezoom") and afl.get("drawing_type"):
             retry_map.setdefault(afl["drawing_type"], []).append(afl["reason"])

@@ -662,9 +662,13 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
     # ground-floor area is the reliable anchor. General for every villa.
     _LL, _LW = base["longest_length"], base["longest_width"]
     _bbox_area = (_LL * _LW) if (_LL > 0 and _LW > 0) else 0.0
-    _gf_area_suspect = bool(_bbox_area > 0 and gf_area > _bbox_area * 1.15)
-    # Also collect valid extracted slab/floor areas (>= 100 m²) so an invalid/under-read
-    # gf_area (< 100 m², e.g. 32.99 m² on Train 8) NEVER crushes valid structural slabs!
+    _plot_cap = safe_float(base.get("plot_area"))
+    _gf_exceeds_plot = bool(_plot_cap > 0 and gf_area > _plot_cap)
+    _gf_area_suspect = bool(_gf_exceeds_plot or (_bbox_area > 0 and gf_area > _bbox_area * 1.15))
+    # Collect valid extracted slab/floor areas (>= 100 m², and <= plot_area when plot_area > 0)
+    # so an invalid/under-read gf_area (< 100 m²) NEVER crushes valid structural slabs, and an
+    # over-read area NEVER inflates gf_area above plot_area!
+    _max_sane_area = min(_plot_cap, 1500.0) if _plot_cap >= 120.0 else 1500.0
     _valid_peer_slab_areas = [
         a for a in (
             safe_float((project.get("floors") or {}).get("1f", {}).get("area")),
@@ -674,20 +678,31 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
             safe_float((project.get("schedules") or {}).get("roof_slab", {}).get("slab_area")),
             safe_float(base.get("roof_slab_area")),
         )
-        if 100.0 <= a <= 1500.0
+        if 100.0 <= a <= _max_sane_area
     ]
     if _gf_area_suspect:
-        # Fix #5: Never let a misread gf_area (e.g. plot area or total BUA read as GF area,
-        # like 1001.58 m² vs 209 m² footprint on Train 9) overwrite valid 1F/Roof slab areas!
+        # Never let a misread gf_area (e.g. > plot_area or > 1.15 * bbox) overwrite valid 1F/Roof slab areas!
+        _upper_cap = min(_bbox_area * 1.15, _max_sane_area) if _bbox_area > 0 else _max_sane_area
+        _lower_cap = (0.40 * _bbox_area) if (_bbox_area > 0 and _bbox_area <= _max_sane_area * 1.25) else 100.0
         _valid_other_areas = [
             safe_float((project.get("floors") or {}).get(k, {}).get("area"))
             for k in ("1f", "2f")
-            if 0.40 * _bbox_area <= safe_float((project.get("floors") or {}).get(k, {}).get("area")) <= 1.15 * _bbox_area
+            if _lower_cap <= safe_float((project.get("floors") or {}).get(k, {}).get("area")) <= _upper_cap
         ]
-        _healed_gf = round(_valid_other_areas[0], 2) if _valid_other_areas else round(_bbox_area * 0.85, 2)
+        if not _valid_other_areas:
+            _valid_other_areas = [a for a in _valid_peer_slab_areas if _lower_cap <= a <= _upper_cap]
+        if _valid_other_areas:
+            _healed_gf = round(_valid_other_areas[0], 2)
+        elif _bbox_area > 0 and (_bbox_area * 0.85) <= _max_sane_area:
+            _healed_gf = round(_bbox_area * 0.85, 2)
+        elif _plot_cap >= 120.0:
+            _healed_gf = round(_plot_cap * 0.70, 2)
+        else:
+            _healed_gf = gf_area
         estimates.append(
-            f"Ground floor area looked over-read ({round(gf_area)} m2 vs {round(_LL,1)}x{round(_LW,1)} m "
-            f"= {round(_bbox_area)} m2 footprint) - cross-checked to {_healed_gf} m2; please verify."
+            f"Ground floor area looked over-read ({round(gf_area)} m2 vs "
+            f"{round(_plot_cap)} m2 plot / {round(_LL,1)}x{round(_LW,1)} m footprint) - "
+            f"cross-checked to {_healed_gf} m2; please verify."
         )
         gf_area = _healed_gf
         base["gf_area"] = gf_area
@@ -704,11 +719,28 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
             f"aren't inflated; confirm in review."
         )
 
-    # ── Guard: roof-slab area over-read ───────────────────────────────────────
+    # ── Guard: roof-slab area over-read & stair-room / upper-roof distinction ─
     # NEVER cap valid extracted slab areas down to an invalid/under-read gf_area (< 100 m²)!
     _peer_anchor = max(_valid_peer_slab_areas) if _valid_peer_slab_areas else 0.0
     _footprint = max(gf_area, _peer_anchor) if (gf_area < 100.0 and _peer_anchor >= 100.0) else (gf_area or _peer_anchor or (base["longest_length"] * base["longest_width"]) or 0.0)
     if _footprint >= 100.0:
+        # If roof_slab_area looks like a small stair-room / upper-roof slab (< 40% of main floor),
+        # prefer a real main-roof candidate from roof_slab schedule or roof_floor_plan if extracted.
+        if 0 < base["roof_slab_area"] < (_footprint * 0.40):
+            _alt_roofs = [
+                a for a in (
+                    safe_float((project.get("schedules") or {}).get("roof_slab", {}).get("slab_area")),
+                    safe_float((project.get("floors") or {}).get("roof", {}).get("area")),
+                )
+                if (_footprint * 0.40) <= a <= (_footprint * 1.25)
+            ]
+            if _alt_roofs:
+                base["roof_slab_area"] = round(max(_alt_roofs), 2)
+            else:
+                estimates.append(
+                    f"Roof slab area ({round(base['roof_slab_area'], 1)} m2) is < 40% of main floor "
+                    f"({round(_footprint)} m2) — may be stair-room/upper-roof only; confirm main roof slab in Step 4."
+                )
         _roof_cap = round(_footprint * 1.25, 2)
         if base["roof_slab_area"] > _roof_cap:
             _rs = base["roof_slab_area"]
