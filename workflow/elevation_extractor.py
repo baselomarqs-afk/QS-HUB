@@ -15,15 +15,17 @@ Extract ALL values in METRES:
 - "f2_height_m": Second floor-to-floor height if G+2 villa, else null
 - "total_villa_height_m": Total height from Ground Level to Roof Slab / Top of Parapet
 - "parapet_height_m": Printed height of the roof parapet wall (e.g. 1.00, 1.20, 1.50), else null
+- "parapet_thickness_m": Printed thickness of the roof parapet wall (e.g. 0.20), else null
 - "ffl_m": Ground Floor FFL datum (m), else null
 - "ngl_m": Natural Ground Level / Road Level / Gate Level (m), else null
 - "top_of_tie_beam_m": Top of Tie Beam level if shown on section, else null
-- "bottom_of_tie_beam_m": Bottom of Tie Beam level if shown on section, else null
+- "bottom_of_tie_beam_m": Bottom (soffit) of Tie Beam level if shown on section, else null
 - "top_of_footing_m": Top of Footing level if shown on section, else null
 - "bottom_of_footing_m": Bottom of Footing level if shown on section, else null
+- "top_of_pcc_m": Top of PCC / Blinding level if shown on section, else null
 - "bottom_of_pcc_m": Bottom of PCC / Founding Level if shown on section, else null
 - "excavation_depth": Explicit printed excavation/founding depth below NGL if shown, else null
-- "neck_column_height": Explicit printed neck-column height if shown, else null
+- "neck_column_height": Explicit printed neck-column height (top of footing to underside of tie beam) if shown, else null
 - "solid_block_height": Explicit printed sub-grade solid block height below tie beam if shown, else null
 
 Return ONLY this JSON (no markdown, no explanations):
@@ -33,12 +35,14 @@ Return ONLY this JSON (no markdown, no explanations):
   "f2_height_m": null,
   "total_villa_height_m": null,
   "parapet_height_m": null,
+  "parapet_thickness_m": null,
   "ffl_m": null,
   "ngl_m": null,
   "top_of_tie_beam_m": null,
   "bottom_of_tie_beam_m": null,
   "top_of_footing_m": null,
   "bottom_of_footing_m": null,
+  "top_of_pcc_m": null,
   "bottom_of_pcc_m": null,
   "excavation_depth": null,
   "neck_column_height": null,

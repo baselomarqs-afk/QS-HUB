@@ -362,3 +362,104 @@ def test_key_manager_v1beta_default_7_strong_models_and_daily_rpd_handling():
     assert mgr._usage[("k1", "gemini-3.8-flash")]["exhausted"] is True
     assert mgr._usage[("k1", "gemini-3.8-flash")]["permanent"] is False
 
+
+def test_503_fast_cooldown_and_local_daily_cap_sets_permanent_true():
+    """Benchmark Fix #4: 2 consecutive 503s trigger 120s cooldown; local count >= limit sets permanent=True."""
+    import time
+    from utils.key_manager import KeyManager, STRONG_MODELS, MODEL_DAILY_LIMITS
+
+    # Strong model ordering keeps stable 2.5-flash & 3-flash-preview ahead of 3.8/4-hydrogen/helium
+    assert STRONG_MODELS[0] == "gemini-2.5-flash"
+    assert STRONG_MODELS[1] == "gemini-3-flash-preview"
+
+    km = KeyManager(["k1", "k2", "k3"])
+    m0 = STRONG_MODELS[0]
+    m1 = STRONG_MODELS[1]
+
+    # 2 consecutive 503s immediately cool down m0 for 120s
+    km.mark_model_overloaded(m0)
+    assert km._model_cooldown_until.get(m0, 0) <= time.time()
+    km.mark_model_overloaded(m0)
+    assert km._model_cooldown_until.get(m0, 0) > time.time() + 100
+    _k, next_m = km.get_key_and_model(tier="strong")
+    assert next_m == m1
+
+    # Local daily cap bug fix: when count reaches limit, permanent=True so 60s expiry NEVER revives it today!
+    cap = MODEL_DAILY_LIMITS[m1]
+    km._usage[("k1", m1)]["count"] = cap
+    km._reset_daily_counts()
+    assert km._usage[("k1", m1)]["exhausted"] is True
+    assert km._usage[("k1", m1)]["permanent"] is True
+    # Even if exhausted_at is 5 minutes in the past, _active_strong_combo MUST NOT revive ("k1", m1)!
+    km._usage[("k1", m1)]["exhausted_at"] = time.time() - 300
+    for _ in range(4):
+        k_out, m_out = km.get_key_and_model(tier="strong")
+        assert not (k_out == "k1" and m_out == m1)
+
+
+def test_sections_classification_beats_generic_level_markers_and_subgrade_tb_depth_derivation():
+    """Benchmark Fix #1: SECTION A-A / B-B / TYPICAL SECTION / FOUNDATION DETAIL with 3+ FFL markers
+    classify as `sections` (not `elevations`), and bottom_of_tie_beam derives from top_tb - tb_depth."""
+    for sample in (
+        "SECTION A-A\n01 GROUND FLOOR F.F.L +0.60\n02 FIRST FLOOR F.F.L +4.60\n03 ROOF F.F.L +8.60\nFOUNDING LEVEL -1.80",
+        "SECTION B-B\nF.F.L +0.60\nF.F.L +4.20\nF.F.L +7.80\nPARAPET +9.00",
+        "TYPICAL SECTION\nF.F.L +0.45\nF.F.L +4.05\nF.F.L +7.65\nTIE BEAM DETAIL",
+        "FOUNDATION DETAIL\nF.F.L +0.60\nNGL +0.00\nTOP OF FOOTING -1.20\nBOTTOM OF PCC -1.80",
+    ):
+        res = _classify_single(sample, "architectural")
+        assert res["detected_type"] == "sections", f"Expected sections for {sample!r}, got {res}"
+
+    # Derive bottom_of_tie_beam from printed top_of_tie_beam_m (+0.45) - printed tb_depth (0.60) = -0.15
+    sub = compute_subgrade_depths_from_levels({
+        "ngl_m": 0.00,
+        "top_of_tie_beam_m": 0.45,
+        "tb_depth": 0.60,
+        "top_of_footing_m": -1.35,
+        "bottom_of_pcc_m": -1.95,
+    })
+    assert sub["bottom_of_tie_beam_m"] == -0.15
+    assert sub["neck_column_height"] == 1.20
+    assert sub["solid_block_height"] == 1.20
+    assert sub["excavation_depth"] == 1.95
+    assert "neck_column_height=1.2m" in sub["_subgrade_derivation_log"]
+
+
+def test_beam_tb_exclusion_hidden_beam_exclusion_and_drop_depth_no_double_counting():
+    """Benchmark Fix #2: Exclude TB/GB/PB tie beams & concealed HB/FB flat beams from slab beams,
+    deduplicate across sheets, and pass net drop depth (total_depth - slab_thk) to item_calculator."""
+    from engine.project_boq_bridge import is_tie_beam_mark, is_hidden_beam_mark, _slab_beams
+
+    assert is_tie_beam_mark("TB1") is True
+    assert is_tie_beam_mark("T.B-02") is True
+    assert is_tie_beam_mark("GB1") is True
+    assert is_tie_beam_mark("B1") is False
+    assert is_tie_beam_mark("RB1") is False
+
+    assert is_hidden_beam_mark("HB1") is True
+    assert is_hidden_beam_mark("FB2") is True
+    assert is_hidden_beam_mark("RFB1") is True
+    assert is_hidden_beam_mark("B1") is False
+
+    proj = {
+        "schedules": {
+            "slab_1st": {
+                "slab_thickness_mm": 250.0,
+                "beams": [
+                    {"mark": "TB1", "width": 0.30, "depth": 0.60, "length": 80.0, "count": 1},     # tie beam -> EXCLUDE!
+                    {"mark": "GB-2", "width": 0.25, "depth": 0.60, "length": 40.0, "count": 1},    # ground beam -> EXCLUDE!
+                    {"mark": "HB1", "width": 0.60, "depth": 0.25, "length": 30.0, "count": 1},     # hidden flat beam in 250mm slab -> EXCLUDE!
+                    {"mark": "B-01", "width": 0.20, "depth": 0.60, "length": 30.0, "count": 1},    # drop beam: 0.60 - 0.25 = 0.35m!
+                    {"mark": "B1", "width": 0.20, "depth": 0.60, "length": 30.0, "count": 1},      # duplicate mark -> DEDUP!
+                    {"mark": "DB2", "width": 0.20, "depth": 0.70, "length": 20.0, "count": 1},     # drop beam: 0.70 - 0.25 = 0.45m!
+                ],
+            }
+        }
+    }
+    beams, _est = _slab_beams(proj, "slab_1f", 200.0, slab_thk_m=0.25)
+    marks = {b["mark"]: b for b in beams}
+    assert len(beams) == 2
+    assert "TB1" not in marks and "GB-2" not in marks and "HB1" not in marks
+    assert marks["B-01"]["depth_m"] == 0.35
+    assert marks["DB2"]["depth_m"] == 0.45
+
+

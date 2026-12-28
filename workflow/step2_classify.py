@@ -281,8 +281,9 @@ def _is_non_takeoff_sheet(raw_text: str, clean_text: str, pdf_type: str) -> tupl
             return True, "boundary_wall_elevation"
 
         # Dedicated Sectional Details sheets (pure blow-up detail sheets without full building section or elevations)
-        # Full Building Sections / Cross Sections / Longitudinal Sections are routed to `sections` in _classify_architectural
-        # so real floor heights, parapet height, and foundation founding levels are extracted!
+        # Full Building Sections / Cross Sections / Longitudinal Sections / Typical Sections / Foundation Details
+        # are routed to `sections` in _classify_architectural so real floor heights, parapet height,
+        # and foundation founding/neck-column/sub-grade levels are extracted!
         _has_pure_sectional_detail = _has_kw(
             up,
             r"\b(?:SECTIONAL\s+DETAILS?|SECTIONS?\s*(?:&|AND)\s*DETAILS?)\b",
@@ -290,6 +291,7 @@ def _is_non_takeoff_sheet(raw_text: str, clean_text: str, pdf_type: str) -> tupl
         _has_full_building_section = _has_kw(
             up,
             r"\b(?:CROSS\s+SECTIONS?|LONGITUDINAL\s+SECTIONS?|BUILDING\s+SECTIONS?|"
+            r"TYPICAL\s+(?:WALL\s+|BUILDING\s+)?SECTIONS?|FOUNDATION\s+DETAILS?|"
             r"SECTION\s*[\-:]?\s*(?:[A-Z]\s*[\-]\s*[A-Z]|[1-4]\s*[\-]\s*[1-4]))\b",
         )
         _has_exterior_elev_title = _has_kw(
@@ -631,8 +633,10 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
             "items": PAGE_ITEMS_MAP["roof_floor_plan"]["extract_items"],
         }
 
-    # 4. Exterior Villa Elevations (HIGH PRIORITY over soft setting_out content so elevations
-    #    mentioning "GATE LEVEL" / "INTERLOCK LEVEL" / "CAR ENTRANCE" are NEVER misclassified as setting_out!)
+    # 4. Exterior Villa Elevations vs Building Sections
+    # Check explicit section titles BEFORE the generic `len(distinct_levels) >= 3` rule so
+    # architectural SECTION A-A / SECTION B-B / TYPICAL SECTION / FOUNDATION DETAIL sheets
+    # (which also display 3+ F.F.L markers!) route cleanly to `sections` instead of `elevations`.
     distinct_levels = {re.search(r"\d+\.\d{1,2}", m).group(0) for m in level_markers if re.search(r"\d+\.\d{1,2}", m)}
     has_elev_finishing = _has_kw(
         up,
@@ -646,6 +650,18 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
         r"\b(?:FRONT|REAR|BACK|LEFT|RIGHT|SIDE|NORTH|SOUTH|EAST|WEST)\s*(?:SIDE\s+)?ELEV(?:ATION|\.)s?\b|"
         r"\bELEV(?:ATION|\.)\s*[\-:]?\s*[A-D1-4]\b",
     )
+    has_section_title = _has_kw(
+        up,
+        r"\b(?:CROSS\s+SECTIONS?|LONGITUDINAL\s+SECTIONS?|BUILDING\s+SECTIONS?|"
+        r"TYPICAL\s+(?:WALL\s+|BUILDING\s+)?SECTIONS?|FOUNDATION\s+DETAILS?|"
+        r"SECTION\s*[\-:]?\s*(?:[A-Z]\s*[\-]\s*[A-Z]|[1-4]\s*[\-]\s*[1-4]))\b",
+    )
+    if has_section_title and not (has_elev_finishing or has_elev_words) and mark_hits < 6:
+        return {
+            "detected_type": "sections",
+            "confidence": "high",
+            "items": PAGE_ITEMS_MAP["sections"]["extract_items"],
+        }
     if (has_elev_finishing or has_elev_words) and mark_hits < 6 and room_hits < 4:
         return {
             "detected_type": "elevations",
@@ -657,19 +673,6 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
             "detected_type": "elevations",
             "confidence": "high",
             "items": PAGE_ITEMS_MAP["elevations"]["extract_items"],
-        }
-
-    # 4b. Dedicated Building Sections / Cross Sections / Longitudinal Sections (extract heights, parapet, foundation depths)
-    has_section_title = _has_kw(
-        up,
-        r"\b(?:CROSS\s+SECTIONS?|LONGITUDINAL\s+SECTIONS?|BUILDING\s+SECTIONS?|"
-        r"SECTION\s*[\-:]?\s*(?:[A-Z]\s*[\-]\s*[A-Z]|[1-4]\s*[\-]\s*[1-4]))\b",
-    )
-    if has_section_title and mark_hits < 6:
-        return {
-            "detected_type": "sections",
-            "confidence": "high",
-            "items": PAGE_ITEMS_MAP["sections"]["extract_items"],
         }
 
     # 4c. Soft Setting Out content fallback (ONLY after ruling out explicit elevations, sections, and floor plans)

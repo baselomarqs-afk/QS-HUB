@@ -96,28 +96,32 @@ Return ONLY this JSON:
 {"tb_width":0.30,"tb_depth":0.60,"tb_total_length":null,"ext_perimeter":null,"gf_area":null,
  "confidence":"high|medium|low","notes":""}"""
 
-SLAB_PROMPT = """You are reading a SLAB / BEAM framing plan + schedule of one UAE villa floor.
+SLAB_PROMPT = """You are reading a SUSPENDED SLAB / BEAM framing plan + schedule of one UAE villa floor.
+STRICT RULES:
+- EXCLUDE ground/tie/plinth beams (TB1, TB2, GB1, PB1) — ONLY extract suspended slab beams (B1, DB1, RB1, SB1, HB1, FB1).
+- Do NOT double-count the same beam mark between the plan and embedded schedule.
+- Set "is_hidden": true ONLY for flat/hidden/concealed beams (HB, FB, RFB, CB) whose depth equals the slab thickness.
 Extract (ALL in METRES):
 - "slab_area": net suspended slab area (m²)
 - "slab_thickness": slab thickness (m, e.g. 0.25)
-- "beams": list EVERY beam mark shown on the plan or in an embedded Beam Schedule table on this sheet (B1, B2, FB1, HB1, etc.). Do NOT double-count the same beam mark:
-    {"mark":"B1","width":<m>,"depth":<m>,"length":<total run length of that mark in m (or single span if count>1)>,"count":<1 if length is total run, else count of identical spans>}
+- "beams": list EVERY suspended beam mark on THIS floor only:
+    {"mark":"B1","width":<m>,"depth":<total_structural_depth_m>,"length":<total run length of that mark in m (or single span if count>1)>,"count":<1 if length is total run, else count of identical spans>,"is_hidden":false}
 Return ONLY this JSON:
 {"slab_area":null,"slab_thickness":0.25,
- "beams":[{"mark":"B1","width":0.20,"depth":0.60,"length":12.0,"count":1}],
+ "beams":[{"mark":"B1","width":0.20,"depth":0.60,"length":12.0,"count":1,"is_hidden":false}],
  "confidence":"high|medium|low","notes":""}"""
 
 ROOF_SLAB_PROMPT = """You are reading a ROOF SLAB / BEAM framing plan + schedule of a UAE villa.
 Extract (ALL in METRES):
 - "slab_area": total roof slab area (m²)
 - "slab_thickness": slab thickness (m, e.g. 0.25)
-- "roof_perimeter": OUTER external perimeter of the ENTIRE main roof slab (m) — for parapet calculation (NOT just the small staircase room!)
-- "beams": list EVERY roof beam mark shown on the plan or in an embedded Beam Schedule table on this sheet (RB1, RFB1, B1, etc.):
-    {"mark":"RB1","width":<m>,"depth":<m>,"length":<total run length of that mark in m (or single span if count>1)>,"count":<1 if length is total run, else count of identical spans>}
+- "roof_perimeter": TOTAL outer parapet perimeter (m) = full outer edge of the ENTIRE main roof slab + upper-roof/stair-room roof parapet perimeter + any open terrace/balcony parapet runs (NEVER just a partial wall or stair-room stub!)
+- "beams": list EVERY suspended roof beam mark (RB1, RFB1, B1 — EXCLUDE tie/ground beams TB/GB; mark hidden/flat beams with "is_hidden":true):
+    {"mark":"RB1","width":<m>,"depth":<total_depth_m>,"length":<total run length of that mark in m (or single span if count>1)>,"count":<1 if length is total run, else count of identical spans>,"is_hidden":false}
 - "roof_columns": OPTIONAL list of any columns rising ABOVE the roof slab (staircase head / lift core / penthouse columns shown on this roof layout), else []
 Return ONLY this JSON:
 {"slab_area":null,"slab_thickness":0.25,"roof_perimeter":null,
- "beams":[{"mark":"RB1","width":0.20,"depth":0.60,"length":14.0,"count":1}],
+ "beams":[{"mark":"RB1","width":0.20,"depth":0.60,"length":14.0,"count":1,"is_hidden":false}],
  "roof_columns":[],
  "confidence":"high|medium|low","notes":""}"""
 
@@ -154,28 +158,33 @@ Return ONLY this JSON (no extra text):
 {"width_m":1.20,"waist_thickness_m":0.20,"flights":2,"staircase_volume_per_level":5.5,"confidence":"high|medium|low","notes":""}"""
 
 BEAM_SLAB_SCHEDULE_PROMPT = """You are reading a STRUCTURAL SLAB & BEAM SCHEDULE sheet of a UAE villa.
-Extract EVERY beam mark (B1, B2, FB1, HB1, RB1, RFB1, etc.) and slab thickness shown (ALL dimensions in METRES):
+STRICT RULES:
+- EXCLUDE ground/tie/plinth beams (TB1, TB2, GB1, PB1) — ONLY extract suspended slab beams (B1, DB1, FB1, HB1, RB1, RFB1, SB1).
+- Set "is_hidden": true ONLY for flat/hidden/concealed beams (HB, FB, RFB, CB) whose depth equals the slab thickness.
+Extract EVERY suspended beam mark and slab thickness shown (ALL dimensions in METRES):
 - "slab_thickness": typical suspended slab thickness in metres (e.g. 0.25)
-- "beams": list of every beam type in the schedule:
-    {"mark":"RB1","level":"roof|1st|2nd|general","width":<m>,"depth":<m>,"length":<total run length in m if shown else 0>,"count":<count if shown else 1>}
+- "beams": list of every suspended beam type in the schedule:
+    {"mark":"RB1","level":"roof|1st|2nd|general","width":<m>,"depth":<total_depth_m>,"length":<total run length in m if shown else 0>,"count":<count if shown else 1>,"is_hidden":false}
 Return ONLY this JSON (no extra text):
 {"slab_thickness":0.25,
- "beams":[{"mark":"B1","level":"1st","width":0.20,"depth":0.60,"length":18.0,"count":1},{"mark":"RB1","level":"roof","width":0.20,"depth":0.60,"length":22.0,"count":1}],
+ "beams":[{"mark":"B1","level":"1st","width":0.20,"depth":0.60,"length":18.0,"count":1,"is_hidden":false},{"mark":"RB1","level":"roof","width":0.20,"depth":0.60,"length":22.0,"count":1,"is_hidden":false}],
  "confidence":"high|medium|low","notes":""}"""
 
 SETTING_OUT_PROMPT = """You are reading a SETTING OUT (site layout / master plan / affection plan) of a UAE villa.
 
-Extract (ALL in METRES / SQUARE METRES — read directly from the printed plot boundary dimensions and plot area table; NEVER guess):
+Extract (ALL in METRES / SQUARE METRES — read ONLY explicit printed plot boundary dimensions, plot area table, and paved/interlock callouts; NEVER confuse building footprint with plot area, and return null if plot dimensions are NOT drawn on this sheet):
 - "plot_length_m": Longest outer side length of the plot boundary (m), else null
 - "plot_width_m": Shorter outer side width of the plot boundary (m), else null
-- "plot_area": The total area of the plot/site boundary in SQUARE METRES (m²).
+- "plot_area": The total area of the PLOT / SITE BOUNDARY in SQUARE METRES (m²) — NOT the building built-up area!
   CRITICAL UAE UNIT RULE: Dubai/UAE site plans almost always print BOTH SQ.FT and SQ.M (1 m² = 10.7639 sq.ft).
   ALWAYS return SQUARE METRES (m²) — NEVER SQ.FT! If only SQ.FT is printed (e.g. 6,458 SQ.FT), divide by 10.7639 (= 600 m²).
-  If plot boundary side dimensions are shown (e.g. 25.0m x 30.0m), multiply them (= 750 m²) to cross-check.
-- "compound_length": The total perimeter/length of the compound/boundary wall (m) — sum of all outer plot sides.
+  If plot boundary side dimensions are shown (e.g. 25.0m x 30.0m), verify plot_area ≈ plot_length_m * plot_width_m.
+- "compound_length": The total perimeter/length of the compound/boundary wall (m) — sum of all outer plot boundary sides.
+- "interlock_area_m2": Explicit printed paved/interlock yard area (m²) ONLY if directly labelled on the site plan, else null
+- "landscape_pool_area_m2": Explicit printed garden/landscape/swimming-pool unpaved area (m²) ONLY if directly labelled, else null
 
 Return ONLY this JSON (no extra text):
-{"plot_length_m":null, "plot_width_m":null, "plot_area":null, "compound_length":null,
+{"plot_length_m":null, "plot_width_m":null, "plot_area":null, "compound_length":null, "interlock_area_m2":null, "landscape_pool_area_m2":null,
  "confidence":"high|medium|low", "notes":""}"""
 
 FLOORPLAN_TYPES = {"ground_floor_plan", "first_floor_plan", "second_floor_plan"}
@@ -970,6 +979,13 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
         data = asyncio.run(run_tie_beams())
         if data.get("_ok") is False:
             return data
+        from workflow.structural_extractors import compute_subgrade_depths_from_levels
+        _tb_sub = compute_subgrade_depths_from_levels(data)
+        for _dk, _dv in _tb_sub.items():
+            if data.get(_dk) is None:
+                data[_dk] = _dv
+        if _tb_sub.get("_subgrade_derivation_log"):
+            print(f"  [Sub-Grade Derived tie_beam] {_tb_sub['_subgrade_derivation_log']}")
         data = _normalize_units(data)
         
         from workflow.sanity_checks import perform_structural_sanity_checks

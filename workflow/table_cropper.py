@@ -139,6 +139,44 @@ def render_smart_table_crops(
                     if cw >= pw * 0.14 and ch >= ph * 0.12 and area_frac <= 0.80:
                         clips.append(fitz.Rect(x0, y0, x1, y1))
 
+                # 1b. Dedicated Sub-Grade / Foundation Band Zoom for `sections`, `foundations`, and `tie_beam`:
+                # On architectural sections, the foundation + neck column + tie beam + NGL/PCC level tags
+                # sit in the bottom 45% of the drawing — zoom directly into that band (up to 1700px) so
+                # small vertical level annotations are razor-sharp without exceeding 10MB RAM!
+                if dt == "sections":
+                    # Bottom 45% foundation/sub-grade band (skip far-right 10% title border)
+                    sub_y0 = r.y0 + ph * 0.55
+                    sub_x1 = r.x0 + pw * 0.92
+                    mid_x = r.x0 + (sub_x1 - r.x0) * 0.50
+                    clips = [
+                        fitz.Rect(r.x0, sub_y0, mid_x + pw * 0.04, r.y1),
+                        fitz.Rect(mid_x - pw * 0.04, sub_y0, sub_x1, r.y1),
+                    ]
+                elif dt in ("foundations", "tie_beam") and len(clips) < max_crops:
+                    # Also locate any typical footing / tie-beam / neck-column section callout cluster
+                    sub_re = _ANCHOR_KEYWORDS["sections"]
+                    sub_hits = [
+                        (float(w[0]), float(w[1]), float(w[2]), float(w[3]))
+                        for w in words
+                        if str(w[4] or "").strip(".:;,-()[]").upper()
+                        and sub_re.match(str(w[4] or "").strip(".:;,-()[]").upper())
+                    ]
+                    if len(sub_hits) >= 3:
+                        sxs0 = sorted(h[0] for h in sub_hits)
+                        sys0 = sorted(h[1] for h in sub_hits)
+                        sxs1 = sorted(h[2] for h in sub_hits)
+                        sys1 = sorted(h[3] for h in sub_hits)
+                        sx0 = max(r.x0, sxs0[0] - pw * 0.05)
+                        sy0 = max(r.y0, sys0[0] - ph * 0.05)
+                        sx1 = min(r.x1, sxs1[-1] + pw * 0.06)
+                        sy1 = min(r.y1, sys1[-1] + ph * 0.06)
+                        scw, sch = sx1 - sx0, sy1 - sy0
+                        if scw >= pw * 0.12 and sch >= ph * 0.10 and (scw * sch) / max(1.0, pw * ph) <= 0.70:
+                            clips.append(fitz.Rect(sx0, sy0, sx1, sy1))
+                    if len(clips) < max_crops:
+                        # Fallback bottom 45% strip of foundation/tie-beam sheet (where typical sections live)
+                        clips.append(fitz.Rect(r.x0, r.y0 + ph * 0.55, r.x0 + pw * 0.92, r.y1))
+
                 # 2. For dedicated schedule sheets (or forced re-zoom) with dense/scanned tables,
                 # split cleanly into 2 zoomed halves so small schedule rows are crystal clear!
                 if not clips and (dt in _DEDICATED_SCHED_TYPES or force_zoom):

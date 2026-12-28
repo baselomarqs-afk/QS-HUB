@@ -10,32 +10,27 @@ import pytest
 
 
 def test_key_manager_503_circuit_breaker_skips_overloaded_model():
-    """After 3 consecutive 503s on one model, KeyManager immediately routes to the next healthy model."""
+    """After 2 consecutive 503s on one model, KeyManager immediately routes to the next healthy model."""
     from utils.key_manager import KeyManager, ROTATION_MODELS
 
     km = KeyManager([f"fake-key-{i}" for i in range(20)])
     first_model = ROTATION_MODELS[0]
     second_model = ROTATION_MODELS[1]
 
-    # Trigger 3 consecutive 503s on first_model
+    # Trigger 2 consecutive 503s on first_model
     k1, m1 = km.get_key_and_model()
     assert m1 == first_model
     km.mark_rate_limited(k1, m1)
-    km.mark_model_overloaded(m1, cooldown_seconds=90)
+    km.mark_model_overloaded(m1, cooldown_seconds=120)
 
     k2, m2 = km.get_key_and_model()
     assert m2 == first_model
     km.mark_rate_limited(k2, m2)
-    km.mark_model_overloaded(m2, cooldown_seconds=90)
+    km.mark_model_overloaded(m2, cooldown_seconds=120)
 
-    k3, m3 = km.get_key_and_model()
-    assert m3 == first_model
-    km.mark_rate_limited(k3, m3)
-    km.mark_model_overloaded(m3, cooldown_seconds=90)
-
-    # 4th call must IMMEDIATELY skip first_model (NOT burn remaining 17 keys on 503!)
-    _k4, m4 = km.get_key_and_model()
-    assert m4 == second_model
+    # 3rd call must IMMEDIATELY skip first_model (NOT burn remaining 18 keys on 503!)
+    _k3, m3 = km.get_key_and_model()
+    assert m3 == second_model
 
 
 def test_render_caps_extraction_workers_and_serializes_heavy_memory(monkeypatch):
@@ -335,8 +330,9 @@ def test_staircase_and_beam_slab_schedule_feed_boq_quantities():
     }
     res, _ = compute_all_quantities(project)
     assert abs(res["staircase_1st"] - 12.04) < 0.05
-    assert abs(res["beam_concrete_roof"] - 6.45) < 0.05
-    assert abs(res["beam_concrete_1st"] - 5.40) < 0.05
+    # Drop-depth beam concrete below 250mm slab (0.60 - 0.25 = 0.35m) — zero slab-beam overlap double-counting!
+    assert abs(res["beam_concrete_roof"] - round(53.75 * 0.20 * 0.35, 2)) < 0.05
+    assert abs(res["beam_concrete_1st"] - round(45.0 * 0.20 * 0.35, 2)) < 0.05
 
 
 def test_excel_calculation_backup_sheet_has_live_formulas_and_cross_sheet_links():

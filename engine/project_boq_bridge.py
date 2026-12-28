@@ -213,10 +213,42 @@ def _tie_beam_dims(project: dict) -> tuple[float, float, float, bool]:
     return _norm_struct_section_m(w, 0.30), _norm_struct_section_m(d, 0.60), safe_float(total_len), estimated
 
 
-def _slab_beams(project: dict, slab_key: str, floor_area: float) -> tuple[list[dict], bool]:
+def is_tie_beam_mark(mark: str) -> bool:
+    """Return True for ground/tie/plinth beams (TB, GB, PB, T.B, G.B) that MUST be excluded
+    from suspended slab beam schedules so they are never double-counted with Tie Beam concrete."""
+    import re as _re_tb
+    raw = str(mark or "").strip().upper()
+    if not raw:
+        return False
+    compact = _re_tb.sub(r"[\s\-_./]+", "", raw)
+    if any(tok in raw for tok in ("TIE BEAM", "GROUND BEAM", "PLINTH BEAM", "GRADE BEAM")):
+        return True
+    return bool(_re_tb.match(r"^(?:TB|GB|PB)\d*[A-Z]?$", compact))
+
+
+def is_hidden_beam_mark(mark: str, beam_obj: dict | None = None) -> bool:
+    """Return True for concealed/flat/hidden beams (HB, FB, RFB, CB) whose concrete sits
+    inside the slab thickness (already counted in slab_concrete = slab_area * slab_thickness)."""
+    import re as _re_hb
+    if isinstance(beam_obj, dict) and beam_obj.get("is_hidden") is True:
+        return True
+    raw = str(mark or "").strip().upper()
+    if not raw:
+        return False
+    compact = _re_hb.sub(r"[\s\-_./]+", "", raw)
+    if any(tok in raw for tok in ("HIDDEN", "CONCEALED", "FLAT BEAM")):
+        return True
+    return bool(_re_hb.match(r"^(?:HB|FB|RFB|CB|HFB)\d+[A-Z]?$", compact))
+
+
+def _slab_beams(project: dict, slab_key: str, floor_area: float, slab_thk_m: float = 0.25) -> tuple[list[dict], bool]:
     """
     Slab beams → engine keys: length_m, width_m, depth_m, count.
-    Falls back to schedules['beam_slab_schedule'] when a floor slab plan omitted beam dimensions.
+    - Strictly excludes ground/tie beams (TB/GB/PB).
+    - Deduplicates by normalized mark within the floor.
+    - Uses DROP depth below the slab (`total_depth - slab_thk_m`) because `item_calculator.py`
+      calculates `slab_concrete = slab_area * slab_thickness` over the full floor area (avoiding
+      double-counting the beam-slab intersection and concealed/hidden beams!).
     """
     alt_keys = {
         "slab_1f": ["slab_1st", "slab_1f"],
@@ -245,13 +277,14 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float) -> tuple[list[d
             floor_beams = [b for b in combined if b not in roof_beams]
             beams = (roof_beams or combined) if is_roof else (floor_beams or combined)
 
-    # Strict deduplication by normalized mark within this floor so companion sheets
-    # and multi-sheet layouts NEVER double-count the same beam mark!
+    # Strict tie-beam exclusion + deduplication by normalized mark within this floor
     from _pdf_utils import normalize_mark as _norm_beam_mk
     dedup_map: dict[str, dict] = {}
     unnamed_beams: list[dict] = []
     for b in beams:
         raw_mk = str(b.get("mark") or b.get("type") or "").strip()
+        if is_tie_beam_mark(raw_mk):
+            continue
         nmk = _norm_beam_mk(raw_mk) if raw_mk else ""
         if not nmk:
             unnamed_beams.append(dict(b))
@@ -260,7 +293,6 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float) -> tuple[list[d
             dedup_map[nmk] = dict(b)
         else:
             prev = dedup_map[nmk]
-            # Keep vector-measured length if available, otherwise prefer non-zero measured length & section dims
             if b.get("_vector_measured") and safe_float(b.get("length") or b.get("length_m")) > 0:
                 prev["length"] = b.get("length") or b.get("length_m")
                 prev["_vector_measured"] = True
@@ -272,6 +304,7 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float) -> tuple[list[d
             dedup_map[nmk] = prev
     beams = list(dedup_map.values()) + unnamed_beams
 
+    eff_slab_thk = max(0.15, safe_float(slab_thk_m) or 0.25)
     estimated = False
     out = []
     for b in beams:
@@ -298,12 +331,25 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float) -> tuple[list[d
         depth_val = b.get("depth") or b.get("depth_m")
         if depth_val is None:
             depth_val = (b.get("depth_mm") or 0) / 1000
-            
+
+        mk_str = str(b.get("mark") or b.get("type") or "").strip()
+        w_m = _norm_struct_section_m(width_val)
+        d_m = _norm_struct_section_m(depth_val)
+
+        # Avoid double-counting slab-beam intersection with `slab_concrete = slab_area * slab_thickness`:
+        # - Concealed/hidden/flat beams (HB/FB/RFB/CB) whose depth <= slab_thk sit fully inside the slab -> skip.
+        # - Drop beams whose printed total depth > slab_thk -> use net drop depth below slab (`d_m - slab_thk`).
+        if not b.get("depth_is_drop"):
+            if is_hidden_beam_mark(mk_str, b) and (d_m <= eff_slab_thk + 0.02):
+                continue
+            if d_m > eff_slab_thk + 0.02:
+                d_m = round(d_m - eff_slab_thk, 4)
+
         out.append({
-            "mark":     str(b.get("mark") or b.get("type") or "").strip(),
+            "mark":     mk_str,
             "length_m": safe_float(total_len),
-            "width_m":  _norm_struct_section_m(width_val),
-            "depth_m":  _norm_struct_section_m(depth_val),
+            "width_m":  w_m,
+            "depth_m":  d_m,
             "count":    eff_count,
         })
     return out, estimated
@@ -791,7 +837,7 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                     slab_thk = float(thickness_mm) / 1000
                     break
             slab_thk = max(slab_thk, 0.25)   # enforce 25 cm minimum
-            beams, beam_est = _slab_beams(project, slab_key, area)
+            beams, beam_est = _slab_beams(project, slab_key, area, slab_thk_m=slab_thk)
             if beam_est and beams:
                 estimates.append(f"{slab_key} some beam lengths not measured — "
                                  f"fell back to count × typical bay (confirm in review)")

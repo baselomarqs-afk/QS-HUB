@@ -139,11 +139,14 @@ def reconstruct_project_inputs(state_data: dict):
             existing_entry = schedules.get(dtype) or {}
             existing = existing_entry.get("beams") or []
             slab_area_val = float(page.get("slab_area") or page.get("total_floor_area") or existing_entry.get("slab_area") or 0.0)
-            # Merge beams strictly by (floor, normalized_mark) across sheets without double-counting
+            # Merge beams strictly by (floor, normalized_mark) across sheets, excluding tie beams (TB/GB/PB)
+            from engine.project_boq_bridge import is_tie_beam_mark
             merged_b_map = {}
             extra_b = []
             for eb in existing:
                 raw_mk = str(eb.get("mark") or eb.get("type") or "").strip()
+                if is_tie_beam_mark(raw_mk):
+                    continue
                 bmk = normalize_mark(raw_mk) if raw_mk else ""
                 if bmk:
                     merged_b_map[bmk] = dict(eb)
@@ -151,6 +154,8 @@ def reconstruct_project_inputs(state_data: dict):
                     extra_b.append(dict(eb))
             for nb in new_beams:
                 raw_mk = str(nb.get("mark") or nb.get("type") or "").strip()
+                if is_tie_beam_mark(raw_mk):
+                    continue
                 bmk = normalize_mark(raw_mk) if raw_mk else ""
                 if not bmk:
                     extra_b.append(dict(nb))
@@ -196,12 +201,13 @@ def reconstruct_project_inputs(state_data: dict):
                 if merged_map:
                     schedules["column_schedule"] = {"columns": list(merged_map.values())}
         elif dtype == "beam_slab_schedule":
-            new_beams = page.get("beams") or []
-            existing_bs = (schedules.get("beam_slab_schedule") or {}).get("beams") or []
+            from engine.project_boq_bridge import is_tie_beam_mark
+            new_beams = [b for b in (page.get("beams") or []) if not is_tie_beam_mark(str(b.get("mark") or b.get("type") or ""))]
+            existing_bs = [b for b in ((schedules.get("beam_slab_schedule") or {}).get("beams") or []) if not is_tie_beam_mark(str(b.get("mark") or b.get("type") or ""))]
             merged_bs = list(existing_bs)
-            seen_marks = {str(b.get("mark") or "").strip().upper() for b in merged_bs if b.get("mark")}
+            seen_marks = {normalize_mark(str(b.get("mark") or "").strip()) for b in merged_bs if b.get("mark")}
             for b in new_beams:
-                mk = str(b.get("mark") or "").strip().upper()
+                mk = normalize_mark(str(b.get("mark") or "").strip())
                 if not mk or mk not in seen_marks:
                     merged_bs.append(b)
                     if mk:
@@ -835,7 +841,7 @@ def reconstruct_project_inputs(state_data: dict):
         "total_villa_height": ("total_villa_height_m",),
         "parapet_height": ("parapet_height_m",),
         "neck_column_height": ("neck_column_height", "neck_column_height_m"),
-        "solid_block_height": ("solid_block_height", "solid_block_height_m"),
+        "solid_block_height": ("solid_block_height", "solid_block_subgrade_height", "solid_block_height_m"),
         "gf_area": ("gf_area", "total_floor_area", "floor_area"),
         "ext_perimeter": ("ext_perimeter", "external_perimeter"),
     }

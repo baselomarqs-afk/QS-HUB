@@ -602,18 +602,20 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
         for v in results.values()
     )
 
-    # First, combine any printed elevation levels extracted across separate sheets (e.g. NGL on elevation + Bottom of PCC on foundation)
+    # First, combine any printed elevation levels extracted across separate sheets (e.g. NGL on elevation + Bottom of PCC on foundation + tb_depth on tie_beam)
     _combined_levels: dict[str, Any] = {}
-    for _rv in results.values():
+    _level_source_sheets: dict[str, str] = {}
+    for _rk_l, _rv in results.items():
         if not isinstance(_rv, dict) or not _rv.get("_ok"):
             continue
         for _lk in (
-            "ffl_m", "ngl_m", "top_of_tie_beam_m", "bottom_of_tie_beam_m",
-            "top_of_footing_m", "bottom_of_footing_m", "bottom_of_pcc_m",
-            "excavation_depth", "neck_column_height", "solid_block_height",
+            "ffl_m", "ngl_m", "top_of_tie_beam_m", "bottom_of_tie_beam_m", "tb_depth",
+            "top_of_footing_m", "bottom_of_footing_m", "top_of_pcc_m", "bottom_of_pcc_m",
+            "excavation_depth", "neck_column_height", "solid_block_height", "solid_block_subgrade_height",
         ):
             if _rv.get(_lk) is not None and _lk not in _combined_levels:
                 _combined_levels[_lk] = _rv[_lk]
+                _level_source_sheets[_lk] = _rk_l
 
     if not (_has_exc_depth and _has_neck_h and _has_solid_h):
         _lvl_patterns = {
@@ -712,17 +714,25 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             _release_memory()
 
         _computed_sub = compute_subgrade_depths_from_levels(_combined_levels)
+        if _computed_sub.get("_subgrade_derivation_log"):
+            print(f"[Sub-Grade Derived] sources={_level_source_sheets} | {_computed_sub['_subgrade_derivation_log']}")
         if _target_rk and _target_rk in results and isinstance(results[_target_rk], dict):
             for _sk in ("excavation_depth", "neck_column_height", "solid_block_height"):
                 if _computed_sub.get(_sk) is not None and not results[_target_rk].get(_sk):
                     results[_target_rk][_sk] = _computed_sub[_sk]
+            if _computed_sub.get("_subgrade_derivation_log"):
+                results[_target_rk]["_subgrade_derivation_log"] = _computed_sub["_subgrade_derivation_log"]
     else:
         _computed_sub = compute_subgrade_depths_from_levels(_combined_levels)
+        if _computed_sub.get("_subgrade_derivation_log"):
+            print(f"[Sub-Grade Derived] sources={_level_source_sheets} | {_computed_sub['_subgrade_derivation_log']}")
         for _rv in results.values():
             if isinstance(_rv, dict) and _rv.get("_ok") and (_rv.get("drawing_type") or _rv.get("detected_type")) == "foundations":
                 for _sk in ("excavation_depth", "neck_column_height", "solid_block_height"):
                     if _computed_sub.get(_sk) is not None and not _rv.get(_sk):
                         _rv[_sk] = _computed_sub[_sk]
+                if _computed_sub.get("_subgrade_derivation_log"):
+                    _rv["_subgrade_derivation_log"] = _computed_sub["_subgrade_derivation_log"]
                 break
 
     state_data["extraction_results"] = results

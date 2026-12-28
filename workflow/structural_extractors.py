@@ -28,17 +28,28 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     ffl = _to_signed_level_m(data.get("ffl_m"))
     top_tb = _to_signed_level_m(data.get("top_of_tie_beam_m"))
     bot_tb = _to_signed_level_m(data.get("bottom_of_tie_beam_m"))
+    tb_depth = _to_signed_level_m(data.get("tb_depth"))
     top_ftg = _to_signed_level_m(data.get("top_of_footing_m"))
     bot_ftg = _to_signed_level_m(data.get("bottom_of_footing_m"))
+    top_pcc = _to_signed_level_m(data.get("top_of_pcc_m"))
     bot_pcc = _to_signed_level_m(data.get("bottom_of_pcc_m"))
     pcc_thk = _to_signed_level_m(data.get("pcc_thickness_m"))
     if pcc_thk is None or not (0.05 <= pcc_thk <= 0.25):
         pcc_thk = 0.10
 
+    # Derive missing bottom_of_tie_beam ONLY from real printed top_of_tie_beam - printed tb_depth
+    if bot_tb is None and top_tb is not None and tb_depth is not None and 0.30 <= tb_depth <= 1.20:
+        bot_tb = round(top_tb - tb_depth, 3)
+
+    if bot_pcc is None and top_pcc is not None:
+        bot_pcc = round(top_pcc - pcc_thk, 3)
     if bot_pcc is None and bot_ftg is not None:
         bot_pcc = round(bot_ftg - pcc_thk, 3)
+    if top_pcc is None and bot_pcc is not None:
+        top_pcc = round(bot_pcc + pcc_thk, 3)
 
     out = {}
+    derivation_log = []
 
     # 1. Excavation depth = NGL - Bottom of PCC (or explicit printed depth below NGL)
     exc_val = None
@@ -47,12 +58,14 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         cand = round(ref_ground - bot_pcc, 2)
         if 0.6 <= cand <= 5.5:
             exc_val = cand
+            derivation_log.append(f"excavation_depth={exc_val}m (NGL {ref_ground:+.2f} - BottomPCC {bot_pcc:+.2f})")
     if exc_val is None:
         raw_exc = _to_signed_level_m(data.get("excavation_depth"))
         if raw_exc is not None:
             raw_exc = abs(raw_exc)
             if 0.6 <= raw_exc <= 5.5:
                 exc_val = round(raw_exc, 2)
+                derivation_log.append(f"excavation_depth={exc_val}m (printed)")
     if exc_val is not None:
         out["excavation_depth"] = exc_val
 
@@ -63,27 +76,38 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         cand = round(tb_ref - top_ftg, 2)
         if 0.3 <= cand <= 4.0:
             neck_val = cand
+            lbl = "BottomTB" if bot_tb is not None else "TopTB"
+            derivation_log.append(f"neck_column_height={neck_val}m ({lbl} {tb_ref:+.2f} - TopFtg {top_ftg:+.2f})")
     if neck_val is None:
         raw_neck = _to_signed_level_m(data.get("neck_column_height") or data.get("neck_column_height_m"))
         if raw_neck is not None:
             raw_neck = abs(raw_neck)
             if 0.3 <= raw_neck <= 4.0:
                 neck_val = round(raw_neck, 2)
+                derivation_log.append(f"neck_column_height={neck_val}m (printed)")
     if neck_val is not None:
         out["neck_column_height"] = neck_val
 
-    # 3. Sub-grade solid block height = Bottom of Tie Beam - Top of Footing (or explicit printed note)
+    # 3. Sub-grade solid block height = Bottom of Tie Beam - Top of Footing / Top of PCC (or explicit printed note)
     block_val = None
-    if bot_tb is not None and top_ftg is not None:
-        cand = round(bot_tb - top_ftg, 2)
+    base_ref = top_ftg if top_ftg is not None else top_pcc
+    if bot_tb is not None and base_ref is not None:
+        cand = round(bot_tb - base_ref, 2)
         if 0.25 <= cand <= 3.5:
             block_val = cand
+            blbl = "TopFtg" if top_ftg is not None else "TopPCC"
+            derivation_log.append(f"solid_block_height={block_val}m (BottomTB {bot_tb:+.2f} - {blbl} {base_ref:+.2f})")
     if block_val is None:
-        raw_blk = _to_signed_level_m(data.get("solid_block_height") or data.get("solid_block_height_m"))
+        raw_blk = _to_signed_level_m(
+            data.get("solid_block_height")
+            or data.get("solid_block_subgrade_height")
+            or data.get("solid_block_height_m")
+        )
         if raw_blk is not None:
             raw_blk = abs(raw_blk)
             if 0.25 <= raw_blk <= 3.5:
                 block_val = round(raw_blk, 2)
+                derivation_log.append(f"solid_block_height={block_val}m (printed)")
     if block_val is not None:
         out["solid_block_height"] = block_val
 
@@ -91,10 +115,12 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     for lk, lv in (
         ("ffl_m", ffl), ("ngl_m", ngl), ("top_of_tie_beam_m", top_tb),
         ("bottom_of_tie_beam_m", bot_tb), ("top_of_footing_m", top_ftg),
-        ("bottom_of_footing_m", bot_ftg), ("bottom_of_pcc_m", bot_pcc),
+        ("bottom_of_footing_m", bot_ftg), ("top_of_pcc_m", top_pcc), ("bottom_of_pcc_m", bot_pcc),
     ):
         if lv is not None:
             out[lk] = lv
+    if derivation_log:
+        out["_subgrade_derivation_log"] = "; ".join(derivation_log)
     return out
 
 
@@ -135,13 +161,22 @@ Extract ONLY the typical dimensions (ALL in METRES):
 Return ONLY this JSON:
 {"tb_width":0.30,"tb_depth":0.60,"confidence":"high|medium|low","notes":""}"""
 
-TB_AREA_PROMPT = """You are reading a TIE BEAM plan of a UAE villa.
-Extract (ALL in METRES):
+TB_AREA_PROMPT = """You are reading a TIE BEAM (ground beam) plan + typical tie-beam/plinth sections of a UAE villa.
+Extract (ALL in METRES — read ONLY printed values from the plan/sections; return null if not printed):
 - "ext_perimeter": external building perimeter (m)
 - "gf_area": ground-floor built-up area (m²)
 - "tb_total_length": total measured run length of all tie beams on the layout (m), or null if unreadable
+- "ffl_m": Ground floor FFL datum (m), else null
+- "ngl_m": Natural Ground Level / Road Level / Gate Level (m), else null
+- "top_of_tie_beam_m": Top of Tie Beam level (m), else null
+- "bottom_of_tie_beam_m": Bottom (soffit) of Tie Beam level (m), else null
+- "top_of_footing_m": Top of Footing level if shown on detail, else null
+- "bottom_of_pcc_m": Bottom of PCC / Founding Level if shown on detail, else null
+- "excavation_depth": explicit printed founding/excavation depth below NGL (m), else null
+- "neck_column_height": explicit printed neck column height from top of footing to bottom of tie beam (m), else null
+- "solid_block_height": explicit printed solid block height below tie beams (m), else null
 Return ONLY this JSON:
-{"ext_perimeter":null,"gf_area":null,"tb_total_length":null,"confidence":"high|medium|low","notes":""}"""
+{"ext_perimeter":null,"gf_area":null,"tb_total_length":null,"ffl_m":null,"ngl_m":null,"top_of_tie_beam_m":null,"bottom_of_tie_beam_m":null,"top_of_footing_m":null,"bottom_of_pcc_m":null,"excavation_depth":null,"neck_column_height":null,"solid_block_height":null,"confidence":"high|medium|low","notes":""}"""
 
 # ==========================================
 # SUPERSTRUCTURE (Slabs, Beams)
@@ -155,17 +190,18 @@ Return ONLY this JSON:
 {"slab_area":null,"slab_thickness":0.20,"confidence":"high|medium|low","notes":""}"""
 
 ROOF_SLAB_AREA_PROMPT = """You are reading a ROOF SLAB framing plan of a UAE villa.
-Extract the roof slab dimensions AND any columns rising above the roof slab (ALL in METRES):
+Extract the roof slab dimensions, FULL parapet perimeter, AND any columns rising above the roof slab (ALL in METRES):
 - "slab_area": total roof slab area (m²)
 - "slab_thickness": slab thickness (m, e.g. 0.25)
-- "roof_perimeter": OUTER external perimeter of the ENTIRE main roof slab (m) — for parapet calculation (NOT just the stairhead)
+- "roof_perimeter": TOTAL outer parapet perimeter (m) = full outer edge of the ENTIRE main roof slab + upper-roof / stair-room roof parapet perimeter + any open roof terrace/balcony parapet edges (NEVER just a partial wall or stair-room stub!)
 - "roof_columns": list of any columns continuing above the roof slab (staircase head / lift core / penthouse columns shown on this plan), e.g. [{"mark":"C1","width_m":0.20,"length_m":0.60,"count":4}], else []
 Return ONLY this JSON:
 {"slab_area":null,"slab_thickness":0.25,"roof_perimeter":null,"roof_columns":[],"confidence":"high|medium|low","notes":""}"""
 
-BEAM_SCHEDULE_PROMPT = """You are reading a BEAM plan and schedule of a UAE villa.
-Extract ONLY the beam types, their section dimensions, AND their estimated total lengths from the plan (ALL in METRES):
-- "beams": one object per beam TYPE:
-    {"mark":"B1","width":<m>,"depth":<m>,"length":<total_length_of_all_segments_m>}
+BEAM_SCHEDULE_PROMPT = """You are reading a SUSPENDED FLOOR/ROOF SLAB BEAM plan and schedule of a UAE villa.
+STRICT RULES:
+- EXCLUDE ground/tie/plinth beams (TB1, TB2, GB1, PB1) — ONLY extract suspended slab beams (B1, DB1, RB1, SB1, HB1, FB1, etc.).
+- Extract each beam mark ONCE with its cross-section width, TOTAL structural depth (from the schedule), and total run length on THIS floor only (do NOT double-count beams from both a plan and schedule).
+- Set "is_hidden": true ONLY for flat/hidden/concealed beams (HB, FB, RFB, CB) whose depth equals the slab thickness.
 Return ONLY this JSON:
-{"beams":[{"mark":"B1","width":0.20,"depth":0.60,"length":35.5}],"confidence":"high|medium|low","notes":""}"""
+{"beams":[{"mark":"B1","width":0.20,"depth":0.60,"length":35.5,"is_hidden":false}],"confidence":"high|medium|low","notes":""}"""

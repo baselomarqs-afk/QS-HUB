@@ -246,14 +246,14 @@ class KeyManager:
             else:
                 self._model_succeeded_keys.setdefault(model, set()).add("_any_")
 
-    def mark_model_overloaded(self, model: str, cooldown_seconds: int = 90):
-        """Track consecutive 503/overloaded responses for a model; after 3 in a row,
-        temporarily cool down the entire model so traffic fails over immediately to
-        healthy models instead of burning 20 keys on an overloaded endpoint."""
+    def mark_model_overloaded(self, model: str, cooldown_seconds: int = 120):
+        """Track consecutive 503/overloaded responses for a model; after 2 in a row,
+        temporarily cool down the entire model for 120s so traffic immediately routes
+        to healthy strong models (gemini-2.5-flash, gemini-3-flash-preview) instead of stalling."""
         with self._lock:
             streak = self._model_503_streak.get(model, 0) + 1
             self._model_503_streak[model] = streak
-            if streak >= 3:
+            if streak >= 2:
                 self._model_cooldown_until[model] = time.time() + cooldown_seconds
                 self._model_503_streak[model] = 0
 
@@ -417,11 +417,13 @@ class KeyManager:
             if u["date"] != today:
                 self._usage[combo] = {"count": 0, "date": today, "exhausted": False, "exhausted_at": 0, "permanent": False}
             else:
-                # Auto-mark exhausted when daily limit reached
+                # Auto-mark permanently exhausted for the rest of today when daily RPD limit reached
+                # so 60s temporary cooldown recovery NEVER retries an already-capped (key, model)!
                 limit = MODEL_DAILY_LIMITS.get(m, MODEL_DAILY_LIMITS["default"])
-                if u["count"] >= limit and not u["exhausted"]:
+                if u["count"] >= limit and (not u["exhausted"] or not u.get("permanent")):
                     u["exhausted"] = True
                     u["exhausted_at"] = time.time()
+                    u["permanent"] = True
 
 
 # ── تحميل المفاتيح من .env أو متغيرات البيئة ──────────────────────────────────
