@@ -368,9 +368,9 @@ def test_503_fast_cooldown_and_local_daily_cap_sets_permanent_true():
     import time
     from utils.key_manager import KeyManager, STRONG_MODELS, MODEL_DAILY_LIMITS
 
-    # Strong model ordering keeps stable 2.5-flash & 3-flash-preview ahead of 3.8/4-hydrogen/helium
-    assert STRONG_MODELS[0] == "gemini-2.5-flash"
-    assert STRONG_MODELS[1] == "gemini-3-flash-preview"
+    # Strong model ordering keeps rock-solid 3-flash-preview & 2.5-flash ahead of 3.8/4-hydrogen/helium
+    assert STRONG_MODELS[0] == "gemini-3-flash-preview"
+    assert STRONG_MODELS[1] == "gemini-2.5-flash"
 
     km = KeyManager(["k1", "k2", "k3"])
     m0 = STRONG_MODELS[0]
@@ -590,6 +590,144 @@ def test_explicit_interlock_priority_outer_roof_guard_internal_10cm_and_get_revi
     assert "confirmed_auto_data" in rev
     assert "field_meta" in rev
     assert "excavation_depth" in rev["needs_confirmation"]
+
+
+def test_subgrade_pdf_regex_neck_formula_and_printed_1m_preservation():
+    """Verify deterministic PDF text regex for sub-grade depths/parapet, neck-column
+    formula (`exc - pcc - ftg - tb_depth`), and NEVER overwriting a printed 1.00 m value."""
+    from workflow.structural_extractors import (
+        extract_subgrade_from_pdf_text,
+        compute_subgrade_depths_from_levels,
+    )
+
+    sample_txt = (
+        "NOTES: FOUNDING LEVEL 1.10 m BELOW N.G.L. "
+        "PROVIDE 100mm THK P.C.C. BLINDING UNDER ALL FOOTINGS. "
+        "ROOF F.F.L +8.20   TOP OF PARAPET +9.40"
+    )
+    rx = extract_subgrade_from_pdf_text(sample_txt)
+    assert rx["excavation_depth"] == 1.10
+    assert rx["pcc_thickness_m"] == 0.10
+    assert rx["parapet_height_m"] == 1.20
+
+    # Derive neck_column_height from real printed excavation_depth + pcc + footing + tb_depth
+    # e.g. 2.10m excavation - 0.10m PCC - 0.50m footing - 0.60m tie beam = 0.90m!
+    sub = compute_subgrade_depths_from_levels({
+        "excavation_depth": 2.10,
+        "pcc_thickness_m": 0.10,
+        "footing_thickness_m": 0.50,
+        "tb_depth": 0.60,
+    })
+    assert sub["neck_column_height"] == 0.90
+    assert "exc 2.10" in sub["_subgrade_derivation_log"]
+
+    # Printed 1.00 m neck_column_height MUST NOT be overwritten when explicitly printed!
+    sub_printed = compute_subgrade_depths_from_levels({
+        "excavation_depth": 2.10,
+        "pcc_thickness_m": 0.10,
+        "footing_thickness_m": 0.50,
+        "tb_depth": 0.60,
+        "neck_column_height": 1.00,
+    })
+    assert sub_printed["neck_column_height"] == 1.00
+
+
+def test_beam_vector_single_bay_guard_and_window_normalize_mark_merge():
+    """Verify: (1) single-bay _vector_measured does not crush multi-span beam totals or
+    disable count multiplier; (2) W-01 in AI schedule matches W1 in openings_counter;
+    (3) real outer roof perimeter (60.8m vs 83.1m) is NOT overwritten by Outer Roof Guard."""
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.project_boq_bridge import _slab_beams
+
+    # 1. Beam multi-span protection: single-bay 3.05m vector segment cannot overwrite 18m AI run,
+    #    and single-occurrence vector length (3.05m, count=4) still multiplies by count=4!
+    proj = {
+        "schedules": {
+            "slab_1st": {
+                "slab_thickness_mm": 250.0,
+                "beams": [
+                    {"mark": "B1", "width": 0.20, "depth": 0.60, "length": 18.0, "count": 1},
+                    {"mark": "B1", "width": 0.20, "depth": 0.60, "length": 3.05, "_vector_measured": True, "_vector_occurrences": 1},
+                    {"mark": "B2", "width": 0.20, "depth": 0.60, "length": 3.20, "count": 4, "_vector_measured": True, "_vector_occurrences": 1},
+                ],
+            }
+        }
+    }
+    beams_out, _ = _slab_beams(proj, "slab_1f", 200.0, slab_thk_m=0.25)
+    by_mk = {b["mark"]: b for b in beams_out}
+    assert by_mk["B1"]["length_m"] == 18.0
+    assert by_mk["B2"]["length_m"] == 3.20 and by_mk["B2"]["count"] == 4
+
+    # 2. Window mark normalization (W-01 -> W1) + Outer Roof Guard preserves real 60.8m roof perimeter
+    state = {
+        "extraction_results": {
+            "arch_p1_gf": {"_ok": True, "drawing_type": "ground_floor_plan", "total_floor_area": 220.0, "ext_perimeter": 83.1, "int_walls_20cm_m": 60.0, "int_walls_10cm_m": 0.0},
+            "arch_p2_roof": {"_ok": True, "drawing_type": "roof_floor_plan", "roof_perimeter": 60.8, "slab_area": 180.0},
+            "arch_p3_sched": {
+                "_ok": True,
+                "drawing_type": "schedules",
+                "windows": [{"mark": "W-01", "width_mm": 2000, "height_mm": 1500, "count": 4}],
+                "doors": [{"mark": "D-01", "width_mm": 1000, "height_mm": 2200, "count": 6}],
+            },
+        },
+        "_vector_openings": {
+            "_ok": True,
+            "windows": [{"mark": "W1", "width_m": 0.0, "height_m": 0.0, "count": 6}],
+            "doors": [{"mark": "D1", "width_m": 0.0, "height_m": 0.0, "count": 6}],
+            "totals": {"window_area": 0.0, "window_count": 6, "door_count": 6},
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state)
+    cad = state["confirmed_auto_data"]
+    # W1 inherited 2.0 x 1.5m from W-01 -> 6 * 3.0 = 18.0 m² (NOT 0.0 m²!)
+    assert cad["openings"]["totals"]["window_area"] == 18.0
+    # Real 60.8m roof perimeter preserved (not overwritten to 83.1m)
+    assert cad["roof_perimeter"] == 60.8
+    # Missing 10cm walls flagged cleanly for Step 4 confirmation
+    assert "int_walls_10cm_m" in cad["field_warnings"]
+
+
+def test_503_single_flight_probe_classify_lite_sections_and_no_easyocr():
+    """Verify: (1) 503 single-flight probe prevents concurrent stampede; (2) classify_lite uses
+    high-RPD lite models; (3) SECTION A-A with incidental ELEV. 1 classifies as sections;
+    (4) easyocr is completely removed from _pdf_utils."""
+    import time
+    from utils.key_manager import KeyManager, STRONG_MODELS, CLASSIFY_LITE_MODELS
+
+    km = KeyManager(["k1", "k2"])
+    # classify_lite routes to 3.5-flash-lite / 3.1-flash-lite first
+    _k, lite_m = km.get_key_and_model(tier="classify_lite")
+    assert lite_m == CLASSIFY_LITE_MODELS[0]
+
+    # Single-flight probe after 503 cooldown expires on a secondary model
+    sec_m = STRONG_MODELS[2]  # gemini-3.8-flash
+    # Cool down primary models so strong tier falls back to secondary
+    km.mark_model_overloaded(STRONG_MODELS[0])
+    km.mark_model_overloaded(STRONG_MODELS[1])
+    km.mark_model_overloaded(sec_m, cooldown_seconds=0)
+    km._model_cooldown_until[sec_m] = time.time() - 1.0  # cooldown just expired
+
+    # Worker 1 gets the single-flight probe lease on sec_m; Worker 2 MUST skip sec_m -> gets STRONG_MODELS[3]!
+    _, m_worker1 = km.get_key_and_model(tier="strong")
+    _, m_worker2 = km.get_key_and_model(tier="strong")
+    assert m_worker1 == sec_m
+    assert m_worker2 != sec_m
+
+    # Once Worker 1 succeeds, probe clears and sec_m is open again
+    km.mark_success(sec_m, key="k1")
+    assert sec_m not in km._model_probe_until
+
+    # T1 arch:8 style section sheet with incidental "ELEV. 1" note must classify as `sections`!
+    sec_text = "DRAWING TITLE: SEC. A-A\nGROUND FLOOR F.F.L +0.60\nFIRST FLOOR F.F.L +4.20\nROOF F.F.L +7.80\nREF ELEV. 1"
+    res = _classify_single(sec_text, "architectural")
+    assert res["detected_type"] == "sections"
+
+    # easyocr must be completely gone from _pdf_utils.py
+    import inspect, _pdf_utils
+    src_code = inspect.getsource(_pdf_utils.extract_text_ocr)
+    assert "easyocr" not in src_code
+
 
 
 

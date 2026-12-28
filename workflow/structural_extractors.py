@@ -1,4 +1,5 @@
 # workflow/structural_extractors.py
+import re
 
 
 def _to_signed_level_m(val):
@@ -14,12 +15,187 @@ def _to_signed_level_m(val):
     return round(v, 3)
 
 
+def _parse_positive_len_m(val_str: str, unit_str: str = "", min_m: float = 0.05, max_m: float = 6.0):
+    """Parse a printed positive depth/thickness/height with optional mm/cm/m unit."""
+    try:
+        v = abs(float(str(val_str).replace("\u2212", "-").strip()))
+    except (TypeError, ValueError):
+        return None
+    u = (unit_str or "").strip().lower()
+    if u == "mm" or (not u and v > 50.0):
+        v /= 1000.0
+    elif u == "cm" or (not u and v > 10.0):
+        v /= 100.0
+    if min_m <= v <= max_m:
+        return round(v, 3)
+    return None
+
+
+def extract_subgrade_from_pdf_text(text: str) -> dict:
+    """Deterministic regex extraction of printed sub-grade levels, depths, and thicknesses
+    from foundation, tie-beam, and architectural/structural section sheets.
+
+    Reads ONLY values explicitly printed in the PDF text layer so LLM variance never
+    drops printed depths (e.g. '1.10 m below NGL', 'T.O.F -1.20', '100mm PCC').
+    """
+    if not text or not text.strip():
+        return {}
+    out: dict = {}
+
+    level_patterns = {
+        "ngl_m": re.compile(
+            r"(?:N\.?G\.?L\.?|NATURAL\s+GROUND\s+LEVEL|ROAD\s+LEVEL|GATE\s+LEVEL)"
+            r"[^\n\d\+\-\u2212]{0,22}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)",
+            re.IGNORECASE,
+        ),
+        "ffl_m": re.compile(
+            r"(?:G\.?F\.?\s*F\.?F\.?L\.?|GROUND\s+FLOOR\s+F\.?F\.?L\.?)"
+            r"[^\n\d\+\-\u2212]{0,22}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)",
+            re.IGNORECASE,
+        ),
+        "top_of_tie_beam_m": re.compile(
+            r"(?:TOP\s+OF\s+(?:TIE|GROUND|PLINTH)\s+BEAM|T\.?O\.?T\.?B\.?)"
+            r"[^\n\d\+\-\u2212]{0,22}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)",
+            re.IGNORECASE,
+        ),
+        "bottom_of_tie_beam_m": re.compile(
+            r"(?:(?:BOTTOM|SOFFIT)\s+OF\s+(?:TIE|GROUND|PLINTH)\s+BEAM|B\.?O\.?T\.?B\.?)"
+            r"[^\n\d\+\-\u2212]{0,22}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)",
+            re.IGNORECASE,
+        ),
+        "top_of_footing_m": re.compile(
+            r"(?:TOP\s+OF\s+(?:RC\s+)?FOOTING|T\.?O\.?F\.?)"
+            r"[^\n\d\+\-\u2212]{0,22}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)",
+            re.IGNORECASE,
+        ),
+        "bottom_of_footing_m": re.compile(
+            r"(?:BOTTOM\s+OF\s+(?:RC\s+)?FOOTING|B\.?O\.?F\.?)"
+            r"[^\n\d\+\-\u2212]{0,22}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)",
+            re.IGNORECASE,
+        ),
+        "top_of_pcc_m": re.compile(
+            r"(?:TOP\s+OF\s+(?:P\.?C\.?C\.?|BLINDING)|T\.?O\.?P\.?C\.?C\.?)"
+            r"[^\n\d\+\-\u2212]{0,22}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)",
+            re.IGNORECASE,
+        ),
+        "bottom_of_pcc_m": re.compile(
+            r"(?:BOTTOM\s+OF\s+(?:P\.?C\.?C\.?|BLINDING)|B\.?O\.?P\.?C\.?C\.?|FOUNDING\s+LEVEL|FOUNDATION\s+LEVEL|EXCAVATION\s+LEVEL)"
+            r"[^\n\d\+\-\u2212]{0,22}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)",
+            re.IGNORECASE,
+        ),
+    }
+    for lk, pat in level_patterns.items():
+        m = pat.search(text)
+        if m:
+            lv = _to_signed_level_m(m.group(1))
+            if lv is not None and -10.0 <= lv <= 25.0:
+                out[lk] = lv
+
+    # Explicit excavation / founding depth patterns (both "FOUNDING DEPTH 1.50m" and "1.10m BELOW NGL")
+    exc_patterns = (
+        re.compile(
+            r"(?:FOUNDING\s+(?:LEVEL|DEPTH)|FOUNDATION\s+DEPTH|EXCAVATION\s+(?:LEVEL|DEPTH)|"
+            r"BOTTOM\s+OF\s+(?:P\.?C\.?C\.?|BLINDING|FOOTING)|FOOTING\s+(?:BASE|BOTTOM)\s+LEVEL)"
+            r"[^\n\d\-]{0,32}[\-\u2212]?\s*(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?\b",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)\s*(?:MIN\.?\s*)?(?:DEEP\s+)?BELOW\s+"
+            r"(?:N\.?G\.?L\.?|F\.?G\.?L\.?|G\.?L\.?|GROUND\s+LEVEL|GATE\s+LEVEL|ROAD\s+LEVEL|EXISTING\s+GROUND)",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"BELOW\s+(?:N\.?G\.?L\.?|F\.?G\.?L\.?|G\.?L\.?|GATE\s+LEVEL|ROAD\s+LEVEL)"
+            r"[^\n\d\-]{0,20}[\-\u2212]?\s*(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?\b",
+            re.IGNORECASE,
+        ),
+    )
+    for pat in exc_patterns:
+        m = pat.search(text)
+        if m:
+            ev = _parse_positive_len_m(m.group(1), m.group(2) or "", min_m=0.6, max_m=5.5)
+            if ev is not None:
+                out["excavation_depth"] = round(ev, 2)
+                break
+
+    # Explicit PCC / blinding thickness (e.g. "100mm THK PCC", "P.C.C. 75mm", "100 MM BLINDING")
+    pcc_patterns = (
+        re.compile(
+            r"(\d{2,3}(?:\.\d{1,2})?)\s*(mm|cm|m)\s*(?:THK\.?|THICK(?:NESS)?)?\s*(?:P\.?C\.?C\.?|BLINDING|LEAN\s+CONC(?:RETE)?)",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"(?:P\.?C\.?C\.?|BLINDING(?:\s+CONC(?:RETE)?)?)\s*(?:THK\.?|THICK(?:NESS)?)?[^\n\d]{0,12}(\d{2,3}(?:\.\d{1,2})?)\s*(mm|cm|m)?\b",
+            re.IGNORECASE,
+        ),
+    )
+    for pat in pcc_patterns:
+        m = pat.search(text)
+        if m:
+            pv = _parse_positive_len_m(m.group(1), m.group(2) or "", min_m=0.05, max_m=0.25)
+            if pv is not None:
+                out["pcc_thickness_m"] = pv
+                break
+
+    # Explicit neck column height & sub-grade solid block height
+    m_neck = re.compile(
+        r"(?:NECK\s+COL(?:UMN)?\s+HEIGHT|TOP\s+OF\s+FOOTING\s+TO\s+(?:SOFFIT|BOTTOM)\s+OF\s+TIE\s+BEAM|PEDESTAL\s+HEIGHT)"
+        r"[^\n\d]{0,25}(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?\b",
+        re.IGNORECASE,
+    ).search(text)
+    if m_neck:
+        nv = _parse_positive_len_m(m_neck.group(1), m_neck.group(2) or "", min_m=0.3, max_m=4.0)
+        if nv is not None:
+            out["neck_column_height"] = round(nv, 2)
+
+    m_solid = re.compile(
+        r"(?:SOLID\s+BLOCK\s*(?:WORK)?\s*(?:HEIGHT|BELOW\s+TIE\s+BEAM)|SUB[\s\-]*GRADE\s+BLOCK\s+HEIGHT)"
+        r"[^\n\d]{0,25}(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?\b",
+        re.IGNORECASE,
+    ).search(text)
+    if m_solid:
+        sv = _parse_positive_len_m(m_solid.group(1), m_solid.group(2) or "", min_m=0.25, max_m=3.5)
+        if sv is not None:
+            out["solid_block_height"] = round(sv, 2)
+
+    # Explicit parapet height or top-of-parapet vs roof FFL levels
+    m_para = re.compile(
+        r"(?:PARAPET\s+(?:WALL\s+)?HEIGHT|HT\.?\s*OF\s+PARAPET)[^\n\d]{0,20}(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?\b",
+        re.IGNORECASE,
+    ).search(text)
+    if m_para:
+        ph = _parse_positive_len_m(m_para.group(1), m_para.group(2) or "", min_m=0.4, max_m=2.5)
+        if ph is not None:
+            out["parapet_height_m"] = round(ph, 2)
+    else:
+        m_top_p = re.compile(
+            r"(?:TOP\s+OF\s+PARAPET|PARAPET\s+(?:TOP\s+)?LEVEL)[^\n\d\+\-\u2212]{0,20}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)",
+            re.IGNORECASE,
+        ).search(text)
+        m_roof_ffl = re.compile(
+            r"(?:MAIN\s+)?ROOF\s+(?:FLOOR\s+)?(?:F\.?F\.?L\.?|S\.?S\.?L\.?|LEVEL)[^\n\d\+\-\u2212]{0,20}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)",
+            re.IGNORECASE,
+        ).search(text)
+        if m_top_p and m_roof_ffl:
+            tp = _to_signed_level_m(m_top_p.group(1))
+            rf = _to_signed_level_m(m_roof_ffl.group(1))
+            if tp is not None and rf is not None:
+                diff = round(tp - rf, 2)
+                if 0.4 <= diff <= 2.5:
+                    out["parapet_height_m"] = diff
+                    out["top_of_parapet_m"] = tp
+                    out["roof_ffl_m"] = rf
+
+    return out
+
+
 def compute_subgrade_depths_from_levels(data: dict) -> dict:
     """Deterministically compute excavation_depth, neck_column_height, and solid_block_height
-    from printed elevation levels (FFL, NGL/Road/GL, Top/Bottom of Tie Beam, Top/Bottom of Footing/PCC).
+    from printed elevation levels (FFL, NGL/Road/GL, Top/Bottom of Tie Beam, Top/Bottom of Footing/PCC)
+    OR from explicit printed structural thicknesses (`excavation_depth - pcc_thickness - footing_thickness - tb_depth`).
 
     NEVER fabricates defaults (1.25m / 1.0m). Only computes from real printed levels or
-    explicit printed depth notes; leaves missing values as None.
+    explicit printed structural values; leaves missing values as None.
     """
     if not isinstance(data, dict):
         return {}
@@ -28,17 +204,22 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     ffl = _to_signed_level_m(data.get("ffl_m") if data.get("ffl_m") is not None else data.get("ffl_level"))
     top_tb = _to_signed_level_m(data.get("top_of_tie_beam_m") if data.get("top_of_tie_beam_m") is not None else data.get("top_of_tie_beam_level"))
     bot_tb = _to_signed_level_m(data.get("bottom_of_tie_beam_m") if data.get("bottom_of_tie_beam_m") is not None else data.get("bottom_of_tie_beam_level"))
-    tb_depth = _to_signed_level_m(data.get("tb_depth"))
+    tb_depth = _to_signed_level_m(data.get("tb_depth") if data.get("tb_depth") is not None else data.get("tie_beam_depth_m"))
     top_ftg = _to_signed_level_m(data.get("top_of_footing_m") if data.get("top_of_footing_m") is not None else data.get("top_of_footing_level"))
     bot_ftg = _to_signed_level_m(data.get("bottom_of_footing_m") if data.get("bottom_of_footing_m") is not None else data.get("bottom_of_footing_level"))
     top_pcc = _to_signed_level_m(data.get("top_of_pcc_m") if data.get("top_of_pcc_m") is not None else data.get("top_of_pcc_level"))
     bot_pcc = _to_signed_level_m(data.get("bottom_of_pcc_m") if data.get("bottom_of_pcc_m") is not None else data.get("bottom_of_pcc_level"))
-    pcc_thk = _to_signed_level_m(data.get("pcc_thickness_m") if data.get("pcc_thickness_m") is not None else data.get("pcc_thickness"))
-    if pcc_thk is None or not (0.05 <= pcc_thk <= 0.25):
-        pcc_thk = 0.10
+
+    raw_pcc = _to_signed_level_m(data.get("pcc_thickness_m") if data.get("pcc_thickness_m") is not None else data.get("pcc_thickness"))
+    pcc_printed = raw_pcc if (raw_pcc is not None and 0.05 <= raw_pcc <= 0.25) else None
+    pcc_thk = pcc_printed if pcc_printed is not None else 0.10
+
+    ftg_thk = _to_signed_level_m(data.get("footing_thickness_m") if data.get("footing_thickness_m") is not None else data.get("footing_depth_m"))
+    if ftg_thk is None and top_ftg is not None and bot_ftg is not None and 0.20 <= (top_ftg - bot_ftg) <= 1.50:
+        ftg_thk = round(top_ftg - bot_ftg, 3)
 
     # Derive missing bottom_of_tie_beam ONLY from real printed top_of_tie_beam - printed tb_depth
-    if bot_tb is None and top_tb is not None and tb_depth is not None and 0.30 <= tb_depth <= 1.20:
+    if bot_tb is None and top_tb is not None and tb_depth is not None and 0.25 <= tb_depth <= 1.20:
         bot_tb = round(top_tb - tb_depth, 3)
 
     if bot_pcc is None and top_pcc is not None:
@@ -47,6 +228,8 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         bot_pcc = round(bot_ftg - pcc_thk, 3)
     if top_pcc is None and bot_pcc is not None:
         top_pcc = round(bot_pcc + pcc_thk, 3)
+    if top_ftg is None and bot_ftg is not None and ftg_thk is not None and 0.20 <= ftg_thk <= 1.50:
+        top_ftg = round(bot_ftg + ftg_thk, 3)
 
     out = {}
     derivation_log = []
@@ -71,7 +254,12 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     if exc_val is not None:
         out["excavation_depth"] = exc_val
 
-    # 2. Neck column height = Bottom of Tie Beam - Top of Footing (or Top of Tie Beam - Top of Footing)
+    # 2. Neck column height:
+    #    (a) Printed level difference: Bottom (or Top) of Tie Beam - Top of Footing
+    #    (b) Explicit printed neck_column_height
+    #    (c) Deterministic structural formula when ALL 4 values are explicitly printed on the drawings:
+    #        excavation_depth - pcc_thickness - footing_thickness - tie_beam_depth
+    #        (plus any printed NGL-to-FFL plinth rise if FFL > NGL and top_of_tie_beam wasn't printed separately)
     neck_val = None
     tb_ref = bot_tb if bot_tb is not None else top_tb
     if tb_ref is not None and top_ftg is not None:
@@ -88,6 +276,27 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
             if 0.3 <= raw_neck <= 4.0:
                 neck_val = round(raw_neck, 2)
                 derivation_log.append(f"neck_column_height={neck_val}m (printed)")
+    if (
+        neck_val is None
+        and exc_val is not None
+        and pcc_printed is not None
+        and ftg_thk is not None and 0.20 <= ftg_thk <= 1.50
+        and tb_depth is not None and 0.25 <= tb_depth <= 1.20
+    ):
+        # If Ground Floor FFL and NGL are both explicitly printed (e.g. FFL +0.60, NGL 0.00),
+        # tie beam top sits near FFL (or SOG underside), raising clear neck height by (FFL - NGL)
+        # only when top_of_tie_beam wasn't below NGL. Otherwise compute strict sub-NGL formula.
+        plinth_rise = 0.0
+        if ffl is not None and ngl is not None and 0.0 < (ffl - ngl) <= 1.50:
+            plinth_rise = round(ffl - ngl, 3)
+        cand = round(exc_val + plinth_rise - pcc_printed - ftg_thk - tb_depth, 2)
+        if 0.30 <= cand <= 4.0:
+            neck_val = cand
+            derived_from_levels.append("neck_column_height")
+            rise_note = f" + rise {plinth_rise:.2f}" if plinth_rise > 0 else ""
+            derivation_log.append(
+                f"neck_column_height={neck_val}m (exc {exc_val:.2f}{rise_note} - pcc {pcc_printed:.2f} - ftg {ftg_thk:.2f} - tb {tb_depth:.2f})"
+            )
     if neck_val is not None:
         out["neck_column_height"] = neck_val
 
@@ -120,6 +329,7 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         ("ffl_m", ffl), ("ngl_m", ngl), ("top_of_tie_beam_m", top_tb),
         ("bottom_of_tie_beam_m", bot_tb), ("top_of_footing_m", top_ftg),
         ("bottom_of_footing_m", bot_ftg), ("top_of_pcc_m", top_pcc), ("bottom_of_pcc_m", bot_pcc),
+        ("pcc_thickness_m", pcc_printed), ("footing_thickness_m", ftg_thk),
     ):
         if lv is not None:
             out[lk] = lv
@@ -145,17 +355,21 @@ Extract the overall building boundary dimensions AND every printed elevation/sub
 - "top_of_footing_m": Top of Footing level (m), else null
 - "bottom_of_footing_m": Bottom of RC Footing level (m), else null
 - "bottom_of_pcc_m": Bottom of PCC / Blinding / Founding Level (e.g. -1.80 -> -1.80), else null
+- "pcc_thickness_m": Printed PCC blinding thickness under footing (m, e.g. 0.10 or 0.075), else null
 - "excavation_depth": explicit printed foundation excavation / founding depth below N.G.L / F.G.L to BOTTOM OF PCC (m, e.g. "2.00m BELOW NGL" -> 2.00), else null
 - "neck_column_height": explicit printed height of neck columns from TOP OF FOOTING to UNDERSIDE OF TIE BEAM (m), else null
 - "solid_block_height": explicit printed height of solid blockwork below tie beams (m), else null
 Return ONLY this JSON:
-{"longest_length":null,"longest_width":null,"ffl_m":null,"ngl_m":null,"top_of_tie_beam_m":null,"bottom_of_tie_beam_m":null,"top_of_footing_m":null,"bottom_of_footing_m":null,"bottom_of_pcc_m":null,"excavation_depth":null,"neck_column_height":null,"solid_block_height":null,"confidence":"high|medium|low","notes":""}"""
+{"longest_length":null,"longest_width":null,"ffl_m":null,"ngl_m":null,"top_of_tie_beam_m":null,"bottom_of_tie_beam_m":null,"top_of_footing_m":null,"bottom_of_footing_m":null,"bottom_of_pcc_m":null,"pcc_thickness_m":null,"excavation_depth":null,"neck_column_height":null,"solid_block_height":null,"confidence":"high|medium|low","notes":""}"""
 
-FOOTING_SCHEDULE_PROMPT = """You are reading a SCHEDULE OF FOOTINGS of a UAE villa.
-The "footings" list is MANDATORY — read every row of the table.
+FOOTING_SCHEDULE_PROMPT = """You are reading a FOUNDATION LAYOUT + SCHEDULE OF FOOTINGS of a UAE villa.
+The "footings" list is MANDATORY — read EVERY SINGLE ROW of ALL footing schedule tables on this sheet (isolated footings F1, F2, F3..., combined footings CF1, CF2..., wall/strip/stair footings SF1, WF1, F-S...).
+CRITICAL RULES:
+- DO NOT stop early or omit combined footings (CF1, CF2...) or higher-numbered footing types (F5, F6, F7, F8...).
+- For EACH footing mark, read the exact width, length, depth (thickness) in METRES, and count EVERY occurrence of that mark placed on the Foundation Layout Plan (or read the Qty/No. column if printed — NEVER leave count=1 when a mark like F1 or F2 appears multiple times on the layout!).
 Extract (ALL dimensions in METRES):
-- "footings": one object per footing TYPE (F1, F2, CF1 …):
-    {"mark":"F1","width":<m>,"length":<m>,"depth":<m>,"count":<how many>}
+- "footings": one object per footing TYPE:
+    {"mark":"F1","width":<m>,"length":<m>,"depth":<m>,"count":<exact total count on plan>}
 Return ONLY this JSON:
 {"footings":[{"mark":"F1","width":1.5,"length":1.5,"depth":0.5,"count":4}],
  "confidence":"high|medium|low","notes":""}"""
@@ -199,7 +413,7 @@ ROOF_SLAB_AREA_PROMPT = """You are reading a ROOF SLAB framing plan of a UAE vil
 Extract the roof slab dimensions, FULL parapet perimeter, AND any columns rising above the roof slab (ALL in METRES):
 - "slab_area": total roof slab area (m²)
 - "slab_thickness": slab thickness (m, e.g. 0.25)
-- "roof_perimeter": TOTAL outer parapet perimeter (m) = full outer edge of the ENTIRE main roof slab + upper-roof / stair-room roof parapet perimeter + any open roof terrace/balcony parapet edges (NEVER just a partial wall or stair-room stub!)
+- "roof_perimeter": TOTAL outer main-roof parapet perimeter (m) = exact perimeter around the FULL outer boundary of the main roof slab (excluding any small interior stairhead/penthouse sub-loop when tracing the main roof perimeter — NEVER return only a 20-28m stairhead room perimeter!)
 - "roof_columns": list of any columns continuing above the roof slab (staircase head / lift core / penthouse columns shown on this plan), e.g. [{"mark":"C1","width_m":0.20,"length_m":0.60,"count":4}], else []
 Return ONLY this JSON:
 {"slab_area":null,"slab_thickness":0.25,"roof_perimeter":null,"roof_columns":[],"confidence":"high|medium|low","notes":""}"""

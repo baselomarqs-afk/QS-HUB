@@ -295,10 +295,19 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float, slab_thk_m: flo
             dedup_map[nmk] = dict(b)
         else:
             prev = dedup_map[nmk]
-            if b.get("_vector_measured") and safe_float(b.get("length") or b.get("length_m")) > 0:
+            prev_len = safe_float(prev.get("length") or prev.get("length_m"))
+            new_len = safe_float(b.get("length") or b.get("length_m"))
+            new_occ = safe_int(b.get("_vector_occurrences"))
+            # Only let _vector_measured overwrite an existing multi-span length when it actually
+            # measured >=2 spans OR the existing length is missing/smaller (prevents single-bay crush!).
+            if b.get("_vector_measured") and new_len > 0 and (
+                prev_len <= 0 or new_occ >= 2 or new_len >= prev_len * 0.65
+            ):
                 prev["length"] = b.get("length") or b.get("length_m")
                 prev["_vector_measured"] = True
-            elif not safe_float(prev.get("length") or prev.get("length_m")) and safe_float(b.get("length") or b.get("length_m")) > 0:
+                if new_occ:
+                    prev["_vector_occurrences"] = new_occ
+            elif prev_len <= 0 and new_len > 0:
                 prev["length"] = b.get("length") or b.get("length_m")
             for dk in ("width", "width_m", "width_mm", "depth", "depth_m", "depth_mm"):
                 if not prev.get(dk) and b.get(dk):
@@ -314,7 +323,11 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float, slab_thk_m: flo
         raw_len = safe_float(b.get("length") or b.get("length_m") or 0.0)
         raw_cnt = safe_int(b.get("count"))
         if raw_len > 0:
-            if raw_cnt > 1 and raw_len <= 7.0 and not b.get("_vector_measured"):
+            # A vector measurement that already summed >=2 occurrences has count implicit in total_len.
+            # If a mark had only 1 vector-matched bay (or was AI-measured) with explicit count > 1,
+            # multiply by raw_cnt so repeated single-bay marks aren't under-counted!
+            _vec_multi = bool(b.get("_vector_measured")) and (safe_int(b.get("_vector_occurrences")) != 1)
+            if raw_cnt > 1 and raw_len <= 7.0 and not _vec_multi:
                 total_len = raw_len
                 eff_count = raw_cnt
             else:

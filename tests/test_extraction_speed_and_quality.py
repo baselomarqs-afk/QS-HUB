@@ -24,19 +24,19 @@ def test_key_manager_rotates_all_keys_on_top_accuracy_model_first():
     assert [k for k, _ in second_round] == keys
     assert all(m == ROTATION_MODELS[1] for _, m in second_round)
 
-    # Top accuracy fast models come first; slow backup 3.6-flash stays last; deprecated 404 models excluded
-    assert ROTATION_MODELS[0] == "gemini-2.5-flash"
-    assert ROTATION_MODELS[1] == "gemini-3-flash-preview"
-    assert ROTATION_MODELS[-1] == "gemini-3.6-flash"
+    # Top accuracy fast models come first (`gemini-3-flash-preview`, `gemini-2.5-flash`); deprecated 404 models excluded
+    assert ROTATION_MODELS[0] == "gemini-3-flash-preview"
+    assert ROTATION_MODELS[1] == "gemini-2.5-flash"
+    assert "gemini-3.6-flash" in ROTATION_MODELS
     assert "gemini-2.5-flash-lite" in ROTATION_MODELS
     assert "gemini-2.0-flash" not in ROTATION_MODELS
 
 
 def test_key_manager_mark_model_unavailable_skips_404_model():
     mgr = KeyManager(["KEY_A", "KEY_B"])
-    mgr.mark_model_unavailable("gemini-2.5-flash")
+    mgr.mark_model_unavailable("gemini-3-flash-preview")
     k, m = mgr.get_key_and_model()
-    assert m == "gemini-3-flash-preview"
+    assert m == "gemini-2.5-flash"
     assert k == "KEY_A"
 
 

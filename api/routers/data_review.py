@@ -163,9 +163,17 @@ def reconstruct_project_inputs(state_data: dict):
                     merged_b_map[bmk] = dict(nb)
                 else:
                     cur_b = dict(merged_b_map[bmk])
-                    if nb.get("_vector_measured") and float(nb.get("length") or nb.get("length_m") or 0) > 0:
+                    _prev_bl = float(cur_b.get("length") or cur_b.get("length_m") or 0)
+                    _new_bl = float(nb.get("length") or nb.get("length_m") or 0)
+                    _new_occ = int(nb.get("_vector_occurrences") or 0)
+                    # Do not let a single-bay _vector_measured segment crush an existing multi-span total
+                    if nb.get("_vector_measured") and _new_bl > 0 and (
+                        _prev_bl <= 0 or _new_occ >= 2 or _new_bl >= _prev_bl * 0.65
+                    ):
                         cur_b["length"] = nb.get("length") or nb.get("length_m")
                         cur_b["_vector_measured"] = True
+                        if _new_occ:
+                            cur_b["_vector_occurrences"] = _new_occ
                     for dk in ("width", "width_m", "width_mm", "depth", "depth_m", "depth_mm", "length", "length_m", "count"):
                         if not cur_b.get(dk) and nb.get(dk):
                             cur_b[dk] = nb[dk]
@@ -279,13 +287,13 @@ def reconstruct_project_inputs(state_data: dict):
         dtype = page.get("drawing_type") or page.get("detected_type")
         if dtype in ["schedules", "door_schedule", "window_schedule", "arch_doors", "arch_windows"]:
             for d in (page.get("doors") or []):
-                mk = str(d.get("mark") or d.get("type") or "").strip().upper().replace("-", "").replace(" ", "")
+                mk = normalize_mark(str(d.get("mark") or d.get("type") or "").strip())
                 if not mk:
                     extra_doors.append(d)
                 elif mk not in sched_doors_map or int(d.get("count") or 0) > int(sched_doors_map[mk].get("count") or 0):
                     sched_doors_map[mk] = dict(d)
             for w in (page.get("windows") or []):
-                mk = str(w.get("mark") or w.get("type") or "").strip().upper().replace("-", "").replace(" ", "")
+                mk = normalize_mark(str(w.get("mark") or w.get("type") or "").strip())
                 if not mk:
                     extra_windows.append(w)
                 else:
@@ -404,14 +412,14 @@ def reconstruct_project_inputs(state_data: dict):
     if vec and vec.get("_ok"):
         ai_win_sizes = {}
         for aw in (openings.get("windows") or []):
-            mk = str(aw.get("mark") or "").strip().upper().replace("-", "").replace(" ", "")
+            mk = normalize_mark(str(aw.get("mark") or aw.get("type") or "").strip())
             w_m = float(aw.get("width_m") or 0)
             h_m = float(aw.get("height_m") or 0)
             if mk and 0.2 <= w_m <= 12.0 and 0.2 <= h_m <= 12.0:
                 ai_win_sizes[mk] = (round(w_m, 2), round(h_m, 2))
         ai_door_sizes = {}
         for ad in (openings.get("doors") or []):
-            mk = str(ad.get("mark") or "").strip().upper().replace("-", "").replace(" ", "")
+            mk = normalize_mark(str(ad.get("mark") or ad.get("type") or "").strip())
             w_m = float(ad.get("width_m") or 0)
             h_m = float(ad.get("height_m") or 0)
             if mk and 0.2 <= w_m <= 5.0 and 0.2 <= h_m <= 4.2:
@@ -420,16 +428,18 @@ def reconstruct_project_inputs(state_data: dict):
         merged_windows = []
         for rec in (vec.get("windows") or []):
             r = dict(rec)
-            if (not r.get("width_m") or not r.get("height_m")) and r.get("mark") in ai_win_sizes:
-                r["width_m"], r["height_m"] = ai_win_sizes[r["mark"]]
+            rmk = normalize_mark(str(r.get("mark") or "").strip())
+            if (not r.get("width_m") or not r.get("height_m")) and rmk in ai_win_sizes:
+                r["width_m"], r["height_m"] = ai_win_sizes[rmk]
                 r["size_source"] = "ai_schedule"
             merged_windows.append(_normalize_opening_row(r, is_window=True))
 
         merged_doors = []
         for rec in (vec.get("doors") or []):
             r = dict(rec)
-            if (not r.get("width_m") or not r.get("height_m")) and r.get("mark") in ai_door_sizes:
-                r["width_m"], r["height_m"] = ai_door_sizes[r["mark"]]
+            rmk = normalize_mark(str(r.get("mark") or "").strip())
+            if (not r.get("width_m") or not r.get("height_m")) and rmk in ai_door_sizes:
+                r["width_m"], r["height_m"] = ai_door_sizes[rmk]
                 r["size_source"] = "ai_schedule"
             merged_doors.append(_normalize_opening_row(r, is_window=False))
 
@@ -782,9 +792,8 @@ def reconstruct_project_inputs(state_data: dict):
                 confirmed["landscape_pool_area_m2"] = round(_so_land, 2)
                 
             if not confirmed.get("compound_length") or confirmed.get("compound_length") == 0.0:
+                # Use ONLY actual extracted compound wall length (NEVER fabricate 2*(plot L+W) as "AI OCR"!)
                 _so_cl = float(page.get("compound_length") or 0.0)
-                if _so_cl <= 0.0 and _so_pl > 5.0 and _so_pw > 5.0:
-                    _so_cl = round(2.0 * (_so_pl + _so_pw), 2)
                 if _so_cl > 0:
                     confirmed["compound_length"] = _so_cl
                     sources["compound_length"] = "AI OCR"
@@ -802,8 +811,24 @@ def reconstruct_project_inputs(state_data: dict):
             val_10 = float(page.get("int_walls_10cm_m") or 0.0)
             val_20 = float(page.get("int_walls_20cm_m") or 0.0)
 
+            # Prevent double-counting the same wall in both 10cm and 20cm:
+            # If total_m was printed and val_10 + val_20 exceeds it, or val_10 > val_20 when
+            # wall_thickness_printed is False, flag for review and trim overlap cleanly.
+            tot_iw_raw = float(page.get("int_walls_total_m") or page.get("int_walls_length") or 0.0)
+            if val_10 > 0 and val_20 > 0 and tot_iw_raw > 0 and (val_10 + val_20) > tot_iw_raw * 1.15:
+                _scale_w = tot_iw_raw / (val_10 + val_20)
+                val_10 = round(val_10 * _scale_w, 2)
+                val_20 = round(val_20 * _scale_w, 2)
+                if not confirmed.get("walls_user_verified"):
+                    w_fk = walls.setdefault(fk, {"internal_total_m": 0.0, "internal_10cm_m": 0.0, "internal_20cm_m": 0.0})
+                    w_fk["internal_10cm_m"] = val_10
+                    w_fk["internal_20cm_m"] = val_20
+                    w_fk["internal_total_m"] = round(val_10 + val_20, 2)
+            if val_10 > 0 and val_20 > 0 and val_10 > val_20 * 1.10 and not page.get("wall_thickness_printed"):
+                _wall_split_unverified = True
+
             if val_10 == 0 and val_20 == 0:
-                tot_iw = float(page.get("int_walls_total_m") or page.get("int_walls_length") or 0.0)
+                tot_iw = tot_iw_raw
                 if tot_iw > 0:
                     # Keep combined wall length under 20cm (standard primary partition) and flag split for QS confirmation!
                     val_20 = round(tot_iw, 2)
@@ -1044,18 +1069,24 @@ def reconstruct_project_inputs(state_data: dict):
         confirmed["plot_area"] = round(_pa / 10.7639, 2)
         sources["plot_area"] = "AI OCR (Converted sq.ft → m²)"
 
-    # Physical guard for Roof Perimeter (Parapet): reject stairhead-only perimeters
-    # (e.g. 24.36m on T8) when the real main villa perimeter or roof slab area implies a full roof perimeter!
+    # Physical guard for Roof Perimeter (Parapet): reject stairhead-only stubs
+    # (e.g. 24.36m on T8) without using synthetic sqrt(area) formulas or overwriting real
+    # extracted outer roof perimeters!
     _rp_cur = float(confirmed.get("roof_perimeter") or 0.0)
     _ep_cur = float(confirmed.get("ext_perimeter") or 0.0)
     _bbox_perim = (2.0 * (_ll + _lw)) if (_ll > 5.0 and _lw > 5.0) else 0.0
-    _rs_area_ref = float(confirmed.get("roof_slab_area") or 0.0)
-    _rs_min_perim = round(3.8 * math.sqrt(_rs_area_ref), 2) if _rs_area_ref >= 80.0 else 0.0
-    _roof_anchor_perim = max(_ep_cur, _bbox_perim, _rs_min_perim)
+    _roof_anchor_perim = max(_ep_cur, _bbox_perim)
     if _roof_anchor_perim > 15.0 and sources.get("roof_perimeter") != "User Verified":
-        if _rp_cur <= 0.0 or _rp_cur < (_roof_anchor_perim * 0.72):
+        _looks_like_stairhead_stub = (_rp_cur > 0.0 and _rp_cur < 42.0 and _rp_cur < (_roof_anchor_perim * 0.58))
+        if _rp_cur <= 0.0 or _looks_like_stairhead_stub:
             confirmed["roof_perimeter"] = round(_roof_anchor_perim, 2)
-            sources["roof_perimeter"] = "Outer Roof Guard (Matched Building Perimeter)"
+            sources["roof_perimeter"] = "Outer Roof Guard (Rejected Stairhead Stub)" if _looks_like_stairhead_stub else "Outer Roof Guard (Matched Building Perimeter)"
+            field_warnings["roof_perimeter"] = (
+                f"Extracted roof perimeter ({_rp_cur:.1f} m) looked like a stairhead stub — "
+                f"matched to outer building perimeter ({_roof_anchor_perim:.1f} m); please verify."
+                if _looks_like_stairhead_stub
+                else f"Roof parapet perimeter not extracted — matched to outer building perimeter ({_roof_anchor_perim:.1f} m); please verify."
+            )
 
     # Physical guard for Total Villa Height: a G+1 or G+2 villa can NEVER have total_villa_height = 3.45m
     # (that's ONE floor height misread as the entire building height!).
@@ -1095,32 +1126,21 @@ def reconstruct_project_inputs(state_data: dict):
 
     # Advanced CV Extractor & QS Heuristics Fallbacks
     
-    # 1. Derive compound_length ONLY from real setting-out plot geometry (never fabricate from gf_area!)
-    if not confirmed.get("compound_length") or confirmed.get("compound_length") == 0.0:
+    # 1. Plot area from setting-out dimensions (never fabricate compound_length as 2*(L+W)!)
+    if not confirmed.get("plot_area") or confirmed.get("plot_area") == 0.0:
         for page_key, page in ext_res.items():
             if page.get("drawing_type") == "setting_out" or page.get("detected_type") == "setting_out":
                 pl = float(page.get("plot_length") or page.get("plot_length_m") or 0.0)
                 pw = float(page.get("plot_width") or page.get("plot_width_m") or 0.0)
                 if pl > 5.0 and pw > 5.0:
-                    confirmed["compound_length"] = round(2.0 * (pl + pw), 2)
-                    confirmed["compound_length_is_estimated"] = False
-                    sources["compound_length"] = "Setting Out Plot Dimensions"
-                    if not confirmed.get("plot_area"):
-                        confirmed["plot_area"] = round(pl * pw, 2)
-                        sources["plot_area"] = "Setting Out Plot Dimensions"
+                    confirmed["plot_area"] = round(pl * pw, 2)
+                    sources["plot_area"] = "Setting Out Plot Dimensions"
                     break
-                cv_perim = page.get("cv_perimeter_px", 0)
-                cv_area = page.get("cv_area_px", 0)
-                if cv_perim > 0 and cv_area > 0 and confirmed.get("plot_area"):
-                    scale = math.sqrt(confirmed["plot_area"] / cv_area)
-                    confirmed["compound_length"] = round(cv_perim * scale, 2)
-                    confirmed["compound_length_is_estimated"] = True
-                    sources["compound_length"] = "CV Setting Out (Verify)"
-                    break
-        if not confirmed.get("compound_length"):
-            confirmed["compound_length"] = 0.0
-            confirmed["compound_length_is_estimated"] = True
-            sources["compound_length"] = "Missing (Verify)"
+    if not confirmed.get("compound_length") or confirmed.get("compound_length") == 0.0:
+        confirmed["compound_length"] = 0.0
+        confirmed["compound_length_is_estimated"] = True
+        sources["compound_length"] = "missing"
+        field_warnings["compound_length"] = "Compound / boundary wall length was not explicitly printed on the setting-out sheet — please enter actual length (m)."
 
     # 1.5 Auto-Scale Suspicious Floor Areas using CV
     gf_cv_area = 0
@@ -1277,6 +1297,7 @@ def reconstruct_project_inputs(state_data: dict):
             confirmed["compound_length"] = float(dxf_data["compound_length_m"])
             confirmed["compound_length_is_estimated"] = False
             sources["compound_length"] = "DXF CAD Layer (Exact)"
+            field_warnings.pop("compound_length", None)
 
     # ── Fix #9 & Step 4 "95% Accuracy Gate": Transparency Policy + structured field_meta ──
     if confirmed.get("excavation_depth") is None or sources.get("excavation_depth") == "missing":
@@ -1285,12 +1306,16 @@ def reconstruct_project_inputs(state_data: dict):
         field_warnings["neck_column_height"] = "Neck column height not printed in foundation sections — enter top-of-footing to bottom-of-tie-beam height (m)."
     if confirmed.get("solid_block_height") is None or sources.get("solid_block_height") == "missing":
         field_warnings["solid_block_height"] = "Sub-grade solid block height below tie beams not printed — please enter height (m)."
+    if not float(confirmed.get("parapet_height") or 0):
+        field_warnings["parapet_height"] = "Roof parapet height not printed on elevations/sections — enter actual parapet height (m) for parapet blockwork."
     if _wall_any_missing or sources.get("int_walls_20cm_m") in ("Missing (Verify)", "missing"):
         field_warnings["int_walls_20cm_m"] = "Internal 20cm wall length not readable on one or more floor plans — please verify."
         field_warnings["int_walls_10cm_m"] = "Internal 10cm wall length not readable on one or more floor plans — please verify."
     elif _wall_split_unverified and not confirmed.get("walls_user_verified"):
         field_warnings["int_walls_10cm_m"] = "Wall thickness (20cm vs 10cm) was not labelled on plans; all internal walls placed under 20cm — please confirm split."
         field_warnings["int_walls_20cm_m"] = "Wall thickness (20cm vs 10cm) was not labelled on plans — please confirm 20cm vs 10cm split."
+    elif float(confirmed.get("int_walls_20cm_m") or 0) > 0 and float(confirmed.get("int_walls_10cm_m") or 0) == 0 and not confirmed.get("walls_user_verified"):
+        field_warnings["int_walls_10cm_m"] = "No 10cm (100mm) partitions were labelled/detected on floor plans — verify if thin 10cm partitions exist."
     if not float(confirmed.get("plot_area") or 0):
         field_warnings["plot_area"] = "Plot area not found in Setting Out / Site Plan — please enter exact plot area (m²)."
     if confirmed.get("compound_length_is_estimated") or not float(confirmed.get("compound_length") or 0):

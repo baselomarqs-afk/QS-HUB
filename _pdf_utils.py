@@ -312,27 +312,7 @@ def extract_text_ocr(img: Image.Image, lang: str = "eng",
     except Exception as e:
         log.debug(f"tesseract unavailable: {e}")
 
-    # ── Fall back to EasyOCR ──────────────────────────────────────────────────
-    try:
-        import easyocr, numpy as np
-        reader  = easyocr.Reader(['en'], gpu=False)
-        results = reader.readtext(np.array(img))
-        out     = []
-        for bbox, txt, conf in results:
-            if conf < 0.3 or not txt.strip():
-                continue
-            cx = int((bbox[0][0] + bbox[2][0]) / 2)
-            cy = int((bbox[0][1] + bbox[2][1]) / 2)
-            out.append({
-                "text": txt.strip(),
-                "x":    cx,
-                "y":    cy,
-                "conf": round(conf * 100, 1),
-            })
-        return out
-    except Exception as e:
-        log.error(f"OCR fallback failed: {e}")
-        return []
+    return []
 
 
 def count_token_in_page(pdf_path: str, page_index: int, tokens: list[str],

@@ -16,6 +16,8 @@ Extract ALL values in METRES:
 - "total_villa_height_m": Total height from Ground Level to Roof Slab / Top of Parapet
 - "parapet_height_m": Printed height of the roof parapet wall (e.g. 1.00, 1.20, 1.50), else null
 - "parapet_thickness_m": Printed thickness of the roof parapet wall (e.g. 0.20), else null
+- "roof_ffl_m": Main Roof FFL / SSL datum level (m, e.g. 8.20), else null
+- "top_of_parapet_m": Top of Parapet Wall datum level (m, e.g. 9.40), else null
 - "ffl_m": Ground Floor FFL datum (m), else null
 - "ngl_m": Natural Ground Level / Road Level / Gate Level (m), else null
 - "top_of_tie_beam_m": Top of Tie Beam level if shown on section, else null
@@ -36,6 +38,8 @@ Return ONLY this JSON (no markdown, no explanations):
   "total_villa_height_m": null,
   "parapet_height_m": null,
   "parapet_thickness_m": null,
+  "roof_ffl_m": null,
+  "top_of_parapet_m": null,
   "ffl_m": null,
   "ngl_m": null,
   "top_of_tie_beam_m": null,
@@ -75,6 +79,8 @@ Look carefully at the bottom sub-grade zone (footing pad, PCC blinding, neck col
 - "total_villa_height_m": Total building height from ground to roof/parapet (m), else null
 - "parapet_height_m": Printed roof parapet height (m), else null
 - "parapet_thickness_m": Printed roof parapet thickness (m), else null
+- "roof_ffl_m": Main Roof FFL / SSL datum level (m), else null
+- "top_of_parapet_m": Top of Roof Parapet Wall datum level (m), else null
 
 Return ONLY this JSON (no markdown, no explanations):
 {
@@ -95,6 +101,8 @@ Return ONLY this JSON (no markdown, no explanations):
   "total_villa_height_m": null,
   "parapet_height_m": null,
   "parapet_thickness_m": null,
+  "roof_ffl_m": null,
+  "top_of_parapet_m": null,
   "confidence": "high|medium|low",
   "notes": ""
 }"""
@@ -125,12 +133,23 @@ async def extract_elevation_data(
     if not isinstance(parsed, dict):
         parsed = {}
     depths = compute_subgrade_depths_from_levels(parsed)
-    derived_keys = set(depths.get("_derived_from_levels") or ())
     for k, v in depths.items():
         if k.startswith("_"):
             continue
-        if parsed.get(k) is None or (k in derived_keys and abs(float(parsed.get(k) or 0) - 1.0) < 0.01):
+        # Only fill when no printed value was extracted — NEVER overwrite a printed 1.00 m value!
+        if parsed.get(k) is None or (isinstance(parsed.get(k), (int, float)) and float(parsed.get(k)) <= 0 and k in ("excavation_depth", "neck_column_height", "solid_block_height")):
             parsed[k] = v
+    # Derive parapet_height_m deterministically from printed (top_of_parapet_m - roof_ffl_m) if absent
+    if not parsed.get("parapet_height_m"):
+        try:
+            _tp = parsed.get("top_of_parapet_m")
+            _rf = parsed.get("roof_ffl_m")
+            if _tp is not None and _rf is not None:
+                _diff = round(float(_tp) - float(_rf), 2)
+                if 0.4 <= _diff <= 2.5:
+                    parsed["parapet_height_m"] = _diff
+        except (TypeError, ValueError):
+            pass
     if depths.get("_subgrade_derivation_log"):
         parsed["_subgrade_derivation_log"] = depths["_subgrade_derivation_log"]
     return parsed

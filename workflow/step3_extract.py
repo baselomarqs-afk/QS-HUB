@@ -116,7 +116,7 @@ ROOF_SLAB_PROMPT = """You are reading a ROOF SLAB / BEAM framing plan + schedule
 Extract (ALL in METRES):
 - "slab_area": total roof slab area (m²)
 - "slab_thickness": slab thickness (m, e.g. 0.25)
-- "roof_perimeter": TOTAL outer parapet perimeter (m) = full outer edge of the ENTIRE main roof slab + upper-roof/stair-room roof parapet perimeter + any open terrace/balcony parapet runs (NEVER just a partial wall or stair-room stub!)
+- "roof_perimeter": TOTAL outer main-roof parapet perimeter (m) = exact perimeter around the FULL outer boundary of the main roof slab (excluding any small interior stairhead/penthouse sub-loop when tracing the main roof perimeter — NEVER return only a 20-28m stairhead room perimeter!)
 - "beams": list EVERY suspended roof beam mark (RB1, RFB1, B1 — EXCLUDE tie/ground beams TB/GB; mark hidden/flat beams with "is_hidden":true):
     {"mark":"RB1","width":<m>,"depth":<total_depth_m>,"length":<total run length of that mark in m (or single span if count>1)>,"count":<1 if length is total run, else count of identical spans>,"is_hidden":false}
 - "roof_columns": OPTIONAL list of any columns rising ABOVE the roof slab (staircase head / lift core / penthouse columns shown on this roof layout), else []
@@ -180,9 +180,9 @@ Extract (ALL in METRES / SQUARE METRES — read ONLY explicit printed plot bound
   CRITICAL UAE UNIT RULE: Dubai/UAE site plans almost always print BOTH SQ.FT and SQ.M (1 m² = 10.7639 sq.ft).
   ALWAYS return SQUARE METRES (m²) — NEVER SQ.FT! If only SQ.FT is printed (e.g. 6,458 SQ.FT), divide by 10.7639 (= 600 m²).
   If plot boundary side dimensions are shown (e.g. 25.0m x 30.0m), verify plot_area ≈ plot_length_m * plot_width_m.
-- "compound_length": The total perimeter/length of the compound/boundary wall (m) — sum of all outer plot boundary sides.
-- "interlock_area_m2": Explicit printed paved/interlock yard area (m²) ONLY if directly labelled on the site plan, else null
-- "landscape_pool_area_m2": Explicit printed garden/landscape/swimming-pool unpaved area (m²) ONLY if directly labelled, else null
+- "compound_length": ONLY the actual drawn or scheduled COMPOUND / BOUNDARY WALL length (m) shown on the site plan (exclude open driveway/gate gaps or unwalled boundaries; do NOT blindly compute 2*(plot_length+plot_width) unless the compound wall is explicitly drawn along all 4 sides). Return null if not drawn/labelled.
+- "interlock_area_m2": Explicit printed paved/interlock/hardscape area (m²) ONLY if directly labelled in the site-plan area table or hatched paving zone with printed dimensions, else null
+- "landscape_pool_area_m2": Explicit printed garden/landscape/softscape/swimming-pool unpaved area (m²) ONLY if directly labelled on the site plan, else null
 
 Return ONLY this JSON (no extra text):
 {"plot_length_m":null, "plot_width_m":null, "plot_area":null, "compound_length":null, "interlock_area_m2":null, "landscape_pool_area_m2":null,
@@ -908,37 +908,24 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
         data = asyncio.run(run_foundations())
         if data.get("_ok") is False:
             return data
-        # Deterministically compute sub-grade depths from any printed FFL/NGL/Tie-Beam/Footing/PCC levels
-        from workflow.structural_extractors import compute_subgrade_depths_from_levels
+        # Deterministically compute sub-grade depths from printed levels + PDF text regex
+        from workflow.structural_extractors import (
+            compute_subgrade_depths_from_levels,
+            extract_subgrade_from_pdf_text,
+        )
+        if page_texts:
+            for _rk, _rv in extract_subgrade_from_pdf_text(page_texts).items():
+                if data.get(_rk) is None:
+                    data[_rk] = _rv
         _sub_depths = compute_subgrade_depths_from_levels(data)
-        _derived_keys = set(_sub_depths.get("_derived_from_levels") or ())
         for _dk, _dv in _sub_depths.items():
             if _dk.startswith("_"):
                 continue
-            if data.get(_dk) is None or (_dk in _derived_keys and abs(float(data.get(_dk) or 0) - 1.0) < 0.01):
+            # Only fill when missing/zero — NEVER overwrite a genuinely printed 1.00 m value!
+            if data.get(_dk) is None or (isinstance(data.get(_dk), (int, float)) and float(data.get(_dk)) <= 0 and _dk in ("excavation_depth", "neck_column_height", "solid_block_height")):
                 data[_dk] = _dv
         if _sub_depths.get("_subgrade_derivation_log"):
             print(f"  [Sub-Grade Derived foundations] {_sub_depths['_subgrade_derivation_log']}")
-        # Deterministic regex backup for founding/excavation depth printed on foundation sheets/sections
-        if not data.get("excavation_depth") and page_texts:
-            _exc_m = re.search(
-                r"(?:FOUNDING\s+(?:LEVEL|DEPTH)|EXCAVATION\s+DEPTH|BOTTOM\s+OF\s+(?:PCC|BLINDING|FOOTING)|"
-                r"BELOW\s+(?:N\.?G\.?L\.?|F\.?G\.?L\.?|G\.?L\.?))[^\n\d\-]{0,25}[\-\u2212]?\s*(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?",
-                page_texts,
-                re.IGNORECASE,
-            )
-            if _exc_m:
-                try:
-                    _ev = float(_exc_m.group(1))
-                    _eu = (_exc_m.group(2) or "").lower()
-                    if _eu == "mm" or _ev > 50:
-                        _ev /= 1000.0
-                    elif _eu == "cm" or _ev > 10:
-                        _ev /= 100.0
-                    if 0.6 <= _ev <= 5.5:
-                        data["excavation_depth"] = round(_ev, 2)
-                except Exception:
-                    pass
         data = _normalize_units(data)
         
         from workflow.sanity_checks import perform_structural_sanity_checks
@@ -1006,9 +993,18 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
         data = asyncio.run(run_tie_beams())
         if data.get("_ok") is False:
             return data
-        from workflow.structural_extractors import compute_subgrade_depths_from_levels
+        from workflow.structural_extractors import (
+            compute_subgrade_depths_from_levels,
+            extract_subgrade_from_pdf_text,
+        )
+        if page_texts:
+            for _rk, _rv in extract_subgrade_from_pdf_text(page_texts).items():
+                if data.get(_rk) is None:
+                    data[_rk] = _rv
         _tb_sub = compute_subgrade_depths_from_levels(data)
         for _dk, _dv in _tb_sub.items():
+            if _dk.startswith("_"):
+                continue
             if data.get(_dk) is None:
                 data[_dk] = _dv
         if _tb_sub.get("_subgrade_derivation_log"):
@@ -1070,11 +1066,24 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                     if v_res and merged.get("beams"):
                         replaced_count = 0
                         for b in merged["beams"]:
-                            mk = str(b.get("mark", "")).upper().strip()
-                            if mk in v_res and v_res[mk].get("measured_m", 0) > 0:
-                                b["length"] = v_res[mk]["measured_m"]
-                                b["_vector_measured"] = True
-                                replaced_count += 1
+                            mk = normalize_mark(str(b.get("mark", "")).strip())
+                            v_entry = v_res.get(mk)
+                            if not v_entry:
+                                continue
+                            v_len = float(v_entry.get("measured_m") or 0)
+                            v_matched = int(v_entry.get("matched") or 0)
+                            ai_len = float(b.get("length") or b.get("length_m") or 0)
+                            ai_cnt = int(b.get("count") or 1)
+                            if v_len <= 0:
+                                continue
+                            # NEVER let a single-bay vector measurement (matched <= 1) crush a
+                            # multi-span AI total (e.g. T2 3.05m overriding 18m total run)!
+                            if v_matched <= 1 and (ai_cnt > 1 or (ai_len >= 6.0 and v_len < ai_len * 0.65)):
+                                continue
+                            b["length"] = v_len
+                            b["_vector_measured"] = True
+                            b["_vector_occurrences"] = v_matched
+                            replaced_count += 1
                         if replaced_count > 0:
                             merged["notes"] = (merged.get("notes", "") + f" [Vector Engine Computed: {replaced_count} beam lengths computed geometrically from CAD vectors]").strip()
                 except Exception as ve:
@@ -1119,6 +1128,18 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                 return _vision_failure_fallback(drawing_type, data.get("_error"))
         else:
             data = {"gf_height_m": None, "f1_height_m": None, "total_villa_height_m": None, "parapet_height_m": None}
+        if page_texts:
+            from workflow.structural_extractors import (
+                compute_subgrade_depths_from_levels,
+                extract_subgrade_from_pdf_text,
+            )
+            for _rk, _rv in extract_subgrade_from_pdf_text(page_texts).items():
+                if data.get(_rk) is None:
+                    data[_rk] = _rv
+            _el_sub = compute_subgrade_depths_from_levels(data)
+            for _dk, _dv in _el_sub.items():
+                if not _dk.startswith("_") and data.get(_dk) is None:
+                    data[_dk] = _dv
         
         data["_ok"] = True
         data["drawing_type"] = drawing_type
@@ -1446,11 +1467,22 @@ Return ONLY this JSON structure (null for not found):
                         if v_res and data.get("beams"):
                             replaced_count = 0
                             for b in data["beams"]:
-                                mk = str(b.get("mark", "")).upper().strip()
-                                if mk in v_res and v_res[mk].get("measured_m", 0) > 0:
-                                    b["length"] = v_res[mk]["measured_m"]
-                                    b["_vector_measured"] = True
-                                    replaced_count += 1
+                                mk = normalize_mark(str(b.get("mark", "")).strip())
+                                v_entry = v_res.get(mk)
+                                if not v_entry:
+                                    continue
+                                v_len = float(v_entry.get("measured_m") or 0)
+                                v_matched = int(v_entry.get("matched") or 0)
+                                ai_len = float(b.get("length") or b.get("length_m") or 0)
+                                ai_cnt = int(b.get("count") or 1)
+                                if v_len <= 0:
+                                    continue
+                                if v_matched <= 1 and (ai_cnt > 1 or (ai_len >= 6.0 and v_len < ai_len * 0.65)):
+                                    continue
+                                b["length"] = v_len
+                                b["_vector_measured"] = True
+                                b["_vector_occurrences"] = v_matched
+                                replaced_count += 1
                             if replaced_count > 0:
                                 data["notes"] = (data.get("notes", "") + f" [100% Precision: {replaced_count} beam lengths computed geometrically from CAD vectors]").strip()
 
@@ -1464,6 +1496,40 @@ Return ONLY this JSON structure (null for not found):
                                 data["notes"] = (data.get("notes", "") + f" [Streaming Vector Boundary: {so_vec['compound_length_m']}m]").strip()
                             if not data.get("plot_area") and so_vec.get("plot_area_m2", 0) > 0:
                                 data["plot_area"] = so_vec["plot_area_m2"]
+                        # Deterministic PDF text regex for printed Plot Area (m² or sq.ft) and Interlock Area
+                        if page_texts:
+                            if not data.get("plot_area"):
+                                _pm = re.search(
+                                    r"PLOT\s+AREA[^\n\d]{0,25}(\d[\d,]*(?:\.\d{1,2})?)\s*(SQ\.?\s*M|M2|M²|SQ\.?\s*FT|FT2|FT²)?",
+                                    page_texts,
+                                    re.IGNORECASE,
+                                )
+                                if _pm:
+                                    try:
+                                        _pv = float(_pm.group(1).replace(",", ""))
+                                        _pu = (_pm.group(2) or "").upper()
+                                        if "FT" in _pu or _pv > 2500.0:
+                                            _pv = round(_pv / 10.7639, 2)
+                                        if 120.0 <= _pv <= 5000.0:
+                                            data["plot_area"] = round(_pv, 2)
+                                    except (TypeError, ValueError):
+                                        pass
+                            if not data.get("interlock_area_m2"):
+                                _im = re.search(
+                                    r"(?:INTERLOCK(?:ING)?|PAVING|PAVED|HARDSCAPE)\s+AREA[^\n\d]{0,25}(\d[\d,]*(?:\.\d{1,2})?)\s*(SQ\.?\s*M|M2|M²|SQ\.?\s*FT|FT2)?",
+                                    page_texts,
+                                    re.IGNORECASE,
+                                )
+                                if _im:
+                                    try:
+                                        _iv = float(_im.group(1).replace(",", ""))
+                                        _iu = (_im.group(2) or "").upper()
+                                        if "FT" in _iu:
+                                            _iv = round(_iv / 10.7639, 2)
+                                        if 15.0 <= _iv <= 3000.0:
+                                            data["interlock_area_m2"] = round(_iv, 2)
+                                    except (TypeError, ValueError):
+                                        pass
                 except Exception as ve:
                     print(f"  [Vector Engine Error] {ve}")
             # ------------------------------------

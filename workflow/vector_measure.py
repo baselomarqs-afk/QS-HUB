@@ -33,11 +33,11 @@ sys.path.insert(0, os.path.dirname(__file__))
 _MIN_BEAM_M = 1.0
 _MAX_BEAM_M = 16.0
 # Search radius around a mark label, in PDF points
-_RADIUS_PT  = 45
-# Beam mark token pattern
-_MARK_RE    = re.compile(r"(?:B|HB|RB|GB|FB)\d{1,2}", re.IGNORECASE)
-# Tie-beam mark token pattern (TB1, TB2, …) — measured the SAME way as beams
-_TB_MARK_RE = re.compile(r"TB\d{1,2}", re.IGNORECASE)
+_RADIUS_PT  = 55
+# Beam mark token pattern (handles B1, B-01, DB1, CB1, SB1, HB1, RB1, FB1, RFB1, HFB1)
+_MARK_RE    = re.compile(r"(?:RFB|HFB|DB|CB|SB|HB|RB|GB|FB|B)[\-\s]?0*\d{1,2}", re.IGNORECASE)
+# Tie-beam mark token pattern (TB1, TB-01, …) — measured the SAME way as beams
+_TB_MARK_RE = re.compile(r"TB[\-\s]?0*\d{1,2}", re.IGNORECASE)
 
 
 def _pt_to_m(scale_ratio: int) -> float:
@@ -112,13 +112,28 @@ def _segments(page, pt_to_m: float) -> list[tuple]:
 
 
 def _mark_occurrences(page, mark_re=_MARK_RE) -> dict[str, list[tuple]]:
-    """{MARK: [(cx, cy), ...]} from text words on the page (pattern configurable)."""
-    marks: dict[str, list[tuple]] = defaultdict(list)
+    """{NORMALIZED_MARK: [(cx, cy), ...]} from text words on the page (pattern configurable).
+    Excludes schedule-table occurrences in the bottom/right legend band whenever plan
+    occurrences exist so a single table entry never pretends to be a full beam run."""
+    from _pdf_utils import normalize_mark
+    r = page.rect
+    pw, ph = float(r.width or 0), float(r.height or 0)
+    plan_marks: dict[str, list[tuple]] = defaultdict(list)
+    all_marks: dict[str, list[tuple]] = defaultdict(list)
     for w in page.get_text("words"):
-        tok = w[4].strip().upper()
+        tok = w[4].strip().rstrip("*#,:;").upper()
         if mark_re.fullmatch(tok):
-            marks[tok].append(((w[0] + w[2]) / 2, (w[1] + w[3]) / 2))
-    return marks
+            nmk = normalize_mark(tok)
+            cx = (w[0] + w[2]) / 2.0
+            cy = (w[1] + w[3]) / 2.0
+            all_marks[nmk].append((cx, cy))
+            if (ph <= 0 or cy < ph * 0.78) and (pw <= 0 or cx < pw * 0.82):
+                plan_marks[nmk].append((cx, cy))
+    out: dict[str, list[tuple]] = {}
+    for nmk, pts in all_marks.items():
+        # Prefer plan-area occurrences when at least 1 sits on the framing plan itself
+        out[nmk] = plan_marks[nmk] if plan_marks.get(nmk) else pts
+    return out
 
 
 def measure_page(pdf_path: str, page_index: int,

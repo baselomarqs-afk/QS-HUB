@@ -621,15 +621,21 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
     has_elev_words = _has_kw(
         up,
         r"\b(?:FRONT|REAR|BACK|LEFT|RIGHT|SIDE|NORTH|SOUTH|EAST|WEST)\s*(?:SIDE\s+)?ELEV(?:ATION|\.)s?\b|"
-        r"\bELEV(?:ATION|\.)\s*[\-:]?\s*[A-D1-4]\b",
+        r"\bELEVATION\s*[\-:]?\s*[A-D1-4]\b",
+    )
+    _distinct_dir_elevs = set(
+        re.findall(
+            r"\b(FRONT|REAR|BACK|LEFT|RIGHT|NORTH|SOUTH|EAST|WEST)\s*(?:SIDE\s+)?ELEV(?:ATION|\.)s?\b",
+            up,
+        )
     )
     has_section_title = _has_kw(
         up,
         r"\b(?:CROSS\s+SECTIONS?|LONGITUDINAL\s+SECTIONS?|BUILDING\s+SECTIONS?|"
         r"TYPICAL\s+(?:WALL\s+|BUILDING\s+)?SECTIONS?|WALL\s+SECTIONS?|"
         r"FOUNDATION\s+(?:DETAILS?|SECTIONS?)|SUBSTRUCTURE\s+SECTIONS?|"
-        r"SECTION\s*[\-:]?\s*(?:[A-Z]\s*[\-]\s*[A-Z]|[1-4]\s*[\-]\s*[1-4])|"
-        r"SECTIONS?\s+[A-Z]\s*[\-]\s*[A-Z])\b",
+        r"SECTIONS?\s*[\-:]?\s*(?:[A-Z]\s*[\-]?\s*[A-Z]|[1-4]\s*[\-]\s*[1-4])|"
+        r"SEC\.?\s*[\-:]?\s*(?:[A-Z]\s*[\-]\s*[A-Z]|[1-4]\s*[\-]\s*[1-4]))\b",
     )
     has_explicit_floor_plan_title = _has_kw(
         up,
@@ -637,9 +643,12 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
         r"(?:1ST|FIRST|2ND|SECOND)\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|"
         r"ROOF\s+(?:FLOOR\s+)?(?:PLAN|LAYOUT))\b",
     )
+    # Explicit SECTION A-A / SEC. A-A beats incidental single elevation callout notes (e.g. T1 arch:8);
+    # only defer to elevations if the sheet has a combined/multi-facade elevation title!
     if (
         has_section_title
-        and not (has_elev_finishing or has_elev_words)
+        and not has_elev_finishing
+        and len(_distinct_dir_elevs) < 2
         and not (has_explicit_floor_plan_title and mark_hits >= 4)
         and mark_hits < 6
     ):
@@ -772,11 +781,23 @@ def _detect_mime(img: bytes) -> str:
     return "image/jpeg" if img and img[:2] == b"\xff\xd8" else "image/png"
 
 
-def _ai_classify(img_input, pdf_type: str, text_hint: str = "", title_crop_bytes: bytes | None = None):
+def _ai_classify(
+    img_input,
+    pdf_type: str,
+    text_hint: str = "",
+    title_crop_bytes: bytes | list[bytes] | None = None,
+    prefer_strong: bool = False,
+):
     """Classify ONE page by vision when keyword matching is unsure (e.g. SHX stroke titles,
-    garbled CAD fonts, or scanned PDFs). Optionally receives a crisp title-block crop strip
-    so small title blocks on A0/A1 sheets remain legible at minimal RAM.
-    Returns (detected_type, has_beam_schedule) or detected_type (str) / None on API failure."""
+    garbled CAD fonts, or scanned PDFs).
+
+    3-stage hybrid model routing (saves Free-Tier Strong RPD quota for QTO extraction):
+      - prefer_strong=False (default for clear/semi-text pages): uses high-RPD Lite models
+        (`gemini-3.5-flash-lite` / `gemini-3.1-flash-lite`) with crisp title-block crop(s).
+      - prefer_strong=True (garbled/scanned pages or retry when Lite returns unknown): uses
+        `STRONG_MODELS` (`gemini-3-flash-preview` / `gemini-2.5-flash`).
+
+    Returns (detected_type, has_beam_schedule) when title_crop_bytes is supplied, else detected_type / None."""
     from utils.key_manager import get_key_manager, is_zero_quota_error, is_daily_quota_error
     mgr = get_key_manager()
     if mgr.key_count() == 0:
@@ -847,11 +868,18 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = "", title_crop_bytes
             prompt += f"\nText excerpt on page: {text_hint[:400]}"
 
         parts = [types.Part.from_bytes(data=img, mime_type=mime_type)]
-        if title_crop_bytes:
-            parts.append(types.Part.from_bytes(data=title_crop_bytes, mime_type=_detect_mime(title_crop_bytes)))
-            prompt += "\n(The second image is a high-resolution crop of the bottom/right Title Block — read the sheet title & number from it first.)"
+        crop_list = (
+            [c for c in title_crop_bytes if c]
+            if isinstance(title_crop_bytes, (list, tuple))
+            else ([title_crop_bytes] if title_crop_bytes else [])
+        )
+        for c_bytes in crop_list:
+            parts.append(types.Part.from_bytes(data=c_bytes, mime_type=_detect_mime(c_bytes)))
+        if crop_list:
+            prompt += "\n(The additional zoomed image(s) are high-resolution crops of the bottom/bottom-right Title Block — read the Drawing Title & Sheet Number from them first.)"
         parts.append(prompt)
 
+        target_tier = "strong" if prefer_strong else "classify_lite"
         t_deadline = time.monotonic() + 45.0
         zero_quota_skips = 0
         attempts_used = 0
@@ -859,7 +887,9 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = "", title_crop_bytes
             if time.monotonic() > t_deadline:
                 return None
             try:
-                api_key, current_model = mgr.get_key_and_model(tier="classify")
+                api_key, current_model = mgr.get_key_and_model(tier=target_tier)
+                if (not api_key or api_key == "NO_API_KEY_FOUND") and target_tier != "classify":
+                    api_key, current_model = mgr.get_key_and_model(tier="classify")
             except TypeError:
                 api_key, current_model = mgr.get_key_and_model()
             if not api_key or api_key == "NO_API_KEY_FOUND":
@@ -975,16 +1005,18 @@ def _render_classify_thumbnail(project_cache: str, prefix: str, pidx: int, state
         return None
 
 
-def _render_title_block_crop(project_cache: str, prefix: str, pidx: int, state_data: dict | None = None) -> bytes | None:
-    """Render ONLY the bottom/right Title Block strip of a CAD drawing sheet at readable
-    resolution (capped to 900px wide, <1.5MB RAM) and free immediately. Fixes garbled/scanned
-    text-layer PDFs (Train 9, Train 4, Train 2) cleanly within 512MB RAM."""
+def _render_title_block_crop(project_cache: str, prefix: str, pidx: int, state_data: dict | None = None) -> list[bytes] | None:
+    """Render crisp low-RAM crops of the Title Block zone:
+      1. Bottom-right corner zoom (where Drawing Title + Sheet Number sit on ~90% of UAE CAD sheets),
+      2. Bottom 24% strip (catches full-width bottom title blocks).
+    Bounded to <2MB peak RAM under PDF_RENDER_LOCK with immediate buffer release."""
     pdf_path, local_idx = _resolve_cached_pdf(project_cache, prefix, pidx, state_data)
     if not pdf_path:
         return None
     try:
         import fitz
         from pdf_engine.pdf_loader import PDF_RENDER_LOCK, release_memory
+        crops: list[bytes] = []
         with PDF_RENDER_LOCK:
             with fitz.open(pdf_path) as doc:
                 if local_idx < 0 or local_idx >= len(doc):
@@ -993,19 +1025,23 @@ def _render_title_block_crop(project_cache: str, prefix: str, pidx: int, state_d
                 r = page.rect
                 if r.width <= 0 or r.height <= 0:
                     return None
-                # Most UAE CAD title blocks sit either along the bottom strip (bottom 22%)
-                # or the right-hand vertical strip (right 22%). Cover bottom 24% full width
-                # for landscape sheets (or bottom 26% for portrait), capped to <= 1000px wide.
                 is_render = os.environ.get("RENDER") in ("true", "1")
-                clip = fitz.Rect(r.x0, r.y0 + r.height * 0.74, r.x1, r.y1)
                 tb_px = 1000.0 if is_render else 1400.0
-                tb_sc = 1.8 if is_render else 2.4
-                scale = min(tb_px / max(1.0, clip.width), tb_sc)
-                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, colorspace=fitz.csRGB, alpha=False)
-                data = pix.tobytes("jpeg", jpg_quality=78 if is_render else 86)
-                del pix
+                tb_sc = 2.0 if is_render else 2.6
+                # Crop 1: Bottom-right title-block corner (sharp zoom for small A0/A1 title boxes)
+                br_clip = fitz.Rect(r.x0 + r.width * 0.62, r.y0 + r.height * 0.66, r.x1, r.y1)
+                # Crop 2: Full bottom 22% strip (catches bottom-center or full-bottom title bars)
+                bot_clip = fitz.Rect(r.x0, r.y0 + r.height * 0.78, r.x1, r.y1)
+                for clip in (br_clip, bot_clip):
+                    max_s = max(1.0, clip.width, clip.height)
+                    scale = min(tb_px / max_s, tb_sc)
+                    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, colorspace=fitz.csRGB, alpha=False)
+                    data = pix.tobytes("jpeg", jpg_quality=80 if is_render else 88)
+                    del pix
+                    if data:
+                        crops.append(data)
         release_memory()
-        return data
+        return crops or None
     except Exception:
         return None
 
@@ -1052,13 +1088,26 @@ def classify_pages_hybrid(pages: list[dict], project_cache: str = "", state_data
             img_input = _render_classify_thumbnail(project_cache, prefix, pidx, state_data)
         if not img_input:
             return None
-        # Render crisp low-RAM title-block crop from cached PDF when available
+        # Render crisp low-RAM title-block crops from cached PDF when available
         tb_crop = _render_title_block_crop(project_cache, prefix, pidx, state_data) if project_cache else None
+        # 3-stage hybrid strategy:
+        # - Garbled/scanned pages go directly to Strong Vision so broken fonts never misclassify.
+        # - Semi-readable / SHX-title pages use high-RPD Lite Vision first (saving Strong 20-RPD
+        #   quota for QTO extraction!), escalating ONCE to Strong Vision only if Lite fails or returns 'unknown'.
+        is_garbled_or_scanned = _is_garbled_text(hint or "")
         try:
-            res = _ai_classify(img_input, ptype, hint, title_crop_bytes=tb_crop)
+            res = _ai_classify(img_input, ptype, hint, title_crop_bytes=tb_crop, prefer_strong=is_garbled_or_scanned)
+            res_type = res[0] if isinstance(res, tuple) else res
+            if not is_garbled_or_scanned and (res is None or res_type == "unknown"):
+                strong_res = _ai_classify(img_input, ptype, hint, title_crop_bytes=tb_crop, prefer_strong=True)
+                if strong_res is not None:
+                    res = strong_res
         except TypeError:
-            # Backward compatibility if _ai_classify is monkeypatched in tests with 3 args
-            res = _ai_classify(img_input, ptype, hint)
+            # Backward compatibility if _ai_classify is monkeypatched in tests with 3-4 args
+            try:
+                res = _ai_classify(img_input, ptype, hint, title_crop_bytes=tb_crop)
+            except TypeError:
+                res = _ai_classify(img_input, ptype, hint)
         del img_input, tb_crop
         return res
 

@@ -62,38 +62,52 @@ try:
 except Exception:
     pass
 
-# النماذج التي سيتم التدوير بينها مع كل مفتاح (مرتبة حسب أعلى دقة واستجابة وتوفر حصة أولاً)
+# النماذج التي سيتم التدوير بينها مع كل مفتاح (مرتبة حسب أعلى دقة واستقرار وتوفر حصة أولاً)
 ROTATION_MODELS = [
-    "gemini-2.5-flash",
     "gemini-3-flash-preview",
+    "gemini-2.5-flash",
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
     "gemini-helium",
     "gemini-3.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-3.6-flash",
+    "gemini-2.5-flash-lite",
 ]
 
 # Two-tier model routing:
-# - Classification tier allows fast `lite` models freely.
-# - Quantity & Schedule Extraction tier strictly prefers STRONG_MODELS (all 7 Free-Tier
-#   full-capability models: 7 x 20 RPD = 140 strong requests/key/day) across ALL healthy
-#   keys with bounded backoff before ever falling back to LITE_MODELS.
+# - Primary strong models (`gemini-3-flash-preview`, `gemini-2.5-flash`) ALWAYS run first.
+# - Secondary strong models (`3.8-flash`, `4-hydrogen`, `helium`, `3.5-flash`, `3.6-flash`)
+#   act as secondary strong fallbacks with a thread-safe 503 single-flight probe guard so
+#   concurrent workers never stampede an overloaded model simultaneously.
+# - Classification lite models (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`: 500 RPD/key)
+#   handle straightforward visual title-block classification to preserve strong RPD quota for QTO.
 STRONG_MODELS = (
-    "gemini-2.5-flash",
     "gemini-3-flash-preview",
+    "gemini-2.5-flash",
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
     "gemini-helium",
     "gemini-3.5-flash",
     "gemini-3.6-flash",
 )
-LITE_MODELS = (
-    "gemini-2.5-flash-lite",
+SECONDARY_STRONG_MODELS = frozenset({
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-helium",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+})
+CLASSIFY_LITE_MODELS = (
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+)
+LITE_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
 )
 
 
@@ -194,10 +208,14 @@ class KeyManager:
 
         self._index = 0
         self._strong_index = 0
+        self._lite_index = 0
         self._strong_combinations = [c for c in self._combinations if c[1] in STRONG_MODELS]
+        self._lite_combinations = [c for c in self._combinations if c[1] in CLASSIFY_LITE_MODELS]
         self._usage: dict = {}
         self._model_503_streak: dict[str, int] = {}
         self._model_cooldown_until: dict[str, float] = {}
+        self._model_had_503: set[str] = set()
+        self._model_probe_until: dict[str, float] = {}
         self._key_zero_quota_models: dict[str, set] = {}
         self._model_succeeded_keys: dict[str, set] = {}
         self._model_404_keys: dict[str, set] = {}
@@ -208,23 +226,34 @@ class KeyManager:
 
     def get_key_and_model(self, tier: str = "any") -> Tuple[Optional[str], str]:
         """يرجع التركيبة الحالية النشطة (المفتاح والنموذج) ويزيد عدادها.
-        tier='strong' searches ONLY STRONG_MODELS across all healthy keys (never lite).
-        tier='any' | 'classify' searches all ROTATION_MODELS."""
+        - tier='strong': searches ONLY STRONG_MODELS across all healthy keys (never lite).
+        - tier='classify_lite': prefers high-RPD lite models (3.5-flash-lite / 3.1-flash-lite)
+          first to preserve strong RPD quota for QTO extraction, falling back to ROTATION_MODELS.
+        - tier='any' | 'classify': searches all ROTATION_MODELS."""
         with self._lock:
             self._reset_daily_counts()
             if tier == "strong":
                 combo = self._active_strong_combo()
                 if combo:
                     self._usage[combo]["count"] += 1
+                    self._acquire_probe_if_needed(combo[1])
                     self._advance_strong()
                     return combo
                 return None, STRONG_MODELS[0]
+            if tier == "classify_lite":
+                combo = self._active_lite_combo()
+                if combo:
+                    self._usage[combo]["count"] += 1
+                    self._acquire_probe_if_needed(combo[1])
+                    self._advance_lite()
+                    return combo
             combo = self._active_combo()
             if combo:
                 self._usage[combo]["count"] += 1
+                self._acquire_probe_if_needed(combo[1])
                 self._advance()
                 return combo
-            return None, "gemini-2.5-flash" # fallback if all exhausted
+            return None, STRONG_MODELS[0] # fallback if all exhausted
 
     def has_recoverable_strong(self) -> bool:
         """Return True if at least one STRONG_MODELS (key, model) pair is either active
@@ -238,21 +267,24 @@ class KeyManager:
             return False
 
     def mark_success(self, model: str, key: str | None = None):
-        """Reset consecutive 503 streak when a model responds normally and record model health."""
+        """Reset consecutive 503 streak & release single-flight probe lease when a model responds normally."""
         with self._lock:
             self._model_503_streak[model] = 0
+            self._model_had_503.discard(model)
+            self._model_probe_until.pop(model, None)
             if key:
                 self._model_succeeded_keys.setdefault(model, set()).add(key)
             else:
                 self._model_succeeded_keys.setdefault(model, set()).add("_any_")
 
     def mark_model_overloaded(self, model: str, cooldown_seconds: int = 180):
-        """Immediately cool down an overloaded (503) model for 180s on the 1st consecutive 503
-        so traffic switches straight to healthy strong models (gemini-2.5-flash, gemini-3-flash-preview)
-        with zero sleep stalls."""
+        """Immediately cool down an overloaded (503) model for 180s across ALL concurrent workers
+        on the 1st 503 and arm single-flight probing so parallel threads never stampede it on recovery."""
         with self._lock:
             self._model_cooldown_until[model] = time.time() + cooldown_seconds
             self._model_503_streak[model] = 0
+            self._model_had_503.add(model)
+            self._model_probe_until.pop(model, None)
 
     def mark_rate_limited(self, key: str, model: str, err_text: str = ""):
         """استدعِ هذا عند استقبال 429 أو 503.
@@ -354,6 +386,20 @@ class KeyManager:
 
     # ── Internal ──────────────────────────────────────────────────────────────
 
+    def _is_model_blocked(self, m: str, now: float) -> bool:
+        """True if model is in 503 cooldown OR currently being probed by another concurrent worker."""
+        if self._model_cooldown_until.get(m, 0.0) > now:
+            return True
+        if self._model_probe_until.get(m, 0.0) > now:
+            return True
+        return False
+
+    def _acquire_probe_if_needed(self, m: str) -> None:
+        """When a model is recovering from a 503 cooldown (or is a secondary strong model
+        that previously 503'd), grant ONLY ONE worker a 25s probe lease until mark_success()."""
+        if m in self._model_had_503:
+            self._model_probe_until[m] = time.time() + 25.0
+
     def _active_combo(self) -> Optional[Tuple[str, str]]:
         """يبحث عن أول تركيبة غير منتهية. المفاتيح المعلّقة تنتهي بعد 60 ثانية تلقائياً."""
         if not self._combinations:
@@ -362,9 +408,7 @@ class KeyManager:
         for _ in range(len(self._combinations)):
             combo = self._combinations[self._index % len(self._combinations)]
             _k, m = combo
-            # Skip any model currently in temporary 503 overload cooldown
-            cd_until = self._model_cooldown_until.get(m, 0.0)
-            if cd_until > now:
+            if self._is_model_blocked(m, now):
                 self._index += 1
                 continue
             u = self._usage[combo]
@@ -377,16 +421,33 @@ class KeyManager:
         return None
 
     def _active_strong_combo(self) -> Optional[Tuple[str, str]]:
-        """Search ONLY STRONG_MODELS combinations (never lite)."""
+        """Search ONLY STRONG_MODELS combinations (always preferring primary strong models
+        gemini-3-flash-preview & gemini-2.5-flash whenever any healthy key is available!)."""
         if not self._strong_combinations:
             return None
         now = time.time()
         n = len(self._strong_combinations)
+        # First pass: check if a primary strong model (first 2 models) has any immediately healthy combo
+        # starting from current pointer (round-robin across keys) so traffic returns to fast primary
+        # models as soon as their 60s RPM cooldown expires instead of lingering on 503-prone models!
+        primary_models = STRONG_MODELS[:2]
+        for offset in range(n):
+            idx = (self._strong_index + offset) % n
+            combo = self._strong_combinations[idx]
+            _k, m = combo
+            if m not in primary_models or self._is_model_blocked(m, now):
+                continue
+            u = self._usage[combo]
+            if u["exhausted"] and not u.get("permanent") and (now - u.get("exhausted_at", 0)) > 60:
+                u["exhausted"] = False
+            if not u["exhausted"]:
+                self._strong_index = idx
+                return combo
+        # Second pass: secondary strong fallbacks (with 503 single-flight probe guard)
         for _ in range(n):
             combo = self._strong_combinations[self._strong_index % n]
             _k, m = combo
-            cd_until = self._model_cooldown_until.get(m, 0.0)
-            if cd_until > now:
+            if self._is_model_blocked(m, now):
                 self._strong_index += 1
                 continue
             u = self._usage[combo]
@@ -397,9 +458,33 @@ class KeyManager:
             self._strong_index += 1
         return None
 
+    def _active_lite_combo(self) -> Optional[Tuple[str, str]]:
+        """Search ONLY high-RPD lite classification models (3.5-flash-lite / 3.1-flash-lite)."""
+        if not self._lite_combinations:
+            return None
+        now = time.time()
+        n = len(self._lite_combinations)
+        for _ in range(n):
+            combo = self._lite_combinations[self._lite_index % n]
+            _k, m = combo
+            if self._is_model_blocked(m, now):
+                self._lite_index += 1
+                continue
+            u = self._usage[combo]
+            if u["exhausted"] and not u.get("permanent") and (now - u.get("exhausted_at", 0)) > 60:
+                u["exhausted"] = False
+            if not u["exhausted"]:
+                return combo
+            self._lite_index += 1
+        return None
+
     def _advance_strong(self):
         if self._strong_combinations:
             self._strong_index = (self._strong_index + 1) % len(self._strong_combinations)
+
+    def _advance_lite(self):
+        if self._lite_combinations:
+            self._lite_index = (self._lite_index + 1) % len(self._lite_combinations)
 
     def _advance(self):
         if self._combinations:

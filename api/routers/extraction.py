@@ -537,8 +537,9 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                         finally:
                             _release_memory()
 
-    # Cross-check footing mark counts (F1, F2, CF1...) on foundations layout PDF pages when
-    # AI schedule omitted counts or defaulted to count=1 for every footing mark!
+    # Cross-check footing mark counts (F1, F2, CF1...) on foundations layout PDF pages using
+    # normalized marks (so F-01 == F1). Runs whenever ANY footing mark has count <= 1 OR
+    # vector plan counts clearly find more occurrences than AI counted on the layout!
     try:
         import fitz as _fitz_f
         for k, data in results.items():
@@ -547,11 +548,12 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             foots = data.get("footings") or []
             if not foots:
                 continue
-            f_marks = {str(f.get("mark") or f.get("type") or "").strip().upper(): f for f in foots if (f.get("mark") or f.get("type"))}
+            f_marks = {}
+            for f in foots:
+                raw_mk = str(f.get("mark") or f.get("type") or "").strip()
+                if raw_mk:
+                    f_marks[normalize_mark(raw_mk)] = f
             if not f_marks:
-                continue
-            all_low_counts = all(int(f.get("count") or 0) <= 1 for f in foots)
-            if not all_low_counts:
                 continue
             pdf_idx = data.get("page_index")
             if pdf_idx is None:
@@ -564,30 +566,39 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                     continue
                 _fpg = _fdoc[internal_idx]
                 _fph = _fpg.rect.height
+                _fpw = _fpg.rect.width
                 plan_f_counts = {}
                 tot_f_counts = {}
                 for _w in _fpg.get_text("words"):
-                    tok = _w[4].strip().rstrip("*#,:;").upper()
+                    tok = normalize_mark(str(_w[4] or "").strip().rstrip("*#,:;"))
                     if tok in f_marks:
                         tot_f_counts[tok] = tot_f_counts.get(tok, 0) + 1
-                        if ((_w[1] + _w[3]) / 2.0) < _fph * 0.74:
+                        yc = (_w[1] + _w[3]) / 2.0
+                        xc = (_w[0] + _w[2]) / 2.0
+                        # Exclude bottom/far-right schedule table zone when counting layout occurrences
+                        if yc < _fph * 0.76 and xc < _fpw * 0.80:
                             plan_f_counts[tok] = plan_f_counts.get(tok, 0) + 1
                 use_f = plan_f_counts if sum(plan_f_counts.values()) >= len(f_marks) + 2 else {
                     mk: max(1, cnt - 1) if cnt > 1 else cnt for mk, cnt in tot_f_counts.items()
                 }
                 if sum(use_f.values()) > sum(int(f.get("count") or 0) for f in foots):
                     for mk, f_obj in f_marks.items():
-                        if mk in use_f and use_f[mk] > int(f_obj.get("count") or 0):
-                            f_obj["count"] = use_f[mk]
+                        ai_c = int(f_obj.get("count") or 0)
+                        vec_c = int(use_f.get(mk) or 0)
+                        # Reconcile when AI missed count (<=1) OR under-counted by >=2 vs vector layout
+                        if vec_c > ai_c and (ai_c <= 1 or vec_c >= ai_c + 2):
+                            f_obj["count"] = vec_c
                             f_obj["count_source"] = "footing_layout_fitz"
             _release_memory()
     except Exception as _fe:
         print(f"Error counting footings with PyMuPDF: {_fe}")
 
-    # Deterministic founding / excavation depth, neck-column height, and solid-block height
-    # computed from printed elevation levels (FFL / NGL / Top & Bottom of Tie Beam / Footing / PCC)
-    # across ALL structural & architectural section/detail pages (including typical foundation detail sheets).
-    from workflow.structural_extractors import compute_subgrade_depths_from_levels
+    # Deterministic founding / excavation depth, neck-column height, solid-block height, and parapet height
+    # computed from printed elevation levels & structural dimensions across ALL section/foundation/tie-beam sheets.
+    from workflow.structural_extractors import (
+        compute_subgrade_depths_from_levels,
+        extract_subgrade_from_pdf_text,
+    )
 
     _has_exc_depth = any(
         isinstance(v, dict) and float(v.get("excavation_depth") or 0) > 0
@@ -601,58 +612,53 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
         isinstance(v, dict) and float(v.get("solid_block_height") or 0) > 0
         for v in results.values()
     )
+    _has_para_h = any(
+        isinstance(v, dict) and float(v.get("parapet_height_m") or v.get("parapet_height") or 0) > 0
+        for v in results.values()
+    )
 
-    # First, combine any printed elevation levels extracted across separate sheets (e.g. NGL on elevation + Bottom of PCC on foundation + tb_depth on tie_beam)
+    # First, combine any printed elevation levels & structural thicknesses extracted across separate sheets
     _combined_levels: dict[str, Any] = {}
     _level_source_sheets: dict[str, str] = {}
+    _footing_depths_seen: list[float] = []
     for _rk_l, _rv in results.items():
         if not isinstance(_rv, dict) or not _rv.get("_ok"):
             continue
         for _lk in (
             "ffl_m", "ngl_m", "top_of_tie_beam_m", "bottom_of_tie_beam_m", "tb_depth",
             "top_of_footing_m", "bottom_of_footing_m", "top_of_pcc_m", "bottom_of_pcc_m",
+            "pcc_thickness_m", "pcc_thickness",
             "excavation_depth", "neck_column_height", "solid_block_height", "solid_block_subgrade_height",
         ):
             if _rv.get(_lk) is not None and _lk not in _combined_levels:
                 _combined_levels[_lk] = _rv[_lk]
                 _level_source_sheets[_lk] = _rk_l
+        for _ftg in (_rv.get("footings") or []):
+            try:
+                _fd = float(_ftg.get("depth") or _ftg.get("depth_m") or 0)
+                if 0.20 <= _fd <= 1.50:
+                    _footing_depths_seen.extend([round(_fd, 3)] * max(1, int(_ftg.get("count") or 1)))
+            except (TypeError, ValueError):
+                pass
+    if _footing_depths_seen and "footing_thickness_m" not in _combined_levels:
+        _footing_depths_seen.sort()
+        _combined_levels["footing_thickness_m"] = _footing_depths_seen[len(_footing_depths_seen) // 2]
+        _level_source_sheets["footing_thickness_m"] = "footing_schedule_median"
 
-    if not (_has_exc_depth and _has_neck_h and _has_solid_h):
-        _lvl_patterns = {
-            "ngl_m": re.compile(r"(?:N\.?G\.?L\.?|NATURAL\s+GROUND\s+LEVEL|ROAD\s+LEVEL|GATE\s+LEVEL)[^\n\d\+\-\u2212]{0,20}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)", re.I),
-            "ffl_m": re.compile(r"(?:G\.?F\.?\s*F\.?F\.?L\.?|GROUND\s+FLOOR\s+F\.?F\.?L\.?)[^\n\d\+\-\u2212]{0,20}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)", re.I),
-            "top_of_tie_beam_m": re.compile(r"(?:TOP\s+OF\s+(?:TIE|GROUND)\s+BEAM|T\.?O\.?T\.?B\.?)[^\n\d\+\-\u2212]{0,20}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)", re.I),
-            "bottom_of_tie_beam_m": re.compile(r"(?:(?:BOTTOM|SOFFIT)\s+OF\s+(?:TIE|GROUND)\s+BEAM|B\.?O\.?T\.?B\.?)[^\n\d\+\-\u2212]{0,20}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)", re.I),
-            "top_of_footing_m": re.compile(r"(?:TOP\s+OF\s+FOOTING|T\.?O\.?F\.?)[^\n\d\+\-\u2212]{0,20}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)", re.I),
-            "bottom_of_footing_m": re.compile(r"(?:BOTTOM\s+OF\s+(?:RC\s+)?FOOTING|B\.?O\.?F\.?)[^\n\d\+\-\u2212]{0,20}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)", re.I),
-            "bottom_of_pcc_m": re.compile(r"(?:BOTTOM\s+OF\s+(?:PCC|BLINDING)|FOUNDING\s+LEVEL|EXCAVATION\s+LEVEL)[^\n\d\+\-\u2212]{0,20}([\+\-\u2212]?\s*\d+(?:\.\d{1,3})?)", re.I),
-        }
-        _exc_re = re.compile(
-            r"(?:FOUNDING\s+(?:LEVEL|DEPTH)|EXCAVATION\s+(?:LEVEL|DEPTH)|BOTTOM\s+OF\s+(?:PCC|BLINDING|FOOTING)|"
-            r"FOOTING\s+(?:BASE|BOTTOM)\s+LEVEL|BELOW\s+(?:N\.?G\.?L\.?|F\.?G\.?L\.?|G\.?L\.?|GATE\s+LEVEL))"
-            r"[^\n\d\-]{0,30}[\-\u2212]?\s*(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?",
-            re.IGNORECASE,
-        )
-        _neck_re = re.compile(
-            r"(?:NECK\s+COL(?:UMN)?\s+HEIGHT|TOP\s+OF\s+FOOTING\s+TO\s+(?:SOFFIT|BOTTOM)\s+OF\s+TIE\s+BEAM|"
-            r"PEDESTAL\s+HEIGHT)"
-            r"[^\n\d]{0,25}(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?",
-            re.IGNORECASE,
-        )
-        _solid_re = re.compile(
-            r"(?:SOLID\s+BLOCK\s*(?:WORK)?\s*(?:HEIGHT|BELOW\s+TIE\s+BEAM)|SUB[\s\-]*GRADE\s+BLOCK\s+HEIGHT)"
-            r"[^\n\d]{0,25}(\d+(?:\.\d{1,2})?)\s*(mm|cm|m)?",
-            re.IGNORECASE,
-        )
-        # Scan classified section/substructure sheets AND any unclassified typical-section/detail sheets
+    if not (_has_exc_depth and _has_neck_h and _has_solid_h and _has_para_h):
+        # Scan classified section/substructure/elevation sheets AND any unclassified typical-section/detail sheets
         _scan_pages = list(ready) + [
             p for p in classified
             if p.get("detected_type") == "unknown"
-            and any(kw in str(p.get("text_preview") or "").upper() for kw in ("FOOTING", "FOUNDING", "EXCAVATION", "TIE BEAM", "N.G.L", "NGL", "PARAPET", "SECTION"))
+            and any(kw in str(p.get("text_preview") or "").upper() for kw in ("FOOTING", "FOUNDING", "EXCAVATION", "TIE BEAM", "N.G.L", "NGL", "PARAPET", "SECTION", "P.C.C", "PCC", "BLINDING"))
         ]
         _target_rk = next(
             (k for k, v in results.items() if isinstance(v, dict) and v.get("_ok") and (v.get("drawing_type") or v.get("detected_type")) in ("foundations", "tie_beam", "sections", "elevations")),
             None,
+        )
+        _para_target_rk = next(
+            (k for k, v in results.items() if isinstance(v, dict) and v.get("_ok") and (v.get("drawing_type") or v.get("detected_type")) in ("sections", "elevations")),
+            _target_rk,
         )
         for p in _scan_pages:
             dt_p = p.get("detected_type")
@@ -661,80 +667,39 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             pfx = "str" if p.get("pdf") == "structural" else "arch"
             p_path, p_iidx = _resolve_pdf_page(pfx, int(p.get("page_index", 0)))
             ptxt = _read_full_pdf_page_text(p_path, p_iidx, "")
-            rk = f"{p['pdf']}_p{p['page_num']}_{dt_p}"
-            dest_rk = rk if (rk in results and isinstance(results[rk], dict)) else _target_rk
             if ptxt:
-                for _lk, _lre in _lvl_patterns.items():
-                    if _lk not in _combined_levels:
-                        _lm = _lre.search(ptxt)
-                        if _lm:
-                            _combined_levels[_lk] = _lm.group(1)
-                if not _has_exc_depth:
-                    _em = _exc_re.search(ptxt)
-                    if _em:
-                        try:
-                            _ev = float(_em.group(1))
-                            _eu = (_em.group(2) or "").lower()
-                            if _eu == "mm" or _ev > 50:
-                                _ev /= 1000.0
-                            elif _eu == "cm" or _ev > 10:
-                                _ev /= 100.0
-                            if 0.6 <= _ev <= 5.5:
-                                _combined_levels.setdefault("excavation_depth", round(_ev, 2))
-                        except Exception:
-                            pass
-                if not _has_neck_h:
-                    _nm = _neck_re.search(ptxt)
-                    if _nm:
-                        try:
-                            _nv = float(_nm.group(1))
-                            _nu = (_nm.group(2) or "").lower()
-                            if _nu == "mm" or _nv > 50:
-                                _nv /= 1000.0
-                            elif _nu == "cm" or _nv > 10:
-                                _nv /= 100.0
-                            if 0.3 <= _nv <= 4.0:
-                                _combined_levels.setdefault("neck_column_height", round(_nv, 2))
-                        except Exception:
-                            pass
-                if not _has_solid_h:
-                    _sm = _solid_re.search(ptxt)
-                    if _sm:
-                        try:
-                            _sv = float(_sm.group(1))
-                            _su = (_sm.group(2) or "").lower()
-                            if _su == "mm" or _sv > 50:
-                                _sv /= 1000.0
-                            elif _su == "cm" or _sv > 10:
-                                _sv /= 100.0
-                            if 0.25 <= _sv <= 3.5:
-                                _combined_levels.setdefault("solid_block_height", round(_sv, 2))
-                        except Exception:
-                            pass
+                _rx_vals = extract_subgrade_from_pdf_text(ptxt)
+                for _lk, _lv in _rx_vals.items():
+                    if _lk == "parapet_height_m":
+                        if not _has_para_h and _para_target_rk and _para_target_rk in results and isinstance(results[_para_target_rk], dict):
+                            if not results[_para_target_rk].get("parapet_height_m"):
+                                results[_para_target_rk]["parapet_height_m"] = _lv
+                                _has_para_h = True
+                    elif _lk not in _combined_levels:
+                        _combined_levels[_lk] = _lv
+                        _level_source_sheets[_lk] = f"{p['pdf']}_p{p['page_num']}_regex"
             _release_memory()
 
         _computed_sub = compute_subgrade_depths_from_levels(_combined_levels)
-        _derived_sub_keys = set(_computed_sub.get("_derived_from_levels") or ())
         if _computed_sub.get("_subgrade_derivation_log"):
             print(f"[Sub-Grade Derived] sources={_level_source_sheets} | {_computed_sub['_subgrade_derivation_log']}")
         if _target_rk and _target_rk in results and isinstance(results[_target_rk], dict):
             for _sk in ("excavation_depth", "neck_column_height", "solid_block_height"):
                 _cur_sv = results[_target_rk].get(_sk)
-                # Always let real level-derived depths override missing OR weak generic 1.0 values (Project 3 bug!)
-                if _computed_sub.get(_sk) is not None and (not _cur_sv or (_sk in _derived_sub_keys and abs(float(_cur_sv) - 1.0) < 0.01)):
+                # Fill ONLY when missing/zero — NEVER overwrite a genuinely printed 1.00 m value!
+                if _computed_sub.get(_sk) is not None and not _cur_sv:
                     results[_target_rk][_sk] = _computed_sub[_sk]
             if _computed_sub.get("_subgrade_derivation_log"):
                 results[_target_rk]["_subgrade_derivation_log"] = _computed_sub["_subgrade_derivation_log"]
     else:
         _computed_sub = compute_subgrade_depths_from_levels(_combined_levels)
-        _derived_sub_keys = set(_computed_sub.get("_derived_from_levels") or ())
         if _computed_sub.get("_subgrade_derivation_log"):
             print(f"[Sub-Grade Derived] sources={_level_source_sheets} | {_computed_sub['_subgrade_derivation_log']}")
         for _rv in results.values():
             if isinstance(_rv, dict) and _rv.get("_ok") and (_rv.get("drawing_type") or _rv.get("detected_type")) == "foundations":
                 for _sk in ("excavation_depth", "neck_column_height", "solid_block_height"):
                     _cur_sv = _rv.get(_sk)
-                    if _computed_sub.get(_sk) is not None and (not _cur_sv or (_sk in _derived_sub_keys and abs(float(_cur_sv) - 1.0) < 0.01)):
+                    if _computed_sub.get(_sk) is not None and not _cur_sv:
                         _rv[_sk] = _computed_sub[_sk]
                 if _computed_sub.get("_subgrade_derivation_log"):
                     _rv["_subgrade_derivation_log"] = _computed_sub["_subgrade_derivation_log"]
@@ -745,12 +710,18 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
 
     _release_memory()
     _emit(83, "Reconciling door & window schedule counts...")
-    # Skip redundant second Vision pass inside openings_counter when Step 3 ALREADY extracted schedule sheets
-    _has_ai_schedules = any(
+    # Only skip openings_counter's Vision pass when Step 3 ALREADY extracted real non-zero
+    # window dimensions from schedule sheets (prevents T3 0.0 m² window area when doors were
+    # extracted but window sizes were missing/zero!).
+    _has_ai_window_sizes = any(
         isinstance(v, dict)
         and v.get("_ok")
         and (v.get("drawing_type") or v.get("detected_type")) in ("schedules", "door_schedule", "window_schedule", "arch_doors", "arch_windows")
-        and (v.get("windows") or v.get("doors"))
+        and any(
+            float(w.get("width_m") or w.get("width_mm") or w.get("width") or 0) > 0
+            and float(w.get("height_m") or w.get("height_mm") or w.get("height") or 0) > 0
+            for w in (v.get("windows") or [])
+        )
         for v in results.values()
     )
     from workflow.openings_counter import extract_openings_for_project
@@ -758,7 +729,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
         "openings_counter",
         lambda: extract_openings_for_project(
             project_cache,
-            use_vision=not _has_ai_schedules,
+            use_vision=not _has_ai_window_sizes,
             classified_pages=ready,
             arch_boundaries=state_data.get("arch_boundaries") or [],
         ),

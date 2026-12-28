@@ -4,22 +4,29 @@ from utils.key_manager import KeyManager
 
 logger = logging.getLogger(__name__)
 
-# Prompt strictly focused on tracing wall lengths
-WALL_PROMPT = """This is a floor plan of a UAE villa. Your ONLY task is to measure the total length of INTERNAL partition walls on this floor using the printed room dimensions and grid lines. DO NOT count external perimeter walls inside internal walls, and do not double-count shared walls between two rooms.
+# Prompt strictly focused on tracing internal wall lengths with anti-double-count rules
+WALL_PROMPT = """This is a floor plan of a UAE villa. Your ONLY task is to measure the total length of INTERNAL partition walls on this floor using the printed room dimensions and grid lines.
 
-Read every printed dimension line, wall-thickness label/legend/callout (e.g. "200mm BLOCK", "100mm PARTITION", "20cm", "10cm"), AND the drawn wall thicknesses on the plan:
-- "int_walls_20cm_m": total length (METRES) of internal 20cm (200mm) load-bearing / main room-dividing internal walls on this floor.
-- "int_walls_10cm_m": total length (METRES) of thin internal 10cm (100mm) partition walls on this floor (thin single-block partitions around bathrooms, WCs, kitchens, maid rooms, ducts, closets/dressing rooms, and small utility partitions). Measure them directly from the plan dimensions — do NOT return 0 if thin interior bathroom/kitchen/duct/closet partitions exist on this floor!
+STRICT ANTI-DOUBLE-COUNT RULES:
+1. EXCLUDE ALL EXTERNAL PERIMETER WALLS completely — NEVER include outer facade walls in internal wall totals.
+2. COUNT EACH SHARED INTERNAL WALL BETWEEN TWO ADJACENT ROOMS ONCE ONLY (never add both sides of the same wall).
+3. NEVER COUNT THE SAME WALL IN BOTH `int_walls_20cm_m` AND `int_walls_10cm_m` — the two groups must be strictly mutually exclusive (`int_walls_total_m = int_walls_20cm_m + int_walls_10cm_m`).
+4. DO NOT GUESS OR FABRICATE `10cm` WALLS: Measure `int_walls_10cm_m` ONLY for internal partitions that are explicitly labelled `100mm` / `10cm` / `100 THK` OR visibly drawn noticeably thinner (half thickness) than the 200mm walls (e.g. thin bathroom/WC/closet/duct dividers). If no `10cm` / `100mm` partitions are labelled or visibly thinner on this plan, return `0.0` for `int_walls_10cm_m` and set `wall_thickness_printed: false`.
+
+Extract (ALL in METRES):
+- "int_walls_20cm_m": total length (METRES) of internal 20cm (200mm) main room-dividing walls on this floor.
+- "int_walls_10cm_m": total length (METRES) of clearly labelled or visibly thinner 10cm (100mm) internal partitions on this floor, else 0.0.
 - "int_walls_total_m": total combined length (METRES) of ALL internal walls on this floor (`int_walls_20cm_m + int_walls_10cm_m`).
-- "wall_thickness_printed": true if the plan shows distinct 20cm vs 10cm walls (via labels, legend, or clearly thinner drawn partition walls), else false.
+- "wall_thickness_printed": true ONLY if the plan explicitly labels `200mm`/`100mm` (or `20cm`/`10cm`) wall thicknesses OR clearly draws thinner 10cm partitions distinct from 20cm walls, else false.
 
 Return ONLY this JSON (no markdown):
 {
   "int_walls_10cm_m": 0.0,
   "int_walls_20cm_m": 0.0,
   "int_walls_total_m": 0.0,
-  "wall_thickness_printed": true,
-  "confidence":"high|medium|low","notes":""
+  "wall_thickness_printed": false,
+  "confidence": "high|medium|low",
+  "notes": ""
 }"""
 
 async def extract_wall_data(image_path: str, key_manager: KeyManager = None) -> dict:

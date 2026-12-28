@@ -53,12 +53,12 @@ _DEDICATED_SCHED_TYPES = {
 }
 
 _ANCHOR_KEYWORDS = {
-    "foundations": re.compile(r"^(?:SCHEDULE|FOOTINGS?|FOOTING|F1|F2|CF1|DEPTH|REINFORCEMENT|PCC|EXCAVATION|FOUNDING|NGL|FFL|SECTION|BLINDING)$", re.I),
+    "foundations": re.compile(r"^(?:SCHEDULE|FOOTINGS?|FOOTING|F1|F2|F3|CF1|SF1|WF1|DEPTH|REINFORCEMENT|PCC|EXCAVATION|FOUNDING|NGL|FFL|SECTION|BLINDING|TOF|BOF|BOTB)$", re.I),
     "columns": re.compile(r"^(?:SCHEDULE|COLUMNS?|COL\.?|C1|C2|CN|SIZE|STIRRUPS|LINKS|NECK|ROOF)$", re.I),
     "beams": re.compile(r"^(?:SCHEDULE|BEAMS?|B1|B2|RB1|FB1|TB1|DEPTH|WIDTH|STIRRUPS|TOP|BOT|SLAB|TIE)$", re.I),
     "openings": re.compile(r"^(?:SCHEDULE|DOORS?|WINDOWS?|OPENINGS?|D1|D2|W1|W2|MD1|CW1|WIDTH|HEIGHT|SILL|QTY|NOS|TOTAL|SIZE)$", re.I),
-    "sections": re.compile(r"^(?:FFL|NGL|FGL|GL|SSL|TOS|PCC|BLINDING|FOUNDING|EXCAVATION|FOOTING|PARAPET|COPING|SECTION|LEVEL|DATUM|TIE|NECK)$", re.I),
-    "site": re.compile(r"^(?:PLOT|AREA|SQM|SQFT|BOUNDARY|COMPOUND|SETBACK|ROAD|GATE|INTERLOCK|SETTING|LENGTH|WIDTH)$", re.I),
+    "sections": re.compile(r"^(?:FFL|NGL|FGL|GL|SSL|TOS|PCC|BLINDING|FOUNDING|EXCAVATION|FOOTING|PARAPET|COPING|SECTION|LEVEL|DATUM|TIE|NECK|TOF|BOF|BOTB|PEDESTAL)$", re.I),
+    "site": re.compile(r"^(?:PLOT|AREA|SQM|SQFT|BOUNDARY|COMPOUND|SETBACK|ROAD|GATE|INTERLOCK|SETTING|LENGTH|WIDTH|PAVING|LANDSCAPE)$", re.I),
 }
 
 
@@ -152,8 +152,11 @@ def render_smart_table_crops(
                         fitz.Rect(r.x0, sub_y0, mid_x + pw * 0.04, r.y1),
                         fitz.Rect(mid_x - pw * 0.04, sub_y0, sub_x1, r.y1),
                     ]
-                elif dt in ("foundations", "tie_beam") and len(clips) < max_crops:
-                    # Also locate any typical footing / tie-beam / neck-column section callout cluster
+                elif dt in ("foundations", "tie_beam"):
+                    # Ensure up to 3 crisp crops on foundation/tie-beam sheets:
+                    # (1) Footing/TB schedule table, (2) Typical footing + neck-column + tie-beam detail box,
+                    # (3) Bottom/side detail strip fallback if detail anchors weren't selectable vector text.
+                    eff_max = max(max_crops, 3) if dt == "foundations" else max(max_crops, 2)
                     sub_re = _ANCHOR_KEYWORDS["sections"]
                     sub_hits = [
                         (float(w[0]), float(w[1]), float(w[2]), float(w[3]))
@@ -161,7 +164,7 @@ def render_smart_table_crops(
                         if str(w[4] or "").strip(".:;,-()[]").upper()
                         and sub_re.match(str(w[4] or "").strip(".:;,-()[]").upper())
                     ]
-                    if len(sub_hits) >= 3:
+                    if len(sub_hits) >= 3 and len(clips) < eff_max:
                         sxs0 = sorted(h[0] for h in sub_hits)
                         sys0 = sorted(h[1] for h in sub_hits)
                         sxs1 = sorted(h[2] for h in sub_hits)
@@ -171,11 +174,15 @@ def render_smart_table_crops(
                         sx1 = min(r.x1, sxs1[-1] + pw * 0.06)
                         sy1 = min(r.y1, sys1[-1] + ph * 0.06)
                         scw, sch = sx1 - sx0, sy1 - sy0
-                        if scw >= pw * 0.12 and sch >= ph * 0.10 and (scw * sch) / max(1.0, pw * ph) <= 0.70:
+                        if scw >= pw * 0.12 and sch >= ph * 0.10 and (scw * sch) / max(1.0, pw * ph) <= 0.72:
                             clips.append(fitz.Rect(sx0, sy0, sx1, sy1))
-                    if len(clips) < max_crops:
-                        # Fallback bottom 45% strip of foundation/tie-beam sheet (where typical sections live)
+                    if len(clips) < eff_max:
+                        # Bottom 45% strip (where typical footing/neck-column/tie-beam sections usually live)
                         clips.append(fitz.Rect(r.x0, r.y0 + ph * 0.55, r.x0 + pw * 0.92, r.y1))
+                    if dt == "foundations" and len(clips) < eff_max and pw >= ph:
+                        # Right-side schedule column (where UAE consultants often stack F1..Fn & CF1..CFn tables)
+                        clips.append(fitz.Rect(r.x0 + pw * 0.52, r.y0, r.x0 + pw * 0.93, r.y1))
+                    max_crops = eff_max
 
                 # 2. For dedicated schedule sheets (or forced re-zoom) with dense/scanned tables,
                 # split cleanly into 2 zoomed halves so small schedule rows are crystal clear!
