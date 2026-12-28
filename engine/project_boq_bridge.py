@@ -227,8 +227,10 @@ def is_tie_beam_mark(mark: str) -> bool:
 
 
 def is_hidden_beam_mark(mark: str, beam_obj: dict | None = None) -> bool:
-    """Return True for concealed/flat/hidden beams (HB, FB, RFB, CB) whose concrete sits
-    inside the slab thickness (already counted in slab_concrete = slab_area * slab_thickness)."""
+    """Return True for concealed/flat/hidden beams (HB, FB, RFB, HFB) whose concrete sits
+    inside the slab thickness (already counted in slab_concrete = slab_area * slab_thickness).
+    NOTE: NEVER classify `CB` (Cantilever Beam / Concrete Beam in UAE drawings) as hidden
+    by prefix alone — only if its extracted total depth <= slab thickness!"""
     import re as _re_hb
     if isinstance(beam_obj, dict) and beam_obj.get("is_hidden") is True:
         return True
@@ -238,7 +240,7 @@ def is_hidden_beam_mark(mark: str, beam_obj: dict | None = None) -> bool:
     compact = _re_hb.sub(r"[\s\-_./]+", "", raw)
     if any(tok in raw for tok in ("HIDDEN", "CONCEALED", "FLAT BEAM")):
         return True
-    return bool(_re_hb.match(r"^(?:HB|FB|RFB|CB|HFB)\d+[A-Z]?$", compact))
+    return bool(_re_hb.match(r"^(?:HB|FB|RFB|HFB)\d+[A-Z]?$", compact))
 
 
 def _slab_beams(project: dict, slab_key: str, floor_area: float, slab_thk_m: float = 0.25) -> tuple[list[dict], bool]:
@@ -337,10 +339,13 @@ def _slab_beams(project: dict, slab_key: str, floor_area: float, slab_thk_m: flo
         d_m = _norm_struct_section_m(depth_val)
 
         # Avoid double-counting slab-beam intersection with `slab_concrete = slab_area * slab_thickness`:
-        # - Concealed/hidden/flat beams (HB/FB/RFB/CB) whose depth <= slab_thk sit fully inside the slab -> skip.
+        # - Explicitly hidden/flat beams (HB/FB/RFB/HFB) OR any beam whose total depth <= slab_thk
+        #   sit fully inside the slab -> skip (never skip dropped CB Cantilever/Concrete Beams!).
         # - Drop beams whose printed total depth > slab_thk -> use net drop depth below slab (`d_m - slab_thk`).
         if not b.get("depth_is_drop"):
             if is_hidden_beam_mark(mk_str, b) and (d_m <= eff_slab_thk + 0.02):
+                continue
+            if 0 < d_m <= eff_slab_thk + 0.005:
                 continue
             if d_m > eff_slab_thk + 0.02:
                 d_m = round(d_m - eff_slab_thk, 4)
@@ -1029,6 +1034,17 @@ def compute_all_quantities(project: dict) -> tuple[dict, dict]:
                 results[key] = 0.0          # floor item for a floor that doesn't exist
                 continue
             inputs = {**base, **floor} if floor else base
+            if key == "interlock_paving":
+                # Honour explicitly extracted interlock/paved area (or plot - gf - landscape/pool)
+                # from setting_out WITHOUT modifying engine/item_calculator.py (`plot_area - gf_area`).
+                expl_il = safe_float(project.get("interlock_area_m2") or project.get("interlock_area") or project.get("paved_area"))
+                land_a = safe_float(project.get("landscape_pool_area_m2") or project.get("landscape_area"))
+                gf_a = safe_float(inputs.get("gf_area"))
+                pa_a = safe_float(inputs.get("plot_area"))
+                if expl_il > 0:
+                    inputs = {**inputs, "plot_area": round(expl_il + gf_a, 2), "gf_area": gf_a}
+                elif land_a > 0 and pa_a > gf_a:
+                    inputs = {**inputs, "plot_area": round(max(gf_a, pa_a - land_a), 2)}
             qty = calculate_item(key, inputs)
             results[key] = round(qty, 2) if qty is not None else None
 

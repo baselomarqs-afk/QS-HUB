@@ -52,15 +52,70 @@ Return ONLY this JSON (no markdown, no explanations):
 }"""
 
 
-async def extract_elevation_data(image_path: str, key_manager: KeyManager = None, extra_images: list | None = None, force_reextract: bool = False) -> dict:
+# Dedicated high-focus prompt for Building Section sheets (paired with bottom-45% high-DPI foundation band crops)
+SECTION_SUBGRADE_PROMPT = """This is a VERTICAL BUILDING SECTION / FOUNDATION SECTION drawing of a UAE villa.
+Zoomed high-resolution crop image(s) of the bottom 45% (foundation / neck column / tie beam / PCC blinding zone) are attached after the full sheet.
+Your PRIMARY task is to read EVERY printed datum level, sub-grade vertical dimension, floor height, and parapet height from the section and zoomed sub-grade crops. DO NOT guess — return null only if genuinely absent from the sheet.
+
+Look carefully at the bottom sub-grade zone (footing pad, PCC blinding, neck column, tie beam, solid blockwork below tie beam, NGL/Road/Gate level, Ground Floor FFL) AND vertical dimension chains:
+- "ngl_level": Natural Ground Level / Road Level / Gate Level / GL (signed metres, e.g. 0.00 or -0.30), else null
+- "ffl_level": Ground Floor Finished Floor Level (e.g. +0.60 -> 0.60), else null
+- "top_of_tie_beam_m": Top of Tie Beam / Ground Beam level (m), else null
+- "bottom_of_tie_beam_level": Bottom (soffit) of Tie Beam level (m), else null
+- "top_of_footing_level": Top of RC Footing level (m, e.g. -1.20), else null
+- "bottom_of_footing_level": Bottom of RC Footing level (m, e.g. -1.70), else null
+- "bottom_of_pcc_m": Bottom of PCC / Blinding / Founding Level (m, e.g. -1.80), else null
+- "pcc_thickness": PCC blinding thickness under footing (m, e.g. 0.10), else null
+- "excavation_depth": Printed founding / excavation depth below NGL to bottom of PCC (m), else null
+- "neck_column_height": Printed vertical height of neck column (top of footing to underside of tie beam, m), else null
+- "solid_block_subgrade_height": Printed height of solid blockwork below tie beam (m), else null
+- "gf_height_m": Ground floor-to-floor height (m), else null
+- "f1_height_m": First floor-to-floor height (m), else null
+- "f2_height_m": Second floor-to-floor height if G+2 (m), else null
+- "total_villa_height_m": Total building height from ground to roof/parapet (m), else null
+- "parapet_height_m": Printed roof parapet height (m), else null
+- "parapet_thickness_m": Printed roof parapet thickness (m), else null
+
+Return ONLY this JSON (no markdown, no explanations):
+{
+  "ngl_level": null,
+  "ffl_level": null,
+  "top_of_tie_beam_m": null,
+  "bottom_of_tie_beam_level": null,
+  "top_of_footing_level": null,
+  "bottom_of_footing_level": null,
+  "bottom_of_pcc_m": null,
+  "pcc_thickness": null,
+  "excavation_depth": null,
+  "neck_column_height": null,
+  "solid_block_subgrade_height": null,
+  "gf_height_m": null,
+  "f1_height_m": null,
+  "f2_height_m": null,
+  "total_villa_height_m": null,
+  "parapet_height_m": null,
+  "parapet_thickness_m": null,
+  "confidence": "high|medium|low",
+  "notes": ""
+}"""
+
+
+async def extract_elevation_data(
+    image_path: str,
+    key_manager: KeyManager = None,
+    extra_images: list | None = None,
+    force_reextract: bool = False,
+    drawing_type: str = "elevations",
+) -> dict:
     from workflow.step3_extract import _ask_ai_with_retry, parse_json
     from workflow.structural_extractors import compute_subgrade_depths_from_levels
 
     with open(image_path, "rb") as f:
         img_bytes = f.read()
+    prompt = SECTION_SUBGRADE_PROMPT if str(drawing_type).lower() == "sections" else ELEVATION_PROMPT
     raw = await _ask_ai_with_retry(
         img_bytes,
-        ELEVATION_PROMPT,
+        prompt,
         key_manager,
         force_reextract=force_reextract,
         extra_images=extra_images,
@@ -70,7 +125,12 @@ async def extract_elevation_data(image_path: str, key_manager: KeyManager = None
     if not isinstance(parsed, dict):
         parsed = {}
     depths = compute_subgrade_depths_from_levels(parsed)
+    derived_keys = set(depths.get("_derived_from_levels") or ())
     for k, v in depths.items():
-        if parsed.get(k) is None:
+        if k.startswith("_"):
+            continue
+        if parsed.get(k) is None or (k in derived_keys and abs(float(parsed.get(k) or 0) - 1.0) < 0.01):
             parsed[k] = v
+    if depths.get("_subgrade_derivation_log"):
+        parsed["_subgrade_derivation_log"] = depths["_subgrade_derivation_log"]
     return parsed

@@ -10,27 +10,22 @@ import pytest
 
 
 def test_key_manager_503_circuit_breaker_skips_overloaded_model():
-    """After 2 consecutive 503s on one model, KeyManager immediately routes to the next healthy model."""
+    """After 1st 503 on one model, KeyManager immediately cools it down and routes to the next healthy model."""
     from utils.key_manager import KeyManager, ROTATION_MODELS
 
     km = KeyManager([f"fake-key-{i}" for i in range(20)])
     first_model = ROTATION_MODELS[0]
     second_model = ROTATION_MODELS[1]
 
-    # Trigger 2 consecutive 503s on first_model
+    # Trigger 1st 503 on first_model -> immediate 180s overload cooldown
     k1, m1 = km.get_key_and_model()
     assert m1 == first_model
     km.mark_rate_limited(k1, m1)
-    km.mark_model_overloaded(m1, cooldown_seconds=120)
+    km.mark_model_overloaded(m1, cooldown_seconds=180)
 
-    k2, m2 = km.get_key_and_model()
-    assert m2 == first_model
-    km.mark_rate_limited(k2, m2)
-    km.mark_model_overloaded(m2, cooldown_seconds=120)
-
-    # 3rd call must IMMEDIATELY skip first_model (NOT burn remaining 18 keys on 503!)
-    _k3, m3 = km.get_key_and_model()
-    assert m3 == second_model
+    # 2nd call must IMMEDIATELY skip first_model (NOT burn remaining 19 keys on 503!)
+    _k2, m2 = km.get_key_and_model()
+    assert m2 == second_model
 
 
 def test_render_caps_extraction_workers_and_serializes_heavy_memory(monkeypatch):

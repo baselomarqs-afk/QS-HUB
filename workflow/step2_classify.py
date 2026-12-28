@@ -607,6 +607,48 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
             "items": PAGE_ITEMS_MAP["staircase"]["extract_items"],
         }
 
+    # 2c. Explicit Building Section / Cross-Section / Foundation Detail Title
+    # Checked BEFORE floor-plan title match so a section sheet mentioning "GROUND FLOOR" along
+    # the vertical cut (e.g. T3 arch:8) or displaying 3+ FFL markers (T1/T5/T6/T10) routes to
+    # `sections` instead of `ground_floor_plan` or `elevations`!
+    has_elev_finishing = _has_kw(
+        up,
+        r"\b(?:ELEVATION\s+FINISHING|FRONT\s*&\s*(?:BACK|REAR)\s+ELEVATIONS?|"
+        r"LEFT\s*&\s*RIGHT\s+ELEVATIONS?|NORTH\s*&\s*SOUTH\s+ELEVATIONS?|EAST\s*&\s*WEST\s+ELEVATIONS?|"
+        r"ELEVATIONS?\s*&\s*SECTIONS?|VILLA\s+ELEVATIONS?|EXTERIOR\s+ELEVATIONS?|"
+        r"MAIN\s+ELEVATIONS?|SIDE\s+ELEVATIONS?)\b",
+    )
+    has_elev_words = _has_kw(
+        up,
+        r"\b(?:FRONT|REAR|BACK|LEFT|RIGHT|SIDE|NORTH|SOUTH|EAST|WEST)\s*(?:SIDE\s+)?ELEV(?:ATION|\.)s?\b|"
+        r"\bELEV(?:ATION|\.)\s*[\-:]?\s*[A-D1-4]\b",
+    )
+    has_section_title = _has_kw(
+        up,
+        r"\b(?:CROSS\s+SECTIONS?|LONGITUDINAL\s+SECTIONS?|BUILDING\s+SECTIONS?|"
+        r"TYPICAL\s+(?:WALL\s+|BUILDING\s+)?SECTIONS?|WALL\s+SECTIONS?|"
+        r"FOUNDATION\s+(?:DETAILS?|SECTIONS?)|SUBSTRUCTURE\s+SECTIONS?|"
+        r"SECTION\s*[\-:]?\s*(?:[A-Z]\s*[\-]\s*[A-Z]|[1-4]\s*[\-]\s*[1-4])|"
+        r"SECTIONS?\s+[A-Z]\s*[\-]\s*[A-Z])\b",
+    )
+    has_explicit_floor_plan_title = _has_kw(
+        up,
+        r"\b(?:GROUND\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|G\.?F\.?\s*(?:FLOOR\s+)?PLAN|"
+        r"(?:1ST|FIRST|2ND|SECOND)\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|"
+        r"ROOF\s+(?:FLOOR\s+)?(?:PLAN|LAYOUT))\b",
+    )
+    if (
+        has_section_title
+        and not (has_elev_finishing or has_elev_words)
+        and not (has_explicit_floor_plan_title and mark_hits >= 4)
+        and mark_hits < 6
+    ):
+        return {
+            "detected_type": "sections",
+            "confidence": "high",
+            "items": PAGE_ITEMS_MAP["sections"]["extract_items"],
+        }
+
     # 3. Explicit Floor Plan Titles (beats exterior elevation callout arrows on the same sheet!)
     if _has_kw(up, r"\b(?:GROUND\s+FLOOR\s+(?:ARCHITECTURAL\s+)?(?:PLAN|LAYOUT)|G\.?F\.?\s*(?:FLOOR\s+)?PLAN|PROPOSED\s+GROUND\s+FLOOR)\b") and not _has_kw(up, r"\bSTAIR\s+PLAN\b"):
         return {
@@ -633,35 +675,8 @@ def _classify_architectural(raw_text: str, clean_text: str) -> dict:
             "items": PAGE_ITEMS_MAP["roof_floor_plan"]["extract_items"],
         }
 
-    # 4. Exterior Villa Elevations vs Building Sections
-    # Check explicit section titles BEFORE the generic `len(distinct_levels) >= 3` rule so
-    # architectural SECTION A-A / SECTION B-B / TYPICAL SECTION / FOUNDATION DETAIL sheets
-    # (which also display 3+ F.F.L markers!) route cleanly to `sections` instead of `elevations`.
+    # 4. Exterior Villa Elevations (sections already routed above!)
     distinct_levels = {re.search(r"\d+\.\d{1,2}", m).group(0) for m in level_markers if re.search(r"\d+\.\d{1,2}", m)}
-    has_elev_finishing = _has_kw(
-        up,
-        r"\b(?:ELEVATION\s+FINISHING|FRONT\s*&\s*(?:BACK|REAR)\s+ELEVATIONS?|"
-        r"LEFT\s*&\s*RIGHT\s+ELEVATIONS?|NORTH\s*&\s*SOUTH\s+ELEVATIONS?|EAST\s*&\s*WEST\s+ELEVATIONS?|"
-        r"ELEVATIONS?\s*&\s*SECTIONS?|VILLA\s+ELEVATIONS?|EXTERIOR\s+ELEVATIONS?|"
-        r"MAIN\s+ELEVATIONS?|SIDE\s+ELEVATIONS?)\b",
-    )
-    has_elev_words = _has_kw(
-        up,
-        r"\b(?:FRONT|REAR|BACK|LEFT|RIGHT|SIDE|NORTH|SOUTH|EAST|WEST)\s*(?:SIDE\s+)?ELEV(?:ATION|\.)s?\b|"
-        r"\bELEV(?:ATION|\.)\s*[\-:]?\s*[A-D1-4]\b",
-    )
-    has_section_title = _has_kw(
-        up,
-        r"\b(?:CROSS\s+SECTIONS?|LONGITUDINAL\s+SECTIONS?|BUILDING\s+SECTIONS?|"
-        r"TYPICAL\s+(?:WALL\s+|BUILDING\s+)?SECTIONS?|FOUNDATION\s+DETAILS?|"
-        r"SECTION\s*[\-:]?\s*(?:[A-Z]\s*[\-]\s*[A-Z]|[1-4]\s*[\-]\s*[1-4]))\b",
-    )
-    if has_section_title and not (has_elev_finishing or has_elev_words) and mark_hits < 6:
-        return {
-            "detected_type": "sections",
-            "confidence": "high",
-            "items": PAGE_ITEMS_MAP["sections"]["extract_items"],
-        }
     if (has_elev_finishing or has_elev_words) and mark_hits < 6 and room_hits < 4:
         return {
             "detected_type": "elevations",
@@ -762,7 +777,7 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = "", title_crop_bytes
     garbled CAD fonts, or scanned PDFs). Optionally receives a crisp title-block crop strip
     so small title blocks on A0/A1 sheets remain legible at minimal RAM.
     Returns (detected_type, has_beam_schedule) or detected_type (str) / None on API failure."""
-    from utils.key_manager import get_key_manager, is_zero_quota_error
+    from utils.key_manager import get_key_manager, is_zero_quota_error, is_daily_quota_error
     mgr = get_key_manager()
     if mgr.key_count() == 0:
         return None
@@ -792,8 +807,8 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = "", title_crop_bytes
                 "- first_floor_plan: First Floor architectural plan (upper bedrooms)\n"
                 "- second_floor_plan: Second Floor architectural plan\n"
                 "- roof_floor_plan: Main Villa Roof / Top Roof / Penthouse plan (NEVER use for Car Shade / Parking Shade / Pergola / Guard Room)\n"
-                "- elevations: Exterior Villa Elevations ONLY (Front, Rear, Left, Right, North/South/East/West facades showing building heights & F.F.L levels — NEVER classify exterior villa elevations as setting_out or unknown!)\n"
-                "- sections: Full Building Cross-Sections or Longitudinal Sections showing floor-to-floor heights, parapet height, and/or foundation founding depths\n"
+                "- elevations: Exterior Villa Elevations ONLY (Front, Rear, Left, Right, North/South/East/West exterior facades — NEVER pick elevations for vertical cut sections showing interior slabs/stairs/footings!)\n"
+                "- sections: Vertical Building Cross-Sections, Longitudinal Sections, Typical Wall Sections, or Foundation Sections (titled SECTION A-A / B-B / 1-1 / TYPICAL SECTION / FOUNDATION DETAIL — shows cut interior rooms, slabs, stairs, tie beams, footings, and vertical datum levels; NEVER classify these as elevations or ground_floor_plan!)\n"
                 "- setting_out: Site Plan / Setting Out Plan / Setting Layout / Affection Plan / Kerb & Interlocking Site Plan / External Paving & Pavement Layout / Plot Layout / Block Plan (shows full plot boundary, setbacks, dimensions to boundary, road/gate, interlock)\n"
                 "- schedules: Door and/or Window Schedule, Joinery Schedule, or Opening Details sheet (even if a table column lists Ground Floor / First Floor)\n"
                 "- staircase: Dedicated Staircase Details, Stair Section, or Staircase Plan/Layout sheet\n"
@@ -888,13 +903,20 @@ def _ai_classify(img_input, pdf_type: str, text_hint: str = "", title_crop_bytes
                         mgr.mark_rate_limited(api_key, current_model)
                     zero_quota_skips += 1
                     continue
-                attempts_used += 1
+                if is_daily_quota_error(err):
+                    try:
+                        mgr.mark_rate_limited(api_key, current_model, err_text=err)
+                    except TypeError:
+                        mgr.mark_rate_limited(api_key, current_model)
+                    zero_quota_skips += 1
+                    continue
                 if "503" in low or "unavailable" in low or "overloaded" in low:
                     mgr.mark_rate_limited(api_key, current_model)
                     if hasattr(mgr, "mark_model_overloaded"):
-                        mgr.mark_model_overloaded(current_model, cooldown_seconds=90)
-                    time.sleep(0.5)
+                        mgr.mark_model_overloaded(current_model, cooldown_seconds=180)
+                    zero_quota_skips += 1
                     continue
+                attempts_used += 1
                 if any(code in low for code in ("429", "resource_exhausted", "quota")):
                     try:
                         mgr.mark_rate_limited(api_key, current_model, err_text=err)

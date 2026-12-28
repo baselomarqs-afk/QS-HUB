@@ -731,11 +731,15 @@ def reconstruct_project_inputs(state_data: dict):
                 sources["ext_perimeter"] = "AI OCR"
                 _record_origin("ext_perimeter", page_key, page)
         elif dtype == "roof_floor_plan" or dtype == "roof_slab":
-            if not confirmed.get("roof_perimeter") or confirmed.get("roof_perimeter") == 0.0:
-                confirmed["roof_perimeter"] = page.get("roof_perimeter") or page.get("ext_perimeter") or 0.0
+            _cand_rp = float(page.get("roof_perimeter") or page.get("ext_perimeter") or 0.0)
+            _cur_rp = float(confirmed.get("roof_perimeter") or 0.0)
+            # Take the larger realistic main-roof perimeter across roof_slab and roof_floor_plan
+            # so a small stairhead room perimeter never beats the full roof parapet perimeter!
+            if _cand_rp > _cur_rp and sources.get("roof_perimeter") != "User Verified":
+                confirmed["roof_perimeter"] = _cand_rp
                 sources["roof_perimeter"] = "AI OCR"
                 _record_origin("roof_perimeter", page_key, page)
-            elif "roof_perimeter" not in sources:
+            elif "roof_perimeter" not in sources and _cur_rp > 0:
                 sources["roof_perimeter"] = "AI OCR"
                 _record_origin("roof_perimeter", page_key, page)
                 
@@ -755,19 +759,37 @@ def reconstruct_project_inputs(state_data: dict):
                 sources["roof_slab_area"] = "AI OCR"
                 _record_origin("roof_slab_area", page_key, page)
         elif dtype == "setting_out":
-            if not confirmed.get("plot_area") or confirmed.get("plot_area") == 0.0:
-                confirmed["plot_area"] = page.get("plot_area") or 0.0
+            _so_pl = float(page.get("plot_length_m") or page.get("plot_length") or 0.0)
+            _so_pw = float(page.get("plot_width_m") or page.get("plot_width") or 0.0)
+            _so_pa = float(page.get("plot_area") or 0.0)
+            if _so_pa <= 0.0 and _so_pl > 5.0 and _so_pw > 5.0:
+                _so_pa = round(_so_pl * _so_pw, 2)
+            if (not confirmed.get("plot_area") or confirmed.get("plot_area") == 0.0) and _so_pa > 0:
+                confirmed["plot_area"] = _so_pa
                 sources["plot_area"] = "AI OCR"
                 _record_origin("plot_area", page_key, page)
-            elif "plot_area" not in sources:
+            elif "plot_area" not in sources and confirmed.get("plot_area"):
                 sources["plot_area"] = "AI OCR"
                 _record_origin("plot_area", page_key, page)
+
+            _so_il = float(page.get("interlock_area_m2") or page.get("interlock_area") or page.get("paved_area") or 0.0)
+            if _so_il > 0 and not confirmed.get("interlock_area_m2"):
+                confirmed["interlock_area_m2"] = round(_so_il, 2)
+                sources["interlock_area_m2"] = "AI OCR (Site Plan)"
+                _record_origin("interlock_area_m2", page_key, page)
+            _so_land = float(page.get("landscape_pool_area_m2") or page.get("landscape_area") or 0.0)
+            if _so_land > 0 and not confirmed.get("landscape_pool_area_m2"):
+                confirmed["landscape_pool_area_m2"] = round(_so_land, 2)
                 
             if not confirmed.get("compound_length") or confirmed.get("compound_length") == 0.0:
-                confirmed["compound_length"] = page.get("compound_length") or 0.0
-                sources["compound_length"] = "AI OCR"
-                _record_origin("compound_length", page_key, page)
-            elif "compound_length" not in sources:
+                _so_cl = float(page.get("compound_length") or 0.0)
+                if _so_cl <= 0.0 and _so_pl > 5.0 and _so_pw > 5.0:
+                    _so_cl = round(2.0 * (_so_pl + _so_pw), 2)
+                if _so_cl > 0:
+                    confirmed["compound_length"] = _so_cl
+                    sources["compound_length"] = "AI OCR"
+                    _record_origin("compound_length", page_key, page)
+            elif "compound_length" not in sources and confirmed.get("compound_length"):
                 sources["compound_length"] = "AI OCR"
                 _record_origin("compound_length", page_key, page)
                 
@@ -1022,12 +1044,17 @@ def reconstruct_project_inputs(state_data: dict):
         confirmed["plot_area"] = round(_pa / 10.7639, 2)
         sources["plot_area"] = "AI OCR (Converted sq.ft → m²)"
 
-    # Physical guard for Roof Perimeter (Parapet): reject stairhead-only perimeters (< 65% of main building perimeter)
+    # Physical guard for Roof Perimeter (Parapet): reject stairhead-only perimeters
+    # (e.g. 24.36m on T8) when the real main villa perimeter or roof slab area implies a full roof perimeter!
     _rp_cur = float(confirmed.get("roof_perimeter") or 0.0)
     _ep_cur = float(confirmed.get("ext_perimeter") or 0.0)
-    if _ep_cur > 15.0 and sources.get("roof_perimeter") != "User Verified":
-        if _rp_cur <= 0.0 or _rp_cur < (_ep_cur * 0.65):
-            confirmed["roof_perimeter"] = _ep_cur
+    _bbox_perim = (2.0 * (_ll + _lw)) if (_ll > 5.0 and _lw > 5.0) else 0.0
+    _rs_area_ref = float(confirmed.get("roof_slab_area") or 0.0)
+    _rs_min_perim = round(3.8 * math.sqrt(_rs_area_ref), 2) if _rs_area_ref >= 80.0 else 0.0
+    _roof_anchor_perim = max(_ep_cur, _bbox_perim, _rs_min_perim)
+    if _roof_anchor_perim > 15.0 and sources.get("roof_perimeter") != "User Verified":
+        if _rp_cur <= 0.0 or _rp_cur < (_roof_anchor_perim * 0.72):
+            confirmed["roof_perimeter"] = round(_roof_anchor_perim, 2)
             sources["roof_perimeter"] = "Outer Roof Guard (Matched Building Perimeter)"
 
     # Physical guard for Total Villa Height: a G+1 or G+2 villa can NEVER have total_villa_height = 3.45m
@@ -1343,6 +1370,50 @@ def reconstruct_project_inputs(state_data: dict):
     confirmed["field_warnings"] = field_warnings
     confirmed["sources"] = sources
     state_data["confirmed_auto_data"] = confirmed
+
+@router.get("/review")
+async def get_review_data(project_id: int, current_user: dict = Depends(get_current_user)):
+    """Return Step 4 review state, structured field_meta, needs_confirmation list, and warnings."""
+    df_state = safe_query(
+        "SELECT current_step, state_data FROM qto_active_projects WHERE user_id=%s AND project_id=%s",
+        (current_user["id"], project_id),
+    )
+    current_step = 4
+    state_data = None
+    if not df_state.empty and df_state.iloc[0]["state_data"]:
+        state_data = json.loads(df_state.iloc[0]["state_data"])
+        current_step = int(df_state.iloc[0]["current_step"] or 4)
+    else:
+        df_saved = safe_query(
+            "SELECT current_step, state_data FROM qto_projects WHERE user_id=%s AND id=%s",
+            (current_user["id"], project_id),
+        )
+        if not df_saved.empty and df_saved.iloc[0]["state_data"]:
+            state_data = json.loads(df_saved.iloc[0]["state_data"])
+            current_step = int(df_saved.iloc[0]["current_step"] or 4)
+
+    if state_data is None:
+        raise HTTPException(status_code=404, detail="Project review state not found.")
+
+    if not state_data.get("confirmed_auto_data") or not (state_data.get("confirmed_auto_data") or {}).get("field_meta"):
+        reconstruct_project_inputs(state_data)
+
+    confirmed = state_data.get("confirmed_auto_data") or {}
+    field_meta = confirmed.get("field_meta") or {}
+    needs_confirmation = [
+        k for k, meta in field_meta.items()
+        if isinstance(meta, dict) and meta.get("needs_confirmation")
+    ]
+    return {
+        "project_id": int(project_id),
+        "current_step": current_step,
+        "confirmed_auto_data": confirmed,
+        "field_meta": field_meta,
+        "needs_confirmation": needs_confirmation,
+        "field_warnings": confirmed.get("field_warnings") or {},
+        "sanity_warnings": state_data.get("sanity_warnings") or [],
+    }
+
 
 @router.post("/confirm")
 async def confirm_data(req: ConfirmDataReq, current_user: dict = Depends(get_current_user)):

@@ -24,16 +24,16 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     if not isinstance(data, dict):
         return {}
 
-    ngl = _to_signed_level_m(data.get("ngl_m"))
-    ffl = _to_signed_level_m(data.get("ffl_m"))
-    top_tb = _to_signed_level_m(data.get("top_of_tie_beam_m"))
-    bot_tb = _to_signed_level_m(data.get("bottom_of_tie_beam_m"))
+    ngl = _to_signed_level_m(data.get("ngl_m") if data.get("ngl_m") is not None else data.get("ngl_level"))
+    ffl = _to_signed_level_m(data.get("ffl_m") if data.get("ffl_m") is not None else data.get("ffl_level"))
+    top_tb = _to_signed_level_m(data.get("top_of_tie_beam_m") if data.get("top_of_tie_beam_m") is not None else data.get("top_of_tie_beam_level"))
+    bot_tb = _to_signed_level_m(data.get("bottom_of_tie_beam_m") if data.get("bottom_of_tie_beam_m") is not None else data.get("bottom_of_tie_beam_level"))
     tb_depth = _to_signed_level_m(data.get("tb_depth"))
-    top_ftg = _to_signed_level_m(data.get("top_of_footing_m"))
-    bot_ftg = _to_signed_level_m(data.get("bottom_of_footing_m"))
-    top_pcc = _to_signed_level_m(data.get("top_of_pcc_m"))
-    bot_pcc = _to_signed_level_m(data.get("bottom_of_pcc_m"))
-    pcc_thk = _to_signed_level_m(data.get("pcc_thickness_m"))
+    top_ftg = _to_signed_level_m(data.get("top_of_footing_m") if data.get("top_of_footing_m") is not None else data.get("top_of_footing_level"))
+    bot_ftg = _to_signed_level_m(data.get("bottom_of_footing_m") if data.get("bottom_of_footing_m") is not None else data.get("bottom_of_footing_level"))
+    top_pcc = _to_signed_level_m(data.get("top_of_pcc_m") if data.get("top_of_pcc_m") is not None else data.get("top_of_pcc_level"))
+    bot_pcc = _to_signed_level_m(data.get("bottom_of_pcc_m") if data.get("bottom_of_pcc_m") is not None else data.get("bottom_of_pcc_level"))
+    pcc_thk = _to_signed_level_m(data.get("pcc_thickness_m") if data.get("pcc_thickness_m") is not None else data.get("pcc_thickness"))
     if pcc_thk is None or not (0.05 <= pcc_thk <= 0.25):
         pcc_thk = 0.10
 
@@ -50,6 +50,7 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
 
     out = {}
     derivation_log = []
+    derived_from_levels = []
 
     # 1. Excavation depth = NGL - Bottom of PCC (or explicit printed depth below NGL)
     exc_val = None
@@ -58,6 +59,7 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         cand = round(ref_ground - bot_pcc, 2)
         if 0.6 <= cand <= 5.5:
             exc_val = cand
+            derived_from_levels.append("excavation_depth")
             derivation_log.append(f"excavation_depth={exc_val}m (NGL {ref_ground:+.2f} - BottomPCC {bot_pcc:+.2f})")
     if exc_val is None:
         raw_exc = _to_signed_level_m(data.get("excavation_depth"))
@@ -76,6 +78,7 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         cand = round(tb_ref - top_ftg, 2)
         if 0.3 <= cand <= 4.0:
             neck_val = cand
+            derived_from_levels.append("neck_column_height")
             lbl = "BottomTB" if bot_tb is not None else "TopTB"
             derivation_log.append(f"neck_column_height={neck_val}m ({lbl} {tb_ref:+.2f} - TopFtg {top_ftg:+.2f})")
     if neck_val is None:
@@ -95,6 +98,7 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         cand = round(bot_tb - base_ref, 2)
         if 0.25 <= cand <= 3.5:
             block_val = cand
+            derived_from_levels.append("solid_block_height")
             blbl = "TopFtg" if top_ftg is not None else "TopPCC"
             derivation_log.append(f"solid_block_height={block_val}m (BottomTB {bot_tb:+.2f} - {blbl} {base_ref:+.2f})")
     if block_val is None:
@@ -119,6 +123,8 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     ):
         if lv is not None:
             out[lk] = lv
+    if derived_from_levels:
+        out["_derived_from_levels"] = derived_from_levels
     if derivation_log:
         out["_subgrade_derivation_log"] = "; ".join(derivation_log)
     return out
@@ -200,8 +206,9 @@ Return ONLY this JSON:
 
 BEAM_SCHEDULE_PROMPT = """You are reading a SUSPENDED FLOOR/ROOF SLAB BEAM plan and schedule of a UAE villa.
 STRICT RULES:
-- EXCLUDE ground/tie/plinth beams (TB1, TB2, GB1, PB1) — ONLY extract suspended slab beams (B1, DB1, RB1, SB1, HB1, FB1, etc.).
-- Extract each beam mark ONCE with its cross-section width, TOTAL structural depth (from the schedule), and total run length on THIS floor only (do NOT double-count beams from both a plan and schedule).
-- Set "is_hidden": true ONLY for flat/hidden/concealed beams (HB, FB, RFB, CB) whose depth equals the slab thickness.
+- EXCLUDE ground/tie/plinth beams (TB1, TB2, GB1, PB1) — ONLY extract suspended slab beams (B1, DB1, RB1, SB1, CB1, HB1, FB1, etc.).
+- CRITICAL SPAN-SUMMING RULE: For EACH beam mark, SUM ALL OCCURRENCES / SPANS of that beam mark across the entire slab framing plan using the printed grid bay dimensions! (For example, if B1 spans 4 bays of 4.5m each across the plan, return length=18.0m — NEVER return a single 3m bay as the total length of that beam mark!)
+- Do NOT double-count the same beam mark between the plan and embedded schedule.
+- Set "is_hidden": true ONLY for flat/hidden/concealed beams (HB, FB, RFB, HFB) whose total depth equals the slab thickness — NEVER mark dropped Cantilever/Concrete Beams (CB) as hidden unless their depth <= slab thickness.
 Return ONLY this JSON:
 {"beams":[{"mark":"B1","width":0.20,"depth":0.60,"length":35.5,"is_hidden":false}],"confidence":"high|medium|low","notes":""}"""

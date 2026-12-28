@@ -226,6 +226,8 @@ async def calculate_boq(req: RunCalculationReq, current_user: dict = Depends(get
         "longest_length": state_data["confirmed_auto_data"].get("longest_length"),
         "longest_width": state_data["confirmed_auto_data"].get("longest_width"),
         "plot_area": state_data["confirmed_auto_data"].get("plot_area"),
+        "interlock_area_m2": state_data["confirmed_auto_data"].get("interlock_area_m2"),
+        "landscape_pool_area_m2": state_data["confirmed_auto_data"].get("landscape_pool_area_m2"),
         "gf_area": state_data["confirmed_auto_data"].get("gf_area"),
         "external_perimeter": state_data["confirmed_auto_data"].get("external_perimeter"),
         "ext_perimeter": state_data["confirmed_auto_data"].get("ext_perimeter"),

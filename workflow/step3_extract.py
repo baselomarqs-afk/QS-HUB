@@ -98,17 +98,18 @@ Return ONLY this JSON:
 
 SLAB_PROMPT = """You are reading a SUSPENDED SLAB / BEAM framing plan + schedule of one UAE villa floor.
 STRICT RULES:
-- EXCLUDE ground/tie/plinth beams (TB1, TB2, GB1, PB1) — ONLY extract suspended slab beams (B1, DB1, RB1, SB1, HB1, FB1).
+- EXCLUDE ground/tie/plinth beams (TB1, TB2, GB1, PB1) — ONLY extract suspended slab beams (B1, DB1, RB1, SB1, CB1, HB1, FB1).
+- CRITICAL SPAN-SUMMING RULE: For EACH beam mark, SUM ALL OCCURRENCES / SPANS of that beam mark across the entire slab framing plan using the printed grid bay dimensions (NEVER return a single 3m bay as the total length of a beam mark that repeats across multiple bays!).
 - Do NOT double-count the same beam mark between the plan and embedded schedule.
-- Set "is_hidden": true ONLY for flat/hidden/concealed beams (HB, FB, RFB, CB) whose depth equals the slab thickness.
+- Set "is_hidden": true ONLY for flat/hidden/concealed beams (HB, FB, RFB, HFB) whose depth equals the slab thickness — NEVER mark dropped Cantilever/Concrete Beams (CB) as hidden unless depth <= slab thickness.
 Extract (ALL in METRES):
 - "slab_area": net suspended slab area (m²)
 - "slab_thickness": slab thickness (m, e.g. 0.25)
 - "beams": list EVERY suspended beam mark on THIS floor only:
-    {"mark":"B1","width":<m>,"depth":<total_structural_depth_m>,"length":<total run length of that mark in m (or single span if count>1)>,"count":<1 if length is total run, else count of identical spans>,"is_hidden":false}
+    {"mark":"B1","width":<m>,"depth":<total_structural_depth_m>,"length":<total run length of ALL spans of that mark in m>,"count":1,"is_hidden":false}
 Return ONLY this JSON:
 {"slab_area":null,"slab_thickness":0.25,
- "beams":[{"mark":"B1","width":0.20,"depth":0.60,"length":12.0,"count":1,"is_hidden":false}],
+ "beams":[{"mark":"B1","width":0.20,"depth":0.60,"length":18.0,"count":1,"is_hidden":false}],
  "confidence":"high|medium|low","notes":""}"""
 
 ROOF_SLAB_PROMPT = """You are reading a ROOF SLAB / BEAM framing plan + schedule of a UAE villa.
@@ -614,12 +615,12 @@ async def _ask_ai_with_retry(
             print(f"Cache read error: {cache_ex}")
             
     import random
-    from utils.key_manager import is_zero_quota_error, build_thinking_config
+    from utils.key_manager import is_zero_quota_error, is_daily_quota_error, build_thinking_config
 
     last_err = ""
     key_count = max(1, mgr.key_count())
     max_attempts = min(18, max(10, key_count))
-    max_zero_quota_skips = max(24, key_count * 3)
+    max_zero_quota_skips = max(60, key_count * 7)
     cooldown_waits = 0
     consecutive_failures = 0
     zero_quota_skips = 0
@@ -716,6 +717,7 @@ async def _ask_ai_with_retry(
             is_bad_request = "400" in low_err or "invalid_argument" in low_err
             is_not_found = "404" in low_err or "no longer available" in low_err or "not found" in low_err
             is_zero_quota = is_zero_quota_error(last_err)
+            is_daily_quota = is_daily_quota_error(last_err)
             is_overloaded = any(code in low_err for code in ("503", "unavailable", "high demand", "overloaded"))
             is_transient = is_overloaded or any(code in low_err for code in ("429", "resource_exhausted", "quota"))
 
@@ -739,13 +741,33 @@ async def _ask_ai_with_retry(
                 zero_quota_skips += 1
                 continue
 
+            # Daily-quota (PerDay) 429: permanently retire THIS (key, model) for today and
+            # rotate immediately to the next healthy strong model WITHOUT incrementing consecutive_failures!
+            if is_daily_quota:
+                try:
+                    mgr.mark_rate_limited(current_key, current_model, err_text=last_err)
+                except TypeError:
+                    mgr.mark_rate_limited(current_key, current_model)
+                zero_quota_skips += 1
+                continue
+
+            # 503 overloaded: immediately cool down THIS model for 180s and rotate to the next
+            # healthy strong model WITHOUT sleep stalls or aborting the sheet!
+            if is_overloaded:
+                try:
+                    mgr.mark_rate_limited(current_key, current_model, err_text=last_err)
+                except TypeError:
+                    mgr.mark_rate_limited(current_key, current_model)
+                if hasattr(mgr, "mark_model_overloaded"):
+                    mgr.mark_model_overloaded(current_model, cooldown_seconds=180)
+                zero_quota_skips += 1
+                continue
+
             if is_transient:
                 try:
                     mgr.mark_rate_limited(current_key, current_model, err_text=last_err)
                 except TypeError:
                     mgr.mark_rate_limited(current_key, current_model)
-                if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
-                    mgr.mark_model_overloaded(current_model)
             consecutive_failures += 1
             
             if not is_transient:
@@ -889,9 +911,14 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
         # Deterministically compute sub-grade depths from any printed FFL/NGL/Tie-Beam/Footing/PCC levels
         from workflow.structural_extractors import compute_subgrade_depths_from_levels
         _sub_depths = compute_subgrade_depths_from_levels(data)
+        _derived_keys = set(_sub_depths.get("_derived_from_levels") or ())
         for _dk, _dv in _sub_depths.items():
-            if data.get(_dk) is None:
+            if _dk.startswith("_"):
+                continue
+            if data.get(_dk) is None or (_dk in _derived_keys and abs(float(data.get(_dk) or 0) - 1.0) < 0.01):
                 data[_dk] = _dv
+        if _sub_depths.get("_subgrade_derivation_log"):
+            print(f"  [Sub-Grade Derived foundations] {_sub_depths['_subgrade_derivation_log']}")
         # Deterministic regex backup for founding/excavation depth printed on foundation sheets/sections
         if not data.get("excavation_depth") and page_texts:
             _exc_m = re.search(
@@ -1085,6 +1112,7 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                     mgr,
                     extra_images=table_crops,
                     force_reextract=force_reextract,
+                    drawing_type=drawing_type,
                 )
             )
             if isinstance(data, dict) and "_error" in data:
@@ -1323,9 +1351,9 @@ Return ONLY this JSON structure (null for not found):
     last_err = ""
     key_count = max(1, mgr.key_count())
     import random, time
-    from utils.key_manager import is_zero_quota_error, build_thinking_config
+    from utils.key_manager import is_zero_quota_error, is_daily_quota_error, build_thinking_config
     max_attempts = min(18, max(10, key_count))
-    max_zero_quota_skips = max(24, key_count * 3)
+    max_zero_quota_skips = max(60, key_count * 7)
     cooldown_waits = 0
     consecutive_failures = 0
     zero_quota_skips = 0
@@ -1488,6 +1516,7 @@ Return ONLY this JSON structure (null for not found):
             is_bad_request = "400" in low_err or "invalid_argument" in low_err
             is_not_found = "404" in low_err or "no longer available" in low_err or "not found" in low_err
             is_zero_quota = is_zero_quota_error(last_err)
+            is_daily_quota = is_daily_quota_error(last_err)
             is_overloaded = any(code in low_err for code in ("503", "unavailable", "high demand", "overloaded"))
             is_transient = is_overloaded or any(code in low_err for code in ("429", "resource_exhausted", "quota"))
 
@@ -1511,13 +1540,33 @@ Return ONLY this JSON structure (null for not found):
                 zero_quota_skips += 1
                 continue
 
+            # Daily-quota (PerDay) 429: permanently retire THIS (key, model) for today and
+            # rotate immediately to the next healthy strong model WITHOUT incrementing consecutive_failures!
+            if is_daily_quota:
+                try:
+                    mgr.mark_rate_limited(current_key, current_model, err_text=last_err)
+                except TypeError:
+                    mgr.mark_rate_limited(current_key, current_model)
+                zero_quota_skips += 1
+                continue
+
+            # 503 overloaded: immediately cool down THIS model for 180s and rotate to the next
+            # healthy strong model WITHOUT sleep stalls or aborting the sheet!
+            if is_overloaded:
+                try:
+                    mgr.mark_rate_limited(current_key, current_model, err_text=last_err)
+                except TypeError:
+                    mgr.mark_rate_limited(current_key, current_model)
+                if hasattr(mgr, "mark_model_overloaded"):
+                    mgr.mark_model_overloaded(current_model, cooldown_seconds=180)
+                zero_quota_skips += 1
+                continue
+
             if is_transient:
                 try:
                     mgr.mark_rate_limited(current_key, current_model, err_text=last_err)
                 except TypeError:
                     mgr.mark_rate_limited(current_key, current_model)
-                if is_overloaded and hasattr(mgr, "mark_model_overloaded"):
-                    mgr.mark_model_overloaded(current_model)
             consecutive_failures += 1
             
             if not is_transient:

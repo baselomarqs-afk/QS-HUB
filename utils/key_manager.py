@@ -246,16 +246,13 @@ class KeyManager:
             else:
                 self._model_succeeded_keys.setdefault(model, set()).add("_any_")
 
-    def mark_model_overloaded(self, model: str, cooldown_seconds: int = 120):
-        """Track consecutive 503/overloaded responses for a model; after 2 in a row,
-        temporarily cool down the entire model for 120s so traffic immediately routes
-        to healthy strong models (gemini-2.5-flash, gemini-3-flash-preview) instead of stalling."""
+    def mark_model_overloaded(self, model: str, cooldown_seconds: int = 180):
+        """Immediately cool down an overloaded (503) model for 180s on the 1st consecutive 503
+        so traffic switches straight to healthy strong models (gemini-2.5-flash, gemini-3-flash-preview)
+        with zero sleep stalls."""
         with self._lock:
-            streak = self._model_503_streak.get(model, 0) + 1
-            self._model_503_streak[model] = streak
-            if streak >= 2:
-                self._model_cooldown_until[model] = time.time() + cooldown_seconds
-                self._model_503_streak[model] = 0
+            self._model_cooldown_until[model] = time.time() + cooldown_seconds
+            self._model_503_streak[model] = 0
 
     def mark_rate_limited(self, key: str, model: str, err_text: str = ""):
         """استدعِ هذا عند استقبال 429 أو 503.

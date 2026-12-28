@@ -714,22 +714,27 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             _release_memory()
 
         _computed_sub = compute_subgrade_depths_from_levels(_combined_levels)
+        _derived_sub_keys = set(_computed_sub.get("_derived_from_levels") or ())
         if _computed_sub.get("_subgrade_derivation_log"):
             print(f"[Sub-Grade Derived] sources={_level_source_sheets} | {_computed_sub['_subgrade_derivation_log']}")
         if _target_rk and _target_rk in results and isinstance(results[_target_rk], dict):
             for _sk in ("excavation_depth", "neck_column_height", "solid_block_height"):
-                if _computed_sub.get(_sk) is not None and not results[_target_rk].get(_sk):
+                _cur_sv = results[_target_rk].get(_sk)
+                # Always let real level-derived depths override missing OR weak generic 1.0 values (Project 3 bug!)
+                if _computed_sub.get(_sk) is not None and (not _cur_sv or (_sk in _derived_sub_keys and abs(float(_cur_sv) - 1.0) < 0.01)):
                     results[_target_rk][_sk] = _computed_sub[_sk]
             if _computed_sub.get("_subgrade_derivation_log"):
                 results[_target_rk]["_subgrade_derivation_log"] = _computed_sub["_subgrade_derivation_log"]
     else:
         _computed_sub = compute_subgrade_depths_from_levels(_combined_levels)
+        _derived_sub_keys = set(_computed_sub.get("_derived_from_levels") or ())
         if _computed_sub.get("_subgrade_derivation_log"):
             print(f"[Sub-Grade Derived] sources={_level_source_sheets} | {_computed_sub['_subgrade_derivation_log']}")
         for _rv in results.values():
             if isinstance(_rv, dict) and _rv.get("_ok") and (_rv.get("drawing_type") or _rv.get("detected_type")) == "foundations":
                 for _sk in ("excavation_depth", "neck_column_height", "solid_block_height"):
-                    if _computed_sub.get(_sk) is not None and not _rv.get(_sk):
+                    _cur_sv = _rv.get(_sk)
+                    if _computed_sub.get(_sk) is not None and (not _cur_sv or (_sk in _derived_sub_keys and abs(float(_cur_sv) - 1.0) < 0.01)):
                         _rv[_sk] = _computed_sub[_sk]
                 if _computed_sub.get("_subgrade_derivation_log"):
                     _rv["_subgrade_derivation_log"] = _computed_sub["_subgrade_derivation_log"]

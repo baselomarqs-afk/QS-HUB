@@ -376,11 +376,9 @@ def test_503_fast_cooldown_and_local_daily_cap_sets_permanent_true():
     m0 = STRONG_MODELS[0]
     m1 = STRONG_MODELS[1]
 
-    # 2 consecutive 503s immediately cool down m0 for 120s
+    # 1st 503 immediately cools down m0 for 180s -> routes straight to m1
     km.mark_model_overloaded(m0)
-    assert km._model_cooldown_until.get(m0, 0) <= time.time()
-    km.mark_model_overloaded(m0)
-    assert km._model_cooldown_until.get(m0, 0) > time.time() + 100
+    assert km._model_cooldown_until.get(m0, 0) > time.time() + 150
     _k, next_m = km.get_key_and_model(tier="strong")
     assert next_m == m1
 
@@ -461,5 +459,137 @@ def test_beam_tb_exclusion_hidden_beam_exclusion_and_drop_depth_no_double_counti
     assert "TB1" not in marks and "GB-2" not in marks and "HB1" not in marks
     assert marks["B-01"]["depth_m"] == 0.35
     assert marks["DB2"]["depth_m"] == 0.45
+
+
+def test_429_daily_quota_skips_never_abort_sheet_and_cb_dropped_beam_preserved():
+    """Fixes #1 & #4: 10+ consecutive PerDay 429 skips across keys NEVER increment consecutive_failures
+    or abort a sheet; CB (Cantilever/Concrete Beam) is NOT treated as hidden when depth > slab_thickness."""
+    from unittest.mock import MagicMock, patch
+    import workflow.step3_extract as s3
+    from utils.key_manager import KeyManager
+    from engine.project_boq_bridge import is_hidden_beam_mark, _slab_beams
+
+    # 1. 12 consecutive PerDay 429s across all 10 keys on model 0 & 2 keys on model 1 -> MUST NOT abort!
+    mgr = KeyManager([f"key_{i}" for i in range(10)])
+    call_idx = {"n": 0}
+
+    class _FakeModels:
+        def generate_content(self, model, contents, config=None):
+            call_idx["n"] += 1
+            if call_idx["n"] <= 12:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED: GenerateRequestsPerDayPerProjectPerModel-FreeTier exceeded")
+            resp = MagicMock()
+            resp.text = '{"footings":[{"mark":"F1","width":2.0,"length":2.0,"depth":0.5,"count":10}]}'
+            return resp
+
+    fake_client = MagicMock()
+    fake_client.models = _FakeModels()
+    with patch("google.genai.Client", return_value=fake_client):
+        raw = asyncio.run(s3._ask_ai_with_retry(b"\xff\xd8\xff\xe0img", "extract footings", mgr, force_reextract=True))
+    parsed = json.loads(raw)
+    assert "_error" not in parsed
+    assert len(parsed["footings"]) == 1
+    assert call_idx["n"] == 13
+
+    # 2. CB is NOT classified as hidden by prefix alone; only when depth <= slab_thickness!
+    assert is_hidden_beam_mark("CB1") is False
+    assert is_hidden_beam_mark("HB1") is True
+    proj = {
+        "schedules": {
+            "slab_1st": {
+                "slab_thickness_mm": 250.0,
+                "beams": [
+                    {"mark": "CB1", "width": 0.25, "depth": 0.60, "length": 16.0, "count": 1},  # dropped CB -> KEEP (0.35m)
+                    {"mark": "CB2", "width": 0.40, "depth": 0.25, "length": 10.0, "count": 1},  # flat CB <= 0.25 -> SKIP
+                ],
+            }
+        }
+    }
+    beams, _ = _slab_beams(proj, "slab_1f", 200.0, slab_thk_m=0.25)
+    assert len(beams) == 1
+    assert beams[0]["mark"] == "CB1"
+    assert beams[0]["depth_m"] == 0.35
+
+
+def test_explicit_interlock_priority_outer_roof_guard_internal_10cm_and_get_review_route(monkeypatch):
+    """Fixes #3, #5, #6: explicit interlock_area_m2 honoured without touching item_calculator.py,
+    Outer Roof Guard fixes 24.36m stairhead stub, internal 10cm maps end-to-end, and GET /review returns 200."""
+    import pandas as pd
+    from api.routers import data_review
+    from engine.project_boq_bridge import compute_all_quantities
+
+    state = {
+        "num_floors": 2,
+        "extraction_results": {
+            "arch_p1_gf": {
+                "_ok": True,
+                "drawing_type": "ground_floor_plan",
+                "total_floor_area": 180.0,
+                "ext_perimeter": 56.0,
+                "int_walls_20cm_m": 45.0,
+                "int_walls_10cm_m": 18.5,
+            },
+            "arch_p2_roof": {
+                "_ok": True,
+                "drawing_type": "roof_floor_plan",
+                "roof_perimeter": 24.36,  # T8 stairhead stub bug!
+                "total_floor_area": 22.0,
+            },
+            "str_p1_roof": {
+                "_ok": True,
+                "drawing_type": "roof_slab",
+                "slab_area": 175.0,
+                "slab_thickness": 0.25,
+            },
+            "arch_p3_site": {
+                "_ok": True,
+                "drawing_type": "setting_out",
+                "plot_length_m": 25.23,
+                "plot_width_m": 30.0,
+                "interlock_area_m2": 287.22,
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(state)
+    cad = state["confirmed_auto_data"]
+
+    # Outer Roof Guard healed 24.36m stairhead stub -> 56.0m full perimeter
+    assert cad["roof_perimeter"] == 56.0
+    # Explicit interlock_area_m2 captured & plot_area derived from plot_length * plot_width
+    assert cad["interlock_area_m2"] == 287.22
+    assert cad["plot_area"] == round(25.23 * 30.0, 2)
+    # 10cm internal partition walls preserved end-to-end
+    assert cad["int_walls_10cm_m"] == 18.5
+    assert cad["walls"]["gf"]["internal_10cm_m"] == 18.5
+
+    res, _ = compute_all_quantities({
+        "structural_levels": 2,
+        "plot_area": cad["plot_area"],
+        "interlock_area_m2": cad["interlock_area_m2"],
+        "gf_area": cad["gf_area"],
+        "ext_perimeter": cad["ext_perimeter"],
+        "roof_perimeter": cad["roof_perimeter"],
+        "roof_slab_area": cad["roof_slab_area"],
+        "floors": cad["floors"],
+        "walls": cad["walls"],
+        "schedules": cad["schedules"],
+        "openings": cad["openings"],
+    })
+    assert res["interlock_paving"] == 287.22
+    assert res["internal_block_10_gf"] == round(18.5 * 4.0, 2)
+
+    # GET /api/workflow/review returns 200 with needs_confirmation & field_meta
+    monkeypatch.setattr(
+        data_review,
+        "safe_query",
+        lambda q, params=(): pd.DataFrame([{"current_step": 4, "state_data": json.dumps(state)}]),
+    )
+    rev = asyncio.run(data_review.get_review_data(project_id=77, current_user={"id": 1}))
+    assert rev["project_id"] == 77
+    assert "confirmed_auto_data" in rev
+    assert "field_meta" in rev
+    assert "excavation_depth" in rev["needs_confirmation"]
+
 
 
