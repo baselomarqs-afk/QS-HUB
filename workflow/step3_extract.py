@@ -632,7 +632,7 @@ async def _ask_ai_with_retry(
     zero_quota_skips = 0
     transient_hits = 0
     strong_wait_total = 0.0
-    max_strong_wait_s = 16.0
+    max_strong_wait_s = 32.0
     allow_lite_fallback = (tier != "quantity")
     mime_type = _detect_image_mime(img_bytes)
     prompt_with_crops = full_prompt
@@ -653,7 +653,8 @@ async def _ask_ai_with_retry(
                 print(f"[KeyTier] Strong models cooling down — waiting {wait_s:.1f}s ({strong_wait_total:.1f}/{max_strong_wait_s:.0f}s) before lite fallback...")
                 await asyncio.sleep(wait_s)
                 continue
-            # Strong models permanently exhausted or still cooling after cap -> allow graceful lite fallback (flagged!)
+            # Strong models permanently exhausted or still cooling after cap -> allow graceful lite fallback (flagged & logged!)
+            print(f"[KeyTier] Exhausted strong retry budget ({strong_wait_total:.1f}s) — allowing lite fallback (flagged low_confidence_model).")
             allow_lite_fallback = True
             continue
         if not current_key or current_key == "NO_API_KEY_FOUND":
@@ -695,6 +696,9 @@ async def _ask_ai_with_retry(
                     mgr.mark_success(current_model)
             raw = re.sub(r"```json|```", "", resp.text).strip()
             raw = _tag_model_metadata(raw, current_model, tier)
+            from utils.key_manager import is_lite_model as _is_lite_m
+            if tier == "quantity" and _is_lite_m(current_model):
+                print(f"[KeyTier] Quantity extraction sheet read by LITE model={current_model} (flagged low_confidence_model)")
             
             # Save to Cache
             try:

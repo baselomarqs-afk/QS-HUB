@@ -1105,6 +1105,132 @@ def test_8_root_causes_walls_plumbing_subgrade_compound_2f_stack_1f_and_classifi
     assert s1_res["detected_type"] == "slab_1st"
 
 
+def test_followup_subgrade_tof_lossless_10cm_compound_roof_perim_1f_and_neck_tb():
+    """Verify the 6 surgical follow-up fixes:
+    1. T.O.F excavation depth derivation + neck_column_height from (FFL - tb_depth) - TopFtg (preserving plinth rise).
+    2. Lossless 10cm wall merge: max across same-floor pages + residual internal_total - internal_20cm + top-level surplus distribution.
+    3. Compound wall upper validation capping doubled values (> 2*(L+W)*1.05) down to 2*(L+W) - gate_w.
+    4. Roof perimeter upper guard capping doubled roof perimeter (> 1.65 * ext_perimeter) back to ext_perimeter.
+    5. Partial 1F (< 50% of gf_area) replaced by real slab_1st area (NEVER copying gf_area).
+    6. Title-block 'FOOTING TO TIE BEAM' / 'SUBSTRUCTURE COLUMNS' -> neck_columns."""
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.project_boq_bridge import build_inputs
+    from workflow.structural_extractors import compute_subgrade_depths_from_levels
+
+    # 1. T.O.F = -0.90, NGL = 0.00, ftg_thk = 0.50, pcc = 0.10 -> exc = 0.90 + 0.50 + 0.10 = 1.50m
+    #    FFL = +0.60, tb_depth = 0.60, TopFtg = -0.90 -> neck = (0.60 - 0.60) - (-0.90) = 0.90m
+    sub = compute_subgrade_depths_from_levels({
+        "ngl_m": 0.00,
+        "ffl_m": 0.60,
+        "top_of_footing_m": -0.90,
+        "footing_thickness_m": 0.50,
+        "pcc_thickness_m": 0.10,
+        "tb_depth": 0.60,
+    })
+    assert sub["excavation_depth"] == 1.50
+    assert sub["neck_column_height"] == 0.90
+    assert "TOF" in sub["_subgrade_derivation_log"]
+
+    # 2, 3, 4, 5. Lossless 10cm merge across multi-page GF + surplus distribution + compound cap + roof_perim cap + 1F < 50% -> slab_1st
+    st = {
+        "extraction_results": {
+            "arch_p1_gf_a": {
+                "_ok": True,
+                "drawing_type": "ground_floor_plan",
+                "total_floor_area": 240.0,
+                "ext_perimeter": 64.0,
+                "int_walls_length": 60.0,
+                "int_walls_20cm_m": 45.0,
+                "int_walls_10cm_m": 6.0,  # Smaller first read
+            },
+            "arch_p2_gf_b": {
+                "_ok": True,
+                "drawing_type": "ground_floor_plan",
+                "total_floor_area": 240.0,
+                "ext_perimeter": 64.0,
+                "int_walls_length": 60.0,
+                "int_walls_20cm_m": 45.0,
+                "int_walls_10cm_m": 15.0,  # Larger second read -> MUST win via max!
+            },
+            "arch_p3_1f": {
+                "_ok": True,
+                "drawing_type": "first_floor_plan",
+                "total_floor_area": 85.0,  # Partial read (< 50% of 240 m²)!
+                "ext_perimeter": 54.0,
+                "int_walls_length": 50.0,
+                "int_walls_20cm_m": 38.0,
+                "int_walls_10cm_m": 0.0,  # Residual 50 - 38 = 12m must populate 1f internal_10cm_m!
+            },
+            "str_p1_slab1": {
+                "_ok": True,
+                "drawing_type": "slab_1st",
+                "slab_area": 205.0,  # Real structural 1F slab area (distinct from GF 240 m²)
+                "slab_thickness": 0.25,
+            },
+            "arch_p4_roof": {
+                "_ok": True,
+                "drawing_type": "roof_floor_plan",
+                "total_floor_area": 190.0,
+                "roof_perimeter": 128.0,  # Doubled roof perimeter (> 1.65 * 64 = 105.6) -> capped to 64.0!
+            },
+            "arch_p5_site": {
+                "_ok": True,
+                "drawing_type": "setting_out",
+                "plot_length_m": 30.0,
+                "plot_width_m": 20.0,
+                "plot_area": 600.0,
+                "gate_opening_width_m": 4.5,
+                "compound_length": 195.0,  # Doubled compound length (> 2*(30+20)*1.05 = 105) -> capped to 95.5!
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(st)
+    cad = st["confirmed_auto_data"]
+
+    # Lossless 10cm: GF kept max 15.0, 1F recovered residual 12.0
+    assert cad["walls"]["gf"]["internal_10cm_m"] == 15.0
+    assert cad["walls"]["1f"]["internal_10cm_m"] == 12.0
+
+    # Partial 1F (85 < 50% of 240) replaced by real slab_1st (205.0), NEVER copied from GF (240.0)
+    assert cad["floors"]["1f"]["area"] == 205.0
+    assert cad["floors"]["1f"]["area"] != cad["gf_area"]
+
+    # Doubled roof_perimeter (128 > 1.65*64) capped to ext_perimeter (64.0) with Step 4 warning
+    assert cad["roof_perimeter"] == 64.0
+    assert "roof_perimeter" in cad["field_warnings"]
+
+    # Doubled compound_length (195 > 105) capped to plot_perim - gate_w = 100 - 4.5 = 95.5 with Step 4 warning
+    assert cad["compound_length"] == 95.5
+    assert "compound_length" in cad["field_warnings"]
+
+    # Bridge also enforces 1F < 50% -> slab_1st area
+    _, floors_b, _ = build_inputs({
+        "structural_levels": 2,
+        "gf_area": 240.0,
+        "floors": {"gf": {"area": 240.0}, "1f": {"area": 90.0}},
+        "schedules": {"slab_1st": {"slab_area": 205.0, "slab_thickness": 0.25}},
+    })
+    assert floors_b["1f"]["floor_area"] == 205.0
+    assert floors_b["1f"]["slab_area"] == 205.0
+
+    # 6. Title-block neck_columns disambiguation beats generic column_layout
+    neck_res = _classify_single(
+        "COLUMN LAYOUT C1 C2 C3\nFOOTING F1 F2",
+        "structural",
+        title_block_text="DRAWING TITLE: FOOTING TO TIE BEAM COLUMNS LAYOUT\nSHEET: S-02",
+    )
+    assert neck_res["detected_type"] == "neck_columns"
+
+    sub_col_res = _classify_single(
+        "COLUMN SCHEDULE C1 200x500",
+        "structural",
+        title_block_text="DRAWING TITLE: SUBSTRUCTURE COLUMNS LAYOUT\nSHEET: S-02A",
+    )
+    assert sub_col_res["detected_type"] == "neck_columns"
+
+
+
 
 
 

@@ -866,11 +866,12 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                 f"footprint) - adjusted to {area} m2; confirm in review."
             )
 
-        # Lower bound: ONLY replace when floor/slab area is truly missing (<= 0) or broken (< 25% of footprint
-        # AND NOT a deliberate small roof/stairhead room) — prefer real structural slab area over gf_area!
-        if fk != "gf" and not f.get("is_stair_room") and _footprint > 0 and 0 <= area < _footprint * 0.25:
+        # Lower bound: if 1F area is partial (< 50% of GF) or missing (<= 0), prefer real structural
+        # slab_1st / slab_2nd area (NEVER copy gf_area when structural slab area exists!).
+        _min_floor_frac = 0.50 if fk == "1f" else 0.25
+        if fk != "gf" and not f.get("is_stair_room") and _footprint > 0 and 0 <= area < _footprint * _min_floor_frac:
             _a = area
-            if _sched_slab_area >= _footprint * 0.25 and _sched_slab_area <= _floor_upper:
+            if _sched_slab_area >= _footprint * _min_floor_frac and _sched_slab_area <= _floor_upper:
                 area = round(_sched_slab_area, 2)
             elif area <= 0.0:
                 area = round(_footprint * 0.95, 2)

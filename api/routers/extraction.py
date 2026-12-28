@@ -829,33 +829,40 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             for w in _cur_wins_list
             if (w.get("mark") and (float(w.get("width_m") or 0) <= 0 or float(w.get("height_m") or 0) <= 0))
         ]
-        _win_prio = ("schedules", "window_schedule", "arch_windows", "unknown", "elevations", "ground_floor_plan", "first_floor_plan", "second_floor_plan")
-        # Include ANY architectural sheet (including `unknown` detail sheets!) whose PDF text contains
-        # window marks (`W1`, `W2`, `CW1`, `DW1`, `WINDOW`, `ALUMINIUM`) so window elevation/detail sheets
-        # are NEVER excluded from W×H size recovery!
+        # Include ANY architectural sheet (schedules -> elevations -> sections -> unknown window detail sheets -> floor plans)
+        # NEVER let `unknown` pages crowd out schedules/elevations/sections!
         _win_token_re = re.compile(r"\b(?:W[\-\s]?0*[1-9]\d?|CW[\-\s]?0*[1-9]\d?|DW[\-\s]?0*[1-9]\d?|SW[\-\s]?0*[1-9]\d?|WINDOW|ALUMINI?UM|GLAZING)\b", re.IGNORECASE)
-        _win_cands = []
+        _primary_win_prio = ("schedules", "window_schedule", "arch_windows", "elevations", "sections", "ground_floor_plan", "first_floor_plan", "second_floor_plan")
+        _primary_cands = []
+        _unknown_cands = []
         _seen_w_idx = set()
         for p in list(ready) + [cp for cp in classified if cp.get("pdf") == "architectural" and cp.get("detected_type") == "unknown"]:
             if p.get("pdf") != "architectural":
                 continue
             dt_w = p.get("detected_type") or "unknown"
             w_idx_c = int(p.get("page_index", 0))
-            if w_idx_c in _seen_w_idx or dt_w not in _win_prio:
+            if w_idx_c in _seen_w_idx:
                 continue
-            if dt_w == "unknown":
+            if dt_w in _primary_win_prio:
+                _seen_w_idx.add(w_idx_c)
+                _primary_cands.append(p)
+            elif dt_w == "unknown":
                 w_pdf_u, w_ii_u = _resolve_pdf_page("arch", w_idx_c)
                 txt_u = _read_full_pdf_page_text(w_pdf_u, w_ii_u, arch_texts[w_idx_c] if w_idx_c < len(arch_texts) else "")
-                if not txt_u or not _win_token_re.search(txt_u):
-                    continue
-            _seen_w_idx.add(w_idx_c)
-            _win_cands.append(p)
-        _win_cands.sort(key=lambda p: (_win_prio.index(p.get("detected_type") or "unknown"), int(p.get("page_index", 0))))
+                if txt_u and _win_token_re.search(txt_u):
+                    _seen_w_idx.add(w_idx_c)
+                    _unknown_cands.append(p)
+        _primary_cands.sort(key=lambda p: (_primary_win_prio.index(p.get("detected_type")), int(p.get("page_index", 0))))
+        _unknown_cands.sort(key=lambda p: int(p.get("page_index", 0)))
+        # Interleave: schedules first, then up to 2 unknown window-detail sheets, then elevations/sections/plans (up to 5 total!)
+        _sched_only = [p for p in _primary_cands if p.get("detected_type") in ("schedules", "window_schedule", "arch_windows")]
+        _non_sched = [p for p in _primary_cands if p not in _sched_only]
+        _win_cands = _sched_only + _unknown_cands[:2] + _non_sched
         _recovered_sizes: dict[str, tuple[float, float]] = {}
         _cand_texts: dict[int, str] = {}
 
         # Step A: Zero-latency deterministic PDF text/vector scan across ALL candidate sheets FIRST!
-        _emit(86, "Scanning schedules, elevations & plans for printed window sizes...")
+        _emit(86, "Scanning schedules, details, elevations & sections for printed window sizes...")
         for wp in _win_cands:
             w_idx = int(wp.get("page_index", 0))
             w_pdf, w_iidx = _resolve_pdf_page("arch", w_idx)
@@ -866,23 +873,23 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                     _recovered_sizes[mk_r] = sz_r
             _release_memory()
 
-        # Step B: Only spend Vision budget if marks are still missing after zero-latency text scan.
-        # Generous 110s total budget (~42s per sheet, up to 3 sheets) with live heartbeats per sheet!
+        # Step B: Vision recovery over up to 5 sheets (NEVER stops after `unknown` before checking elevations/sections!)
         _still_missing = [m for m in _missing_win_marks if m not in _recovered_sizes] if _missing_win_marks else ([] if _recovered_sizes else _missing_win_marks)
         if _still_missing or not _recovered_sizes:
-            _win_deadline = _t_win.monotonic() + 110.0
-            for wi, wp in enumerate(_win_cands[:3], start=1):
+            _win_deadline = _t_win.monotonic() + 120.0
+            _max_vis_sheets = min(5, len(_win_cands))
+            for wi, wp in enumerate(_win_cands[:_max_vis_sheets], start=1):
                 if _t_win.monotonic() >= _win_deadline:
                     break
                 w_idx = int(wp.get("page_index", 0))
                 w_img = os.path.join(project_cache, f"arch_page_{w_idx}.jpg")
                 w_pdf, w_iidx = _resolve_pdf_page("arch", w_idx)
                 w_txt = _cand_texts.get(w_idx, "")
-                per_sheet_budget = min(44.0, max(12.0, _win_deadline - _t_win.monotonic()))
-                _emit(87, f"Recovering window W×H dimensions ({wi}/{min(3, len(_win_cands))}: {wp['detected_type']})...")
+                per_sheet_budget = min(40.0, max(12.0, _win_deadline - _t_win.monotonic()))
+                _emit(87, f"Recovering window W×H dimensions ({wi}/{_max_vis_sheets}: {wp.get('detected_type')})...")
                 got_w = _run_bounded(
-                    f"win_size_recovery_{wp['detected_type']}",
-                    lambda _img=w_img, _pdf=w_pdf, _ii=w_iidx, _dt=wp["detected_type"], _tx=w_txt: extract_window_sizes_targeted(
+                    f"win_size_recovery_{wp.get('detected_type')}",
+                    lambda _img=w_img, _pdf=w_pdf, _ii=w_iidx, _dt=wp.get("detected_type") or "unknown", _tx=w_txt: extract_window_sizes_targeted(
                         _img, _pdf, _ii, _dt, _still_missing or _missing_win_marks, _tx
                     ),
                     timeout_s=per_sheet_budget,
@@ -941,6 +948,18 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
         if afl.get("should_rezoom") and afl.get("drawing_type"):
             retry_map.setdefault(afl["drawing_type"], []).append(afl["reason"])
 
+    # Fix #1: If excavation_depth is still null/missing after initial extraction + regex,
+    # enqueue a focused re-read of the foundations/sections sheet before returning null!
+    if confirmed.get("excavation_depth") is None or float(confirmed.get("excavation_depth") or 0) <= 0:
+        _sub_retry_msg = (
+            "excavation_depth was not extracted on the first pass — inspect the typical footing / "
+            "foundation section detail & notes carefully for founding level, B.O.PCC, B.O.F, T.O.F, NGL, and FFL."
+        )
+        for _sdt in ("foundations", "sections"):
+            if any(p.get("detected_type") == _sdt for p in ready):
+                retry_map.setdefault(_sdt, []).append(_sub_retry_msg)
+                break
+
     if retry_map:
         import time as _t_mod
         _emit(88, "Running Targeted Re-Zoom Retry on flagged sheets...")
@@ -951,13 +970,13 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             if dtype in retry_map and dtype not in seen_retry_types:
                 seen_retry_types.add(dtype)
                 retry_args.append((p, retry_map[dtype]))
-                if len(retry_args) >= 2:
+                if len(retry_args) >= 3:
                     break
 
         if retry_args:
             retry_count = 0
             total_retries = len(retry_args)
-            t_rezoom_deadline = _t_mod.monotonic() + 95.0
+            t_rezoom_deadline = _t_mod.monotonic() + 120.0
             for r_arg in retry_args:
                 if _t_mod.monotonic() >= t_rezoom_deadline:
                     break

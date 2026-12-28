@@ -387,9 +387,9 @@ def _classify_structural(raw_text: str, clean_text: str, title_block_text: str |
         if _match_str(r"\b(?:STAIR\s*CASE|STAIRS?\s+(?:DET(?:AILS?|IALS?)|LAYOUT|SECTION|PLAN|RFT|REINFORCEMENT)|STAIR\s+(?:SECTION|DET(?:AILS?|IALS?)|LAYOUT|PLAN|FLIGHT|WAIST))\b") and not _match_str(r"\b(?:SLAB|FOOTING|FOUNDATION|TIE\s+BEAM)\b"):
             return {"detected_type": "staircase", "confidence": "high", "items": PAGE_ITEMS_MAP["staircase"]["extract_items"]}
         # 2. Title-block Column Level Disambiguation (neck / ground / 1f / 2f / roof / schedule)
-        _tb_col = _match_str(r"\b(?:COLUMN\s+AXIS\s+LAYOUT|COLUMNS?\s+(?:LAYOUT|LOCATION|PLAN|SCHEDULE|DETAIL(?:S)?)|(?:GROUND|1ST|FIRST|2ND|SECOND|ROOF|NECK)\s+(?:FLOOR\s+)?COLUMNS?|COL\.?\s*SCH\.?|UP\s*TO\s+TIE\s+BEAM|FOUNDATION\s+TO\s+TIE\s+BEAM)\b")
+        _tb_col = _match_str(r"\b(?:COLUMN\s+AXIS\s+LAYOUT|COLUMNS?\s+(?:LAYOUT|LOCATION|PLAN|SCHEDULE|DETAIL(?:S)?)|(?:GROUND|1ST|FIRST|2ND|SECOND|ROOF|NECK|SUBSTRUCTURE)\s+(?:FLOOR\s+)?COLUMNS?|COL\.?\s*SCH\.?|UP\s*TO\s+TIE\s+BEAM|FOUNDATION\s+TO\s+TIE\s+BEAM|FOOTING\s+TO\s+TIE\s+BEAM)\b")
         if _tb_col:
-            if _match_str(r"\b(?:UP\s*TO\s+TIE\s+BEAM|FOUNDATION\s+TO\s+TIE\s+BEAM|NECK\s+COL\w*)\b"):
+            if _match_str(r"\b(?:UP\s*TO\s+TIE\s+BEAM|FOUNDATION\s+TO\s+TIE\s+BEAM|FOOTING\s+TO\s+TIE\s+BEAM|NECK\s+COL\w*|SUBSTRUCTURE\s+COL\w*)\b"):
                 best_c = "neck_columns"
             elif _match_str(r"\b(?:TIE\s+BEAM\s+TO\s+(?:F\.?\s*FLOOR|FIRST|1ST)|GROUND\s+FLOOR\s+COL\w*|G\.?F\.?\s+COL\w*)\b"):
                 best_c = "ground_columns"

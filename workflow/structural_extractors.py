@@ -248,9 +248,12 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     derivation_log = []
     derived_from_levels = []
 
-    # 1. Excavation depth = abs(NGL - Bottom of PCC) OR abs(NGL - B.O.F) + pcc_thk OR printed depth
+    # 1. Excavation depth = abs(NGL - Bottom of PCC) OR abs(NGL - B.O.F) + pcc_thk
+    #    OR abs(NGL - T.O.F) + ftg_thk + pcc_thk OR printed depth
     exc_val = None
-    ref_ground = ngl if ngl is not None else (0.0 if ((bot_pcc is not None and bot_pcc < 0) or (bot_ftg is not None and bot_ftg < 0)) else None)
+    ref_ground = ngl if ngl is not None else (
+        0.0 if ((bot_pcc is not None and bot_pcc < 0) or (bot_ftg is not None and bot_ftg < 0) or (top_ftg is not None and top_ftg < 0)) else None
+    )
     if ref_ground is not None and bot_pcc is not None:
         cand = round(abs(ref_ground - bot_pcc), 2)
         if 0.6 <= cand <= 5.5:
@@ -263,6 +266,12 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
             exc_val = cand
             derived_from_levels.append("excavation_depth")
             derivation_log.append(f"excavation_depth={exc_val}m (NGL {ref_ground:+.2f} - BOF {bot_ftg:+.2f} + pcc {pcc_thk:.2f})")
+    elif ref_ground is not None and top_ftg is not None and ftg_thk is not None and 0.20 <= ftg_thk <= 1.50:
+        cand = round(abs(ref_ground - top_ftg) + ftg_thk + pcc_thk, 2)
+        if 0.6 <= cand <= 5.5:
+            exc_val = cand
+            derived_from_levels.append("excavation_depth")
+            derivation_log.append(f"excavation_depth={exc_val}m (NGL {ref_ground:+.2f} - TOF {top_ftg:+.2f} + ftg {ftg_thk:.2f} + pcc {pcc_thk:.2f})")
     if exc_val is None:
         raw_exc = _to_signed_level_m(data.get("excavation_depth"))
         if raw_exc is not None:
@@ -289,6 +298,8 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
 
     # 2. Neck column height:
     #    (a) Printed level difference: Bottom (or Top) of Tie Beam - Top of Footing
+    #        (Note: if bot_tb == 0.00 / NGL while FFL > NGL + 0.25 and top_tb wasn't explicitly below NGL,
+    #         verify against (FFL - tb_depth) - TopFtg so plinth rise isn't accidentally dropped!)
     #    (b) Explicit printed neck_column_height
     #    (c) Deterministic structural formula from real extracted depths + plinth rise:
     #        (excavation_depth + plinth_rise) - pcc_thk - footing_thickness - tb_depth
@@ -301,6 +312,13 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
             derived_from_levels.append("neck_column_height")
             lbl = "BottomTB" if bot_tb is not None else "TopTB"
             derivation_log.append(f"neck_column_height={neck_val}m ({lbl} {tb_ref:+.2f} - TopFtg {top_ftg:+.2f})")
+    elif top_ftg is not None and ffl is not None and tb_depth is not None and 0.25 <= tb_depth <= 1.20:
+        # Tie beam top sits near FFL (plinth level) -> underside of tie beam ≈ FFL - tb_depth
+        cand = round((ffl - tb_depth) - top_ftg, 2)
+        if 0.35 <= cand <= 4.0:
+            neck_val = cand
+            derived_from_levels.append("neck_column_height")
+            derivation_log.append(f"neck_column_height={neck_val}m ((FFL {ffl:+.2f} - tb {tb_depth:.2f}) - TopFtg {top_ftg:+.2f})")
     if neck_val is None:
         raw_neck = _to_signed_level_m(data.get("neck_column_height") or data.get("neck_column_height_m"))
         if raw_neck is not None:
