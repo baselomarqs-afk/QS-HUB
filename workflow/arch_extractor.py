@@ -11,6 +11,7 @@ First, identify the MAXIMUM outer bounding box of the ENTIRE villa building foot
 - "overall_width_m": The TOTAL outermost orthogonal dimension spanning the full width of the building (typically 10-25m for a UAE villa).
 - "printed_floor_area_m2": If the drawing explicitly prints a total floor area / BUA for THIS floor (in m²), enter it here, else null.
 - "balcony_terrace_area_m2": Total area (sqm) of any external balconies or terraces shown on this floor.
+- "compound_length": ONLY if a plot boundary / compound / fence wall is drawn & dimensioned around the villa on THIS ground-floor site plan (labelled BOUNDARY WALL / COMPOUND WALL / FENCE WALL — excluding existing neighbor walls), enter the total new wall length in metres, else null.
 
 Then, list EVERY SINGLE room and space shown on the plan (including ALL corridors, lobbies, halls, foyers, majlis, living, dining, bedrooms, dressing rooms, maid room, store, staircase hall, AND all wet rooms). For each room:
 - "name": The exact name of the room (e.g. "Master Bedroom", "Kitchen", "Majlis", "Hallway").
@@ -29,6 +30,7 @@ Return ONLY this JSON (no markdown):
   "overall_width_m": 0.0,
   "printed_floor_area_m2": null,
   "balcony_terrace_area_m2": 0.0,
+  "compound_length": null,
   "rooms": [
     {"name": "", "length_m": 0.0, "width_m": 0.0, "area_m2": 0.0}
   ],

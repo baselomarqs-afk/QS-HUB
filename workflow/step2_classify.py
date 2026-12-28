@@ -536,6 +536,22 @@ def _classify_structural(raw_text: str, clean_text: str) -> dict:
     return {"detected_type": "unknown", "confidence": "low", "items": []}
 
 
+def _normalize_title_block_text(text: str) -> str:
+    """Normalize CAD title-block text: collapse AutoCAD spaced/vertical single-letter titles
+    like 'S E C T I O N   A - A' or 'S\\nE\\nC\\nT\\nI\\nO\\nN' back into 'SECTION A-A'."""
+    if not text:
+        return ""
+    cleaned = _clean_text(text).upper()
+    # Collapse runs of >= 4 single uppercase letters separated by single spaces or newlines
+    # (e.g. "S E C T I O N" -> "SECTION", "E L E V A T I O N" -> "ELEVATION")
+    def _join_spaced(m: re.Match) -> str:
+        return re.sub(r"[\s]+", "", m.group(0))
+    cleaned = re.sub(r"(?<![A-Z])(?:[A-Z][ \t\r\n]){3,}[A-Z](?![A-Z])", _join_spaced, cleaned)
+    # Also normalize spaced hyphenated cut letters like "A - A" or "A  A" after SECTION/SEC.
+    cleaned = re.sub(r"\b(SECTIONS?|SEC\.?)\s+([A-Z])\s*[-–—]\s*([A-Z])\b", r"\1 \2-\3", cleaned)
+    return cleaned
+
+
 def extract_title_block_texts(pdf_path: str) -> list[str]:
     """Extract ONLY text sitting inside CAD Title Block regions (bottom 26% strip OR right 24% border)
     for every page of `pdf_path` (<1MB RAM, zero rendering). Used to distinguish true Drawing Titles
@@ -558,8 +574,8 @@ def extract_title_block_texts(pdf_path: str) -> list[str]:
                     x0, y0, x1, y1, btxt = float(blk[0]), float(blk[1]), float(blk[2]), float(blk[3]), str(blk[4] or "")
                     if not btxt.strip():
                         continue
-                    # Bottom title bar (bottom 26%) OR right-hand vertical title border (right 24%)
-                    if y1 >= (r.y0 + ph * 0.74) or x0 >= (r.x0 + pw * 0.76):
+                    # Bottom title bar (bottom 28%) OR right-hand vertical title border (right 26%)
+                    if y1 >= (r.y0 + ph * 0.72) or x0 >= (r.x0 + pw * 0.74):
                         tb_chunks.append(btxt.strip())
                 out.append("\n".join(tb_chunks))
         release_memory()
@@ -575,7 +591,7 @@ def _classify_architectural(raw_text: str, clean_text: str, title_block_text: st
         return {"detected_type": "unknown", "confidence": "high", "items": [], "reason": reason}
 
     up = clean_text.upper()
-    tb_up = _clean_text(title_block_text).upper() if title_block_text is not None else None
+    tb_up = _normalize_title_block_text(title_block_text) if title_block_text is not None else None
     room_hits = len(_ROOM_WORDS_RE.findall(up))
     mark_hits = len(_PLAN_MARK_RE.findall(up))
     level_markers = _LEVEL_MARKER_RE.findall(up)
@@ -677,17 +693,25 @@ def _classify_architectural(raw_text: str, clean_text: str, title_block_text: st
     )
 
     # When title-block text is available (all real PDFs), check `SECTION` strictly inside the
-    # Title Block first: an explicit SECTION drawing title beats incidental elevation notes in
-    # the drawing body, while in-drawing "SECTION A-A" cut bubbles on floor/site plans are ignored!
+    # Title Block first: an explicit SECTION drawing title (including spaced/rotated AutoCAD
+    # titles like "S E C T I O N A-A", "ARCHITECTURAL SECTION", or standalone "SECTION" on a
+    # DRAWING TITLE line) beats incidental elevation notes in the drawing body, while in-drawing
+    # "SECTION A-A" cut bubbles on floor/site plans are ignored!
+    _TB_EXTRA_SEC_PAT = (
+        r"(?:DRAWING\s+TITLE|SHEET\s+TITLE|TITLE)\s*[:\-]?\s*(?:ARCHITECTURAL\s+|VILLA\s+|MAIN\s+)?SECTIONS?\b|"
+        r"\b(?:ARCHITECTURAL|VILLA|MAIN|DETAILED)\s+SECTIONS?\b|"
+        r"(?:^|\n)\s*SECTIONS?\s*(?:[A-Z0-9\-\s&/]{0,12})?(?:$|\n)"
+    )
     if tb_up is not None and tb_up.strip():
-        _tb_has_sec = _has_kw(tb_up, _SEC_TITLE_PAT)
+        _tb_has_sec = _has_kw(tb_up, _SEC_TITLE_PAT) or _has_kw(tb_up, _TB_EXTRA_SEC_PAT)
         _tb_has_floor = _has_kw(tb_up, _FLOOR_TITLE_PAT)
+        _tb_has_site = _has_kw(tb_up, r"\b(?:SETTING[\s\-]+OUT|SITE\s+(?:PLAN|LAYOUT)|PLOT\s+(?:PLAN|LAYOUT)|AFFECTION\s+PLAN)\b")
         _tb_has_elev = _has_kw(
             tb_up,
             r"\b(?:ELEVATION\s+FINISHING|(?:FRONT|REAR|BACK|LEFT|RIGHT|NORTH|SOUTH|EAST|WEST)\s*(?:&\s*(?:FRONT|REAR|BACK|LEFT|RIGHT|NORTH|SOUTH|EAST|WEST)\s*)?ELEVATIONS?|"
             r"VILLA\s+ELEVATIONS?|EXTERIOR\s+ELEVATIONS?|MAIN\s+ELEVATIONS?|SIDE\s+ELEVATIONS?|ELEVATIONS?\s*&\s*SECTIONS?)\b",
         )
-        if _tb_has_sec and not _tb_has_floor and not _tb_has_elev and mark_hits < 6:
+        if _tb_has_sec and not _tb_has_floor and not _tb_has_site and not _tb_has_elev and mark_hits < 6:
             return {
                 "detected_type": "sections",
                 "confidence": "high",
@@ -818,7 +842,8 @@ def _classify_single(text: str, pdf_type: str, title_block_text: str | None = No
     Pages with confidence != 'high' (including garbled/empty text layers) are refined
     visually by low-RAM Title-Block Vision in Step 2.
     """
-    if _is_garbled_text(text or ""):
+    _norm_tb = _normalize_title_block_text(title_block_text) if title_block_text else ""
+    if _is_garbled_text(text or "") and _is_garbled_text(_norm_tb):
         return {
             "detected_type": "unknown",
             "confidence": "low",

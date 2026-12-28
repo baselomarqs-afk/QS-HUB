@@ -662,7 +662,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
         )
         for p in _scan_pages:
             dt_p = p.get("detected_type")
-            if dt_p not in ("foundations", "neck_columns", "tie_beam", "elevations", "sections", "unknown"):
+            if dt_p not in ("foundations", "neck_columns", "tie_beam", "elevations", "sections", "ground_floor_plan", "setting_out", "unknown"):
                 continue
             pfx = "str" if p.get("pdf") == "structural" else "arch"
             p_path, p_iidx = _resolve_pdf_page(pfx, int(p.get("page_index", 0)))
@@ -670,6 +670,8 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             if ptxt:
                 _rx_vals = extract_subgrade_from_pdf_text(ptxt)
                 for _lk, _lv in _rx_vals.items():
+                    if dt_p in ("ground_floor_plan", "setting_out") and _lk not in ("ffl_m", "ngl_m"):
+                        continue
                     if _lk == "parapet_height_m":
                         if not _has_para_h and _para_target_rk and _para_target_rk in results and isinstance(results[_para_target_rk], dict):
                             if not results[_para_target_rk].get("parapet_height_m"):
@@ -678,6 +680,23 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                     elif _lk not in _combined_levels:
                         _combined_levels[_lk] = _lv
                         _level_source_sheets[_lk] = f"{p['pdf']}_p{p['page_num']}_regex"
+                # Deterministic compound/boundary wall length regex on setting_out / ground_floor_plan
+                if dt_p in ("setting_out", "ground_floor_plan"):
+                    _cw_m = re.search(
+                        r"(?:COMPOUND|BOUNDARY|FENCE)\s+WALL\s*(?:TOTAL\s*)?(?:LENGTH|PERIMETER|RUN)?"
+                        r"[^\n\d]{0,18}(\d{2,3}(?:\.\d{1,2})?)\s*(?:m|lm|r\.?m\.?)\b",
+                        ptxt,
+                        re.IGNORECASE,
+                    )
+                    if _cw_m:
+                        try:
+                            _cw_v = float(_cw_m.group(1))
+                            if 12.0 <= _cw_v <= 300.0:
+                                _cw_rk = f"{p['pdf']}_p{p['page_num']}_{dt_p}"
+                                if _cw_rk in results and isinstance(results[_cw_rk], dict) and not float(results[_cw_rk].get("compound_length") or 0):
+                                    results[_cw_rk]["compound_length"] = round(_cw_v, 2)
+                        except (TypeError, ValueError):
+                            pass
             _release_memory()
 
         _computed_sub = compute_subgrade_depths_from_levels(_combined_levels)
@@ -782,42 +801,61 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
     _win_area_chk = float(_op_tot.get("window_area") or 0.0)
     if _win_cnt_chk > 0 and _win_area_chk <= 0.0:
         import time as _t_win
-        from workflow.step3_extract import extract_window_sizes_targeted
+        from workflow.step3_extract import extract_window_sizes_targeted, parse_window_sizes_from_text
 
         _missing_win_marks = [
             normalize_mark(str(w.get("mark") or "").strip())
             for w in _cur_wins_list
             if (w.get("mark") and (float(w.get("width_m") or 0) <= 0 or float(w.get("height_m") or 0) <= 0))
         ]
-        _win_prio = ("schedules", "window_schedule", "arch_windows", "elevations", "ground_floor_plan", "first_floor_plan")
+        _win_prio = ("schedules", "window_schedule", "arch_windows", "elevations", "ground_floor_plan", "first_floor_plan", "second_floor_plan")
         _win_cands = sorted(
             [p for p in ready if p.get("pdf") == "architectural" and p.get("detected_type") in _win_prio],
             key=lambda p: (_win_prio.index(p["detected_type"]), int(p.get("page_index", 0))),
         )
         _recovered_sizes: dict[str, tuple[float, float]] = {}
-        _win_deadline = _t_win.monotonic() + 45.0
-        _emit(87, "Recovering missing window W×H dimensions from schedules & elevations...")
-        for wp in _win_cands[:3]:
-            if _t_win.monotonic() >= _win_deadline:
-                break
+        _cand_texts: dict[int, str] = {}
+
+        # Step A: Zero-latency deterministic PDF text/vector scan across ALL candidate sheets FIRST!
+        _emit(86, "Scanning schedules, elevations & plans for printed window sizes...")
+        for wp in _win_cands:
             w_idx = int(wp.get("page_index", 0))
-            w_img = os.path.join(project_cache, f"arch_page_{w_idx}.jpg")
             w_pdf, w_iidx = _resolve_pdf_page("arch", w_idx)
             w_txt = _read_full_pdf_page_text(w_pdf, w_iidx, arch_texts[w_idx] if w_idx < len(arch_texts) else "")
-            rem_w = max(8.0, _win_deadline - _t_win.monotonic())
-            got_w = _run_bounded(
-                f"win_size_recovery_{wp['detected_type']}",
-                lambda _img=w_img, _pdf=w_pdf, _ii=w_iidx, _dt=wp["detected_type"], _tx=w_txt: extract_window_sizes_targeted(
-                    _img, _pdf, _ii, _dt, _missing_win_marks, _tx
-                ),
-                timeout_s=rem_w,
-            ) or {}
-            for mk_r, sz_r in got_w.items():
+            _cand_texts[w_idx] = w_txt or ""
+            for mk_r, sz_r in parse_window_sizes_from_text(w_txt or "").items():
                 if mk_r not in _recovered_sizes:
                     _recovered_sizes[mk_r] = sz_r
             _release_memory()
-            if _missing_win_marks and all(m in _recovered_sizes for m in _missing_win_marks):
-                break
+
+        # Step B: Only spend Vision budget if marks are still missing after zero-latency text scan.
+        # Generous 110s total budget (~42s per sheet, up to 3 sheets) with live heartbeats per sheet!
+        _still_missing = [m for m in _missing_win_marks if m not in _recovered_sizes] if _missing_win_marks else ([] if _recovered_sizes else _missing_win_marks)
+        if _still_missing or not _recovered_sizes:
+            _win_deadline = _t_win.monotonic() + 110.0
+            for wi, wp in enumerate(_win_cands[:3], start=1):
+                if _t_win.monotonic() >= _win_deadline:
+                    break
+                w_idx = int(wp.get("page_index", 0))
+                w_img = os.path.join(project_cache, f"arch_page_{w_idx}.jpg")
+                w_pdf, w_iidx = _resolve_pdf_page("arch", w_idx)
+                w_txt = _cand_texts.get(w_idx, "")
+                per_sheet_budget = min(44.0, max(12.0, _win_deadline - _t_win.monotonic()))
+                _emit(87, f"Recovering window W×H dimensions ({wi}/{min(3, len(_win_cands))}: {wp['detected_type']})...")
+                got_w = _run_bounded(
+                    f"win_size_recovery_{wp['detected_type']}",
+                    lambda _img=w_img, _pdf=w_pdf, _ii=w_iidx, _dt=wp["detected_type"], _tx=w_txt: extract_window_sizes_targeted(
+                        _img, _pdf, _ii, _dt, _still_missing or _missing_win_marks, _tx
+                    ),
+                    timeout_s=per_sheet_budget,
+                ) or {}
+                for mk_r, sz_r in got_w.items():
+                    if mk_r not in _recovered_sizes:
+                        _recovered_sizes[mk_r] = sz_r
+                _release_memory()
+                _still_missing = [m for m in _missing_win_marks if m not in _recovered_sizes]
+                if _missing_win_marks and not _still_missing:
+                    break
 
         if _recovered_sizes:
             # Attach recovered real dimensions onto _vector_openings and/or schedule results

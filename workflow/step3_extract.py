@@ -1919,22 +1919,40 @@ def _coerce_opening_dim_to_m(raw_val, unit_hint: str = "") -> float:
 
 def parse_window_sizes_from_text(text: str) -> dict[str, tuple[float, float]]:
     """Deterministically extract `{NORMALIZED_MARK: (width_m, height_m)}` from PDF text
-    for window schedules / callouts (`W-01 1500x2400`, `WIN-1 150 x 210 cm`, `W2 1.80 x 1.50 m`)."""
+    for window schedules / callouts (`W-01 1500x2400`, `WIN-1 150 x 210 cm`, `W2 1.80 x 1.50 m`,
+    and columnar table rows like `W1  1500  2100`)."""
     if not text or not text.strip():
         return {}
     out: dict[str, tuple[float, float]] = {}
-    pat = re.compile(
+    pat_x = re.compile(
         r"(?<![A-Z0-9.])((?:WINDOW|WIN|CW|KW|SW|AW|FW|LW|RW|TW|VW|BW|DW|LV|EV|W|V)[\-\s]?0*[1-9]\d?)"
         r"[^\n\d]{0,30}?(\d{1,4}(?:\.\d{1,2})?)\s*(mm|cm|m)?\s*[xX×\*]\s*(\d{1,4}(?:\.\d{1,2})?)\s*(mm|cm|m)?\b",
         re.IGNORECASE,
     )
-    for m in pat.finditer(text):
+    for m in pat_x.finditer(text):
         mk = normalize_mark(m.group(1))
         u1 = m.group(3) or m.group(5) or ""
         u2 = m.group(5) or m.group(3) or ""
         w_m = _coerce_opening_dim_to_m(m.group(2), u1)
         h_m = _coerce_opening_dim_to_m(m.group(4), u2)
         if mk and w_m > 0 and h_m > 0 and mk not in out:
+            out[mk] = (round(w_m, 2), round(h_m, 2))
+
+    # Secondary pattern: columnar schedule lines (`W1 | 1500 | 2400` or `W-01   1.50   2.10`)
+    pat_col = re.compile(
+        r"^\s*((?:WINDOW|WIN|CW|KW|SW|AW|FW|LW|RW|TW|VW|BW|DW|LV|EV|W|V)[\-\s]?0*[1-9]\d?)"
+        r"[\s|,:;]+(\d{3,4}|\d\.\d{2})\s*(mm|cm|m)?[\s|,:;]+(\d{3,4}|\d\.\d{2})\s*(mm|cm|m)?\b",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    for m in pat_col.finditer(text):
+        mk = normalize_mark(m.group(1))
+        if not mk or mk in out:
+            continue
+        u1 = m.group(3) or m.group(5) or ""
+        u2 = m.group(5) or m.group(3) or ""
+        w_m = _coerce_opening_dim_to_m(m.group(2), u1)
+        h_m = _coerce_opening_dim_to_m(m.group(4), u2)
+        if w_m > 0 and h_m > 0:
             out[mk] = (round(w_m, 2), round(h_m, 2))
     return out
 
@@ -1949,7 +1967,7 @@ def extract_window_sizes_targeted(
 ) -> dict[str, tuple[float, float]]:
     """Recover missing `{NORMALIZED_MARK: (width_m, height_m)}` from a candidate sheet
     (schedules / elevations / floor plans) using deterministic text parsing first,
-    then high-res Smart Table Crop + strong Vision if needed."""
+    then a fast, focused single-crop strong Vision call (no slow thinking/multi-crop chain)."""
     found = parse_window_sizes_from_text(page_texts or "")
     target_set = {normalize_mark(m) for m in (missing_marks or []) if m}
     if target_set and target_set.issubset(found.keys()):
@@ -1967,11 +1985,12 @@ def extract_window_sizes_targeted(
         if mgr.key_count() == 0:
             return found
 
+        # Keep recovery calls fast & focused: max 1 sharp table crop (+ main image = 2 images max)
         crops = render_smart_table_crops(
             pdf_path,
             internal_page_idx,
             drawing_type or "schedules",
-            max_crops=3,
+            max_crops=1,
             force_zoom=True,
         )
         with open(image_path, "rb") as f:
@@ -1980,7 +1999,7 @@ def extract_window_sizes_targeted(
         marks_hint = ", ".join(sorted(target_set)[:30]) if target_set else "W1..W30, SW1.., CW1.., V1.."
         prompt = WINDOW_SIZES_RECOVERY_PROMPT.format(marks_hint=marks_hint)
         if page_texts and page_texts.strip():
-            prompt += f"\n\n--- RAW TEXT ---\n{page_texts[:3500]}\n-----------------"
+            prompt += f"\n\n--- RAW TEXT ---\n{page_texts[:3000]}\n-----------------"
 
         raw = asyncio.run(
             _ask_ai_with_retry(
@@ -1989,8 +2008,7 @@ def extract_window_sizes_targeted(
                 mgr,
                 force_reextract=True,
                 extra_images=crops,
-                use_thinking=True,
-                thinking_budget=1024,
+                use_thinking=False,
                 tier="quantity",
             )
         )

@@ -714,6 +714,10 @@ def reconstruct_project_inputs(state_data: dict):
                 "low_confidence_model": bool(pg.get("low_confidence_model")),
             }
 
+    # Collect all raw roof_slab / roof_floor_plan area candidates so bounded main-roof
+    # selection runs AFTER plot_area, gf_area, and 1F/slab_1st settle.
+    _roof_area_cands: list[tuple[float, str, dict]] = []
+
     for page_key, page in ext_res.items():
         if not isinstance(page, dict) or not page.get("_ok"):
             continue
@@ -740,6 +744,11 @@ def reconstruct_project_inputs(state_data: dict):
             elif "ext_perimeter" not in sources:
                 sources["ext_perimeter"] = "AI OCR"
                 _record_origin("ext_perimeter", page_key, page)
+            if (not confirmed.get("compound_length") or confirmed.get("compound_length") == 0.0) and float(page.get("compound_length") or 0.0) > 0:
+                confirmed["compound_length"] = round(float(page["compound_length"]), 2)
+                confirmed["compound_length_is_estimated"] = False
+                sources["compound_length"] = "AI OCR (GF Site Plan)"
+                _record_origin("compound_length", page_key, page)
         elif dtype == "roof_floor_plan" or dtype == "roof_slab":
             _cand_rp = float(page.get("roof_perimeter") or page.get("ext_perimeter") or 0.0)
             _cur_rp = float(confirmed.get("roof_perimeter") or 0.0)
@@ -753,18 +762,12 @@ def reconstruct_project_inputs(state_data: dict):
                 sources["roof_perimeter"] = "AI OCR"
                 _record_origin("roof_perimeter", page_key, page)
                 
-            # Collect ALL roof slab candidates across roof_slab & roof_floor_plan and prefer the
-            # largest realistic MAIN roof slab area (never let an early 44.75 m² stair-room /
-            # upper-roof sheet block the real ~200 m² main roof slab!).
+            # Collect ALL roof slab candidates across roof_slab & roof_floor_plan;
+            # bounded selection (<= plot_area & <= 1.25 * main_floor, rejecting stairhead stubs)
+            # runs below once plot_area, gf_area, and 1F are settled!
             _cand_ra = float(page.get("slab_area") or page.get("total_floor_area") or 0.0)
-            _cur_ra = float(confirmed.get("roof_slab_area") or 0.0)
-            if _cand_ra > _cur_ra and sources.get("roof_slab_area") != "User Verified":
-                confirmed["roof_slab_area"] = round(_cand_ra, 2)
-                sources["roof_slab_area"] = "AI OCR"
-                _record_origin("roof_slab_area", page_key, page)
-            elif "roof_slab_area" not in sources and _cur_ra > 0:
-                sources["roof_slab_area"] = "AI OCR"
-                _record_origin("roof_slab_area", page_key, page)
+            if _cand_ra > 0:
+                _roof_area_cands.append((round(_cand_ra, 2), page_key, page))
         elif dtype == "setting_out":
             _so_pl = float(page.get("plot_length_m") or page.get("plot_length") or 0.0)
             _so_pw = float(page.get("plot_width_m") or page.get("plot_width") or 0.0)
@@ -1008,19 +1011,25 @@ def reconstruct_project_inputs(state_data: dict):
             f"cross-checked to {_healed_gf:.1f} m²; please verify."
         )
     elif sources.get("gf_area") != "User Verified":
-        # Under-read gf_area check:
-        # - For broken < 100 m² reads (e.g. single room 32.99 m²), use floor/slab peers OR sane bbox*0.85 <= plot_area.
-        # - For already-plausible >= 100 m² reads, ONLY adjust if >= 2 independent floor/slab peers agree
-        #   AND stay strictly <= plot_area (NEVER let a single inflated bbox overwrite a valid 235 m² gf_area!).
+        # Under-read gf_area check (general rule):
+        # Trigger when:
+        # (a) broken < 100 m² read (e.g. single room 32.99 m²), OR
+        # (b) gf_area / bbox < 0.55 with valid bbox <= plot_area (e.g. 107.87 m² vs 220 m² footprint!), OR
+        # (c) gf_area < 0.65 × valid structural slab/floor peers (strictly <= plot_area).
+        _bbox_valid_vs_plot = bool(_bbox >= 120.0 and _bbox <= 900.0 and (_plot_cap <= 0 or _bbox <= _plot_cap))
+        _gf_half_bbox = bool(_cur_gf > 0 and _bbox_valid_vs_plot and (_cur_gf / _bbox) < 0.55)
         _peers_for_heal = list(_slab_floor_peers)
-        if _cur_gf < 100.0 and not _peers_for_heal and 100.0 <= (_bbox * 0.85) <= _max_sane_floor:
-            _peers_for_heal.append(round(_bbox * 0.85, 2))
+        if (_cur_gf < 100.0 or _gf_half_bbox) and _bbox_valid_vs_plot and 100.0 <= (_bbox * 0.85) <= _max_sane_floor:
+            # Prefer valid floor/slab peers consistent with bbox; include bbox*0.85 when peers absent or smaller
+            _consistent_peers = [a for a in _slab_floor_peers if a >= _bbox * 0.55]
+            _peers_for_heal = _consistent_peers if _consistent_peers else [round(_bbox * 0.85, 2)]
         if _peers_for_heal:
             _peers_for_heal.sort()
             _peer_ref = round(_peers_for_heal[len(_peers_for_heal) // 2], 2)
             _allow_heal = (
                 (_cur_gf < 100.0 and _peer_ref >= 100.0)
-                or (_cur_gf >= 100.0 and len(_slab_floor_peers) >= 2 and _peer_ref >= 130.0 and _cur_gf < _peer_ref * 0.65)
+                or (_gf_half_bbox and _peer_ref > _cur_gf * 1.25)
+                or (_cur_gf >= 100.0 and len(_slab_floor_peers) >= 1 and _peer_ref >= 130.0 and _cur_gf < _peer_ref * 0.65)
             )
             if _allow_heal and (_plot_cap <= 0 or _peer_ref <= _plot_cap):
                 confirmed["gf_area"] = _peer_ref
@@ -1029,7 +1038,7 @@ def reconstruct_project_inputs(state_data: dict):
                 confirmed["floors"]["gf"]["area"] = _peer_ref
                 sources["gf_area"] = "Cross-Checked vs Structural Slabs (Verify)"
                 field_warnings["gf_area"] = (
-                    f"Raw GF area ({_cur_gf:.1f} m²) conflicted with extracted structural slabs "
+                    f"Raw GF area ({_cur_gf:.1f} m²) conflicted with extracted structural slabs/footprint "
                     f"(~{_peer_ref:.1f} m²) — cross-checked to {_peer_ref:.1f} m²; please verify."
                 )
                 if (_bbox <= 0 or _bbox < _peer_ref * 0.85) and sources.get("longest_length") != "User Verified":
@@ -1052,33 +1061,56 @@ def reconstruct_project_inputs(state_data: dict):
                     sources["ext_perimeter"] = "Cross-Checked vs Footprint (Verify)"
                     field_warnings["ext_perimeter"] = f"Perimeter healed from {_cur_ep:.1f} m to {_new_ep:.1f} m; please verify."
 
-    # General Roof Slab Area vs Stair-Room / Upper-Roof Distinction:
-    # Check AFTER gf_area and 1F/slab_1st are settled! If roof_slab_area is < 40% of main floor area
-    # (e.g. 44.75 m² stairhead slab on a 223 m² villa), prefer any real main-roof sheet candidate
-    # >= 40% of main floor, else surface a clear Step 4 warning (never silently invent!).
+    # General Roof Slab Area Plot-Cap & Main-Roof Selection (runs AFTER plot_area, gf_area & 1F settle):
+    # - Reject any roof candidate > plot_area (when plot_area >= 120 m²) OR > 1.25 * max(valid gf, valid 1f).
+    # - Among realistic candidates, select the LARGEST main-roof slab (rejecting stairhead stubs < 45 m²
+    #   or < 35% of main floor when a larger realistic candidate exists).
+    # - NEVER overwrite an existing valid roof_slab_area with None/0.0!
     _main_floor_ref = max(
         float(confirmed.get("gf_area") or 0),
         float((confirmed.get("floors") or {}).get("1f", {}).get("area") or 0),
         float((confirmed.get("schedules") or {}).get("slab_1st", {}).get("slab_area") or 0),
     )
+    _roof_bounds = [1500.0]
+    if _plot_cap >= 120.0:
+        _roof_bounds.append(_plot_cap)
+    if _main_floor_ref >= 100.0:
+        _roof_bounds.append(round(_main_floor_ref * 1.25, 2))
+    _roof_upper_cap = min(_roof_bounds)
+
+    if sources.get("roof_slab_area") != "User Verified":
+        # Preserve any previously saved positive roof_slab_area as a fallback candidate
+        _prev_ra = float(confirmed.get("roof_slab_area") or 0.0)
+        _all_rc = list(_roof_area_cands)
+        if _prev_ra > 0 and not any(abs(c[0] - _prev_ra) < 0.01 for c in _all_rc):
+            _all_rc.append((round(_prev_ra, 2), "", {}))
+        _realistic_rc = [c for c in _all_rc if 0 < c[0] <= _roof_upper_cap]
+        _stair_floor = max(45.0, _main_floor_ref * 0.35) if _main_floor_ref >= 100.0 else 45.0
+        _main_rc = [c for c in _realistic_rc if c[0] >= _stair_floor]
+        _picked_rc = max(_main_rc, key=lambda c: c[0]) if _main_rc else (max(_realistic_rc, key=lambda c: c[0]) if _realistic_rc else None)
+        if _picked_rc is not None:
+            confirmed["roof_slab_area"] = round(_picked_rc[0], 2)
+            if _picked_rc[1]:
+                sources["roof_slab_area"] = "AI OCR"
+                _record_origin("roof_slab_area", _picked_rc[1], _picked_rc[2])
+            elif "roof_slab_area" not in sources:
+                sources["roof_slab_area"] = "AI OCR"
+        elif _all_rc and _prev_ra <= 0:
+            # Every roof candidate exceeded plot/footprint cap -> pick smallest over-cap candidate capped cleanly & warn
+            _over_val = min(c[0] for c in _all_rc)
+            confirmed["roof_slab_area"] = round(_roof_upper_cap, 2)
+            sources["roof_slab_area"] = "Capped vs Plot/Footprint (Verify)"
+            field_warnings["roof_slab_area"] = (
+                f"Extracted roof slab area ({_over_val:.1f} m²) exceeded plot/footprint limit ({_roof_upper_cap:.1f} m²) — "
+                f"capped to {_roof_upper_cap:.1f} m²; please verify."
+            )
+
     _rs_now = float(confirmed.get("roof_slab_area") or 0)
     if _main_floor_ref >= 100.0 and 0 < _rs_now < (_main_floor_ref * 0.40) and sources.get("roof_slab_area") != "User Verified":
-        _main_roof_cands = []
-        for _rk_r, _pg_r in ext_res.items():
-            if not isinstance(_pg_r, dict) or not _pg_r.get("_ok"):
-                continue
-            if (_pg_r.get("drawing_type") or _pg_r.get("detected_type")) in ("roof_slab", "roof_floor_plan"):
-                _ra_c = float(_pg_r.get("slab_area") or _pg_r.get("total_floor_area") or 0)
-                if (_main_floor_ref * 0.40) <= _ra_c <= (_main_floor_ref * 1.25):
-                    _main_roof_cands.append(_ra_c)
-        if _main_roof_cands:
-            confirmed["roof_slab_area"] = round(max(_main_roof_cands), 2)
-            sources["roof_slab_area"] = "AI OCR (Main Roof Slab)"
-        else:
-            field_warnings["roof_slab_area"] = (
-                f"Extracted roof slab area ({_rs_now:.1f} m²) is < 40% of main floor ({_main_floor_ref:.1f} m²) — "
-                f"likely read the small stair-room / upper-roof slab instead of the main roof slab; please verify."
-            )
+        field_warnings["roof_slab_area"] = (
+            f"Extracted roof slab area ({_rs_now:.1f} m²) is < 40% of main floor ({_main_floor_ref:.1f} m²) — "
+            f"likely read the small stair-room / upper-roof slab instead of the main roof slab; please verify."
+        )
 
     # gf_area fallback from foundation dimensions
     if (not confirmed.get("gf_area") or float(confirmed.get("gf_area") or 0) < 30) and _ll and _lw:

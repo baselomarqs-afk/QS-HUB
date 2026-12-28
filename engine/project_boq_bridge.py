@@ -741,13 +741,20 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                     f"Roof slab area ({round(base['roof_slab_area'], 1)} m2) is < 40% of main floor "
                     f"({round(_footprint)} m2) — may be stair-room/upper-roof only; confirm main roof slab in Step 4."
                 )
-        _roof_cap = round(_footprint * 1.25, 2)
+        _roof_cap = round(min(_footprint * 1.25, _max_sane_area), 2)
         if base["roof_slab_area"] > _roof_cap:
             _rs = base["roof_slab_area"]
-            base["roof_slab_area"] = _roof_cap
+            _alt_valid = [
+                a for a in (
+                    safe_float((project.get("schedules") or {}).get("roof_slab", {}).get("slab_area")),
+                    safe_float((project.get("floors") or {}).get("roof", {}).get("area")),
+                )
+                if max(45.0, _footprint * 0.35) <= a <= _roof_cap
+            ]
+            base["roof_slab_area"] = round(max(_alt_valid), 2) if _alt_valid else _roof_cap
             estimates.append(
                 f"Roof slab area looked over-read ({round(_rs)} m2 vs a ~{round(_footprint)} m2 "
-                f"footprint) - capped to {_roof_cap} m2; confirm in review."
+                f"footprint / {_roof_cap} m2 cap) - adjusted to {base['roof_slab_area']} m2; confirm in review."
             )
         elif base["roof_slab_area"] <= 0:
             base["roof_slab_area"] = round(_footprint, 2)

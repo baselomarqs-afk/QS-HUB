@@ -323,8 +323,10 @@ class KeyManager:
                         u["permanent"] = True
 
     def mark_model_unavailable(self, model: str, key: str | None = None):
-        """Disable (key, model) on 404. Only disable the entire model globally if key is None
-        OR >=2 keys hit 404 AND zero keys have ever succeeded on this model."""
+        """Disable (key, model) per-key on 404.
+        NEVER disable a model globally just because a subset of keys (e.g. new Google AI
+        Studio accounts where gemini-2.5-flash returns 404) cannot access it — only ban
+        the entire model globally when key is None OR ALL keys in the pool returned 404."""
         with self._lock:
             now = time.time()
             if key:
@@ -335,8 +337,8 @@ class KeyManager:
                     self._usage[combo]["permanent"] = True
                 seen = self._model_404_keys.setdefault(model, set())
                 seen.add(key)
-                # If ANY key succeeded on this model (e.g. gemini-2.5-flash-lite), NEVER ban it globally!
-                if len(seen) < 2 or self._model_succeeded_keys.get(model):
+                # Only ban globally if EVERY key in the pool returned 404 AND zero keys succeeded!
+                if len(seen) < len(self._keys) or self._model_succeeded_keys.get(model):
                     return
             for combo, u in self._usage.items():
                 if combo[1] == model:

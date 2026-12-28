@@ -841,6 +841,122 @@ def test_window_text_recovery_and_title_block_sections_vs_plans():
     assert "EXISTING BOUNDARY WALL" in SETTING_OUT_PROMPT
 
 
+def test_20key_per_key_404_isolation_and_spaced_title_block_sections():
+    """Fix #1 & #6: (1) 7 of 20 keys returning 404 on gemini-2.5-flash NEVER bans the model
+    for the remaining 13 working keys; (2) spaced/vertical AutoCAD title-block 'S E C T I O N'
+    classifies as sections even with elevation notes in the drawing body."""
+    from utils.key_manager import KeyManager
+
+    keys = [f"K{i}" for i in range(1, 21)]
+    km = KeyManager(keys)
+    # 7 new keys return 404 on gemini-2.5-flash before any older key has run
+    for k in keys[:7]:
+        km.mark_model_unavailable("gemini-2.5-flash", key=k)
+    # The 7 new keys are disabled on 2.5-flash, while ALL 13 remaining keys stay active!
+    for k in keys[:7]:
+        assert km._usage[(k, "gemini-2.5-flash")]["exhausted"] is True
+    for k in keys[7:]:
+        assert km._usage[(k, "gemini-2.5-flash")]["exhausted"] is False
+    # Global ban ONLY happens if ALL 20 keys return 404
+    for k in keys[7:]:
+        km.mark_model_unavailable("gemini-2.5-flash", key=k)
+    assert all(km._usage[(k, "gemini-2.5-flash")]["exhausted"] is True for k in keys)
+
+    # Spaced AutoCAD title-block 'S E C T I O N   A - A' with elevation notes in body -> sections!
+    res_spaced = _classify_single(
+        "FRONT ELEVATION REF\nREAR ELEVATION REF\nF.F.L +0.60\nF.F.L +4.20\nF.F.L +7.80",
+        "architectural",
+        title_block_text="DRAWING TITLE: S E C T I O N   A - A\nSHEET NO: A-08",
+    )
+    assert res_spaced["detected_type"] == "sections"
+
+    # Vertical AutoCAD title-block 'S\nE\nC\nT\nI\nO\nN' -> sections!
+    res_vert = _classify_single(
+        "F.F.L +0.60\nF.F.L +4.20\nF.F.L +7.80",
+        "architectural",
+        title_block_text="DRAWING TITLE:\nS\nE\nC\nT\nI\nO\nN\nB-B",
+    )
+    assert res_vert["detected_type"] == "sections"
+
+
+def test_roof_slab_plot_cap_gf_underread_half_bbox_subgrade_and_gf_compound_wall():
+    """Fix #2, #3, #4, #5:
+    (a) 853 m² misread roof_slab never beats valid 123 m² roof when plot_area = 503 m²;
+    (b) 84.15 m² partial roof never beats 220 m² main roof;
+    (c) gf_area = 107.87 m² with gf_area/bbox = 0.49 (bbox = 220 <= plot_area) triggers under-read heal;
+    (d) exc=1.25m + ftg=0.50m + tb=0.60m deterministically derives BOTH neck_column_height & solid_block_height;
+    (e) compound_length on ground_floor_plan recovers when setting_out has no fence;
+    (f) columnar window schedule text 'W1  1500  2100' parses with zero Vision calls."""
+    from api.routers.data_review import reconstruct_project_inputs
+    from workflow.structural_extractors import compute_subgrade_depths_from_levels
+    from workflow.step3_extract import parse_window_sizes_from_text
+
+    # (a) 853 m² over-plot roof vs 123 m² valid roof on 503 m² plot -> MUST pick 123 m²!
+    st1 = {
+        "extraction_results": {
+            "str_p1_roof": {"_ok": True, "drawing_type": "roof_slab", "slab_area": 853.0, "slab_thickness": 0.25},
+            "arch_p1_gf": {"_ok": True, "drawing_type": "ground_floor_plan", "total_floor_area": 180.0, "ext_perimeter": 58.0, "compound_length": 78.5},
+            "arch_p2_roof": {"_ok": True, "drawing_type": "roof_floor_plan", "total_floor_area": 123.0, "roof_perimeter": 52.0},
+            "arch_p3_site": {"_ok": True, "drawing_type": "setting_out", "plot_area": 503.0},
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(st1)
+    assert st1["confirmed_auto_data"]["roof_slab_area"] == 123.0
+    # (e) compound_length recovered from GF site plan
+    assert st1["confirmed_auto_data"]["compound_length"] == 78.5
+
+    # (b) 84.15 m² partial roof vs 220 m² main roof -> MUST pick 220 m²!
+    st2 = {
+        "extraction_results": {
+            "str_p1_roof_partial": {"_ok": True, "drawing_type": "roof_slab", "slab_area": 84.15, "slab_thickness": 0.25},
+            "str_p2_roof_main": {"_ok": True, "drawing_type": "roof_slab", "slab_area": 220.0, "slab_thickness": 0.25},
+            "arch_p1_gf": {"_ok": True, "drawing_type": "ground_floor_plan", "total_floor_area": 230.0, "ext_perimeter": 64.0},
+            "arch_p2_site": {"_ok": True, "drawing_type": "setting_out", "plot_area": 600.0},
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(st2)
+    assert st2["confirmed_auto_data"]["roof_slab_area"] == 220.0
+
+    # (c) gf_area = 107.87 m² with bbox = 15.0 × 14.67 = 220 m² (ratio 0.49 < 0.55) -> heals using bbox*0.85 <= plot!
+    st3 = {
+        "extraction_results": {
+            "str_p1_fnd": {"_ok": True, "drawing_type": "foundations", "longest_length": 15.0, "longest_width": 14.67},
+            "arch_p1_gf": {"_ok": True, "drawing_type": "ground_floor_plan", "total_floor_area": 107.87, "ext_perimeter": 58.0},
+            "arch_p2_site": {"_ok": True, "drawing_type": "setting_out", "plot_area": 500.0},
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(st3)
+    assert st3["confirmed_auto_data"]["gf_area"] == round(15.0 * 14.67 * 0.85, 2)
+    assert "gf_area" in st3["confirmed_auto_data"]["field_warnings"]
+
+    # (d) Sub-grade deterministic derivation with exc=1.25m, ftg=0.50m, tb=0.60m (without explicit pcc note)
+    sub_no_ffl = compute_subgrade_depths_from_levels({
+        "excavation_depth": 1.25,
+        "footing_thickness_m": 0.50,
+        "tb_depth": 0.60,
+    })
+    assert sub_no_ffl["neck_column_height"] == 0.65
+    assert sub_no_ffl["solid_block_height"] == 0.65
+
+    sub_with_ffl = compute_subgrade_depths_from_levels({
+        "excavation_depth": 1.30,
+        "ffl_m": 0.60,
+        "footing_thickness_m": 0.50,
+        "tb_depth": 0.60,
+    })
+    assert sub_with_ffl["neck_column_height"] == 0.70
+    assert sub_with_ffl["solid_block_height"] == 0.70
+
+    # (f) Columnar window schedule text parses with zero Vision calls
+    col_sz = parse_window_sizes_from_text("MARK   WIDTH   HEIGHT\nW1     1500    2100\nW-02   1.80    1.50")
+    assert col_sz["W1"] == (1.50, 2.10)
+    assert col_sz["W2"] == (1.80, 1.50)
+
+
+
 
 
 
