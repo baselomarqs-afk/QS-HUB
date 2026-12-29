@@ -467,7 +467,8 @@ FOOTING_SCHEDULE_PROMPT = """You are reading a FOUNDATION LAYOUT + SCHEDULE OF F
 The "footings" list is MANDATORY — read EVERY SINGLE ROW of ALL footing schedule tables on this sheet (isolated footings F1, F2, F3..., combined footings CF1, CF2..., wall/strip/stair footings SF1, WF1, F-S...).
 CRITICAL RULES:
 - DO NOT stop early or omit combined footings (CF1, CF2...) or higher-numbered footing types (F5, F6, F7, F8...).
-- For EACH footing mark, read the exact width, length, depth (thickness) in METRES, and count EVERY occurrence of that mark placed on the Foundation Layout Plan (or read the Qty/No. column if printed — NEVER leave count=1 when a mark like F1 or F2 appears multiple times on the layout!).
+- For EACH footing mark, read the exact width, length, depth (thickness) in METRES, and count EVERY occurrence of that mark placed inside the grid lines of the Foundation Layout Plan (or read the Qty/No. column if printed — NEVER leave count=1 when a mark like F1 or F2 appears multiple times on the layout!).
+- ANTI-SCHEDULE-ROW RULE: The Footing Schedule Table on the left/side lists each mark (F1, F2, CF1...) ONCE as a row header — NEVER add that schedule-table row to `count`! Count ONLY the actual footing pads drawn on the Foundation Layout Plan grid.
 Extract (ALL dimensions in METRES):
 - "footings": one object per footing TYPE:
     {"mark":"F1","width":<m>,"length":<m>,"depth":<m>,"count":<exact total count on plan>}
@@ -480,7 +481,7 @@ Extract ONLY the typical dimensions (ALL in METRES):
 - "tb_width": typical tie-beam width
 - "tb_depth": typical tie-beam depth
 Return ONLY this JSON:
-{"tb_width":0.30,"tb_depth":0.60,"confidence":"high|medium|low","notes":""}"""
+{"tb_width":0.20,"tb_depth":0.60,"confidence":"high|medium|low","notes":""}"""
 
 TB_AREA_PROMPT = """You are reading a TIE BEAM (ground beam) plan + typical tie-beam/plinth sections of a UAE villa.
 Extract (ALL in METRES — read ONLY printed values from the plan/sections; return null if not printed):

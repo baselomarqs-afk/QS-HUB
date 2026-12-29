@@ -4,29 +4,34 @@ from utils.key_manager import KeyManager
 
 logger = logging.getLogger(__name__)
 
-# Prompt strictly focused on tracing internal wall lengths with anti-double-count rules
-WALL_PROMPT = """This is a floor plan of a UAE villa. Your ONLY task is to measure the COMPLETE total length of INTERNAL partition walls on this floor systematically using the printed room dimensions and grid lines.
+# Prompt strictly focused on tracing internal wall lengths with exhaustive H+V grid sweep
+WALL_PROMPT = """This is a high-resolution cropped floor plan of a UAE villa. Your ONLY task is to perform an EXHAUSTIVE grid-by-grid takeoff of EVERY INTERNAL partition wall segment on this floor using the printed room/grid dimensions, and classify each segment's REAL drawn thickness (20cm vs 10cm).
 
-SYSTEMATIC TRACING & ANTI-DOUBLE-COUNT RULES:
-1. EXCLUDE ALL EXTERNAL PERIMETER WALLS completely — NEVER include outer facade walls in internal wall totals.
-2. TWIN / MIRRORED VILLAS: If the plan shows two symmetrical/mirrored units side-by-side, measure ALL internal partition walls across BOTH units combined (including the party/dividing wall between units once) — NEVER measure only one half!
-3. TRACE EVERY SINGLE INTERNAL WALL ROOM-BY-ROOM: scan all horizontal internal walls top-to-bottom, then all vertical internal walls left-to-right (including bedroom walls, bathroom/WC walls, dressing/closet walls, kitchen/pantry/laundry walls, corridor/hallway walls, staircase enclosure walls, and majlis/living/dining dividers). Do NOT skip small rooms or short corridor partitions.
-3. COUNT EACH SHARED INTERNAL WALL BETWEEN TWO ADJACENT ROOMS ONCE ONLY (never add both sides of the same wall).
-4. NEVER COUNT THE SAME WALL IN BOTH `int_walls_20cm_m` AND `int_walls_10cm_m` — the two groups must be strictly mutually exclusive (`int_walls_total_m = int_walls_20cm_m + int_walls_10cm_m`).
-5. DISTINGUISH THIN PARTITIONS (10cm / 15cm) FROM 20cm MAIN WALLS:
-   - Check the drawing's wall-thickness legend/notes AND visually compare drawn wall line-pair thicknesses across the plan.
-   - Put ALL thinner non-structural interior partitions (100mm/10cm or 150mm/15cm hollow block: visibly thinner walls around bathrooms/toilets/WCs/washrooms, dressing rooms & walk-in closets, pantry/laundry/store/maid dividers, shafts/ducts, and thin secondary partitions) into `int_walls_10cm_m`.
-   - Put full-thickness 200mm (20cm) main structural/acoustic room-dividing walls (staircase/lift walls, majlis/living main dividers, main bedroom walls drawn at full 200mm thickness) into `int_walls_20cm_m`.
-   - Return `int_walls_10cm_m: 0.0` ONLY when every single internal wall on the plan is clearly drawn at full 200mm thickness.
+STEP 1 — INSPECT ACTUAL DRAWN WALL THICKNESSES ON THIS PLAN (NEVER GUESS A FIXED RATIO!):
+- Zoom mentally into the double-line thickness of interior partition walls and compare them directly against the outer 200mm (20cm) exterior facade wall, AND look for printed wall-thickness ticks ("10", "15", "20", "100", "150", "200") along dimension chains!
+- Identify which wall system THIS drawing actually uses:
+  (A) "mostly_20cm": Almost ALL room-to-room walls (bedrooms, living, corridors, kitchen, baths) are drawn at the SAME full 200mm width as the outer facade wall; ONLY small toilet/shaft/closet/dressing dividers are thin 100mm (10cm).
+  (B) "heavy_10cm": Most interior partitions (bathrooms, WCs, dressing rooms, closets, pantries, laundries, maid rooms, corridors, and non-structural bedroom partitions) are drawn CLEARLY THINNER (~half the outer wall width, or labelled 10/100/15/150), while ONLY main structural/staircase/lift/majlis walls are 200mm (20cm).
+  (C) "balanced": Roughly 35–45% thin 10cm partitions (wet rooms, dressing, closets, utility, secondary partitions) and 55–65% full 20cm walls.
 
-Extract (ALL in METRES):
-- "int_walls_20cm_m": total length (METRES) of internal 20cm (200mm) main room-dividing walls on this floor.
-- "int_walls_10cm_m": total length (METRES) of thin 10cm/15cm (100mm/150mm) non-structural interior partitions on this floor.
-- "int_walls_total_m": total combined length (METRES) of ALL internal walls on this floor (`int_walls_20cm_m + int_walls_10cm_m`).
-- "wall_thickness_printed": true if the plan explicitly labels `200mm`/`150mm`/`100mm` (or `20cm`/`15cm`/`10cm`) wall thicknesses OR visibly draws thinner partitions distinct from 200mm walls, else false.
+STEP 2 — EXHAUSTIVE TWO-SWEEP TAKEOFF (COUNT EVERY INTERNAL WALL ONCE — NEVER STOP EARLY!):
+1. EXCLUDE ALL EXTERNAL PERIMETER / FACADE WALLS completely — NEVER list outer facade walls!
+2. TWIN / MIRRORED VILLAS: If the plan shows two symmetrical/mirrored units side-by-side, list ALL internal walls across BOTH units (counting the shared party wall once).
+3. SWEEP A (`horizontal_walls`): Scan systematically from TOP to BOTTOM of the floor plan and list EVERY horizontal (East-West) internal partition wall segment between adjacent spaces.
+4. SWEEP B (`vertical_walls`): Scan systematically from LEFT to RIGHT of the floor plan and list EVERY vertical (North-South) internal partition wall segment between adjacent spaces.
+5. COMPLETENESS CHECK: A real UAE villa floor of 120–280 m² typically has 12–20 horizontal internal wall segments AND 12–20 vertical internal wall segments (~24–40 segments total, ~50–100 m per floor). Do NOT stop after listing only the large rooms — you MUST include EVERY bathroom, toilet, WC, washroom, dressing room, closet/wardrobe, corridor/passage, staircase/lift shaft, pantry, store, maid room, and laundry wall!
+6. Each entry MUST include `"between": "Space A / Space B"`, `"length_m"` (metres from printed dimensions), and `"thickness_cm"` (`20` or `10`).
+7. Set `int_walls_20cm_m` = EXACT sum of `length_m` of all 20cm segments across `horizontal_walls` + `vertical_walls`, and `int_walls_10cm_m` = EXACT sum of all 10cm (or 15cm) segments.
 
 Return ONLY this JSON (no markdown):
 {
+  "wall_system": "mostly_20cm|heavy_10cm|balanced",
+  "horizontal_walls": [
+    {"between": "Room A / Room B", "length_m": 4.0, "thickness_cm": 20}
+  ],
+  "vertical_walls": [
+    {"between": "Room C / Room D", "length_m": 3.2, "thickness_cm": 10}
+  ],
   "int_walls_10cm_m": 0.0,
   "int_walls_20cm_m": 0.0,
   "int_walls_total_m": 0.0,
@@ -34,6 +39,131 @@ Return ONLY this JSON (no markdown):
   "confidence": "high|medium|low",
   "notes": ""
 }"""
+
+
+_THIN_PARTITION_RE = None
+_MAIN_CORE_RE = None
+
+
+def sum_wall_segments(wall_data: dict) -> dict:
+    """Deterministically sum itemized `segments` into `int_walls_20cm_m` and `int_walls_10cm_m`
+    (deduplicating identical room-pair entries and rejecting bogus <0.3m or >18m segments).
+    Eliminates LLM scalar canned-template hallucinations (e.g. 88.0m / 24.5m).
+
+    UAE Municipality / QS architectural partition rule:
+    When Gemini stamps `thickness_cm: 20` generically on every segment without explicit
+    printed thickness labels, non-structural wet/dressing/closet/utility partitions
+    (BOTH sides secondary wet/dressing/utility, OR a short <= 2.8m internal bath/WC/dress/
+    store/laundry divider NOT bordering a main structural core/living/majlis/corridor)
+    are classified as 10cm (100mm) non-structural hollow blockwork."""
+    import re
+    global _THIN_PARTITION_RE, _MAIN_CORE_RE
+    if _THIN_PARTITION_RE is None:
+        _THIN_PARTITION_RE = re.compile(
+            r"\b(?:BATH|M\.?BATH|TOILET|TOIL|W\.?C|WC|WASH|POWDER|SHOWER|"
+            r"DRESS\w*|DRS|CLOSET|WARDROBE|STORE|STORAGE|LAUND\w*|PANTRY|"
+            r"IRON\w*|DUCT|SHAFT|ENSUITE|MAID|HW)\b",
+            re.IGNORECASE,
+        )
+        _MAIN_CORE_RE = re.compile(
+            r"\b(?:STAIR\w*|LIFT|ELEVATOR|EXTERIOR|FACADE|PARTY|"
+            r"MAJLIS|LIVING|DINING|HALL|FOYER|CORRIDOR|PASSAGE|LOBBY)\b",
+            re.IGNORECASE,
+        )
+    if not isinstance(wall_data, dict):
+        return {}
+    out = dict(wall_data)
+    segs = wall_data.get("segments") or wall_data.get("wall_segments")
+    if not (isinstance(segs, list) and len(segs) >= 2):
+        _hw = wall_data.get("horizontal_walls") or []
+        _vw = wall_data.get("vertical_walls") or []
+        if isinstance(_hw, list) or isinstance(_vw, list):
+            segs = (
+                [dict(s, _axis="H") for s in _hw if isinstance(s, dict)]
+                + [dict(s, _axis="V") for s in _vw if isinstance(s, dict)]
+            )
+    if isinstance(segs, list) and len(segs) >= 2:
+        seen = set()
+        sum_20 = 0.0
+        sum_10 = 0.0
+        valid_segs = []
+        _ws_mode = str(wall_data.get("wall_system") or "").strip().lower()
+        _thk_printed = bool(wall_data.get("wall_thickness_printed", False))
+        _raw_10_pre = 0.0
+        _raw_20_pre = 0.0
+        for _s0 in segs:
+            if not isinstance(_s0, dict):
+                continue
+            try:
+                _l0 = float(_s0.get("length_m") or _s0.get("length") or 0.0)
+                _t0 = float(_s0.get("thickness_cm") or _s0.get("thickness") or 20.0)
+            except (TypeError, ValueError):
+                continue
+            if not (0.30 <= _l0 <= 18.0):
+                continue
+            if _t0 >= 80.0:
+                _t0 /= 10.0
+            if _t0 < 17.5:
+                _raw_10_pre += _l0
+            else:
+                _raw_20_pre += _l0
+        _respect_mostly_20 = (_ws_mode == "mostly_20cm" and _raw_10_pre >= 4.0)
+        # Structural Core 20cm Wall Invariant: a UAE villa floor can NEVER have 0% 20cm walls
+        # (or >70% 10cm without explicit printed wall thicknesses) — stair/lift shafts, majlis,
+        # living, dining, foyer, and long main spans (>= 4.2m) are 200mm hollow blockwork!
+        _enforce_core_20 = (
+            (_raw_10_pre + _raw_20_pre) > 0.0
+            and (_raw_20_pre <= 0.5 or (not _thk_printed and (_raw_10_pre / (_raw_10_pre + _raw_20_pre)) > 0.70))
+        )
+        for s in segs:
+            if not isinstance(s, dict):
+                continue
+            try:
+                L = float(s.get("length_m") or s.get("length") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if not (0.30 <= L <= 18.0):
+                continue
+            try:
+                thk = float(s.get("thickness_cm") or s.get("thickness") or 20.0)
+            except (TypeError, ValueError):
+                thk = 20.0
+            if thk >= 80.0:
+                thk /= 10.0  # mm -> cm
+            between = str(s.get("between") or s.get("location") or "").strip()
+            parts_raw = [p.strip() for p in between.replace("-", "/").split("/") if p.strip()]
+            parts = sorted(p.lower() for p in parts_raw)
+            sig = ("/".join(parts), round(L, 1)) if parts else (f"seg_{len(valid_segs)}", round(L, 1))
+            if parts and sig in seen:
+                continue
+            seen.add(sig)
+            both_thin = len(parts_raw) >= 2 and all(_THIN_PARTITION_RE.search(x) for x in parts_raw)
+            any_thin = bool(_THIN_PARTITION_RE.search(between))
+            any_core = bool(_MAIN_CORE_RE.search(between))
+            if _enforce_core_20:
+                # Reclaim structural core / main-space / long-span walls back to 20cm when AI stamped 10cm everywhere
+                if any_core or (not any_thin) or L >= 4.2:
+                    is_10cm = False
+                else:
+                    is_10cm = True
+            elif _respect_mostly_20:
+                is_10cm = (thk < 17.5) or (both_thin and not any_core)
+            elif _ws_mode == "mostly_20cm":
+                is_10cm = (thk < 17.5) or (both_thin and not any_core) or (any_thin and not any_core and L <= 2.8)
+            else:
+                is_10cm = (thk < 17.5) or (both_thin and not any_core) or (any_thin and not any_core and L <= 3.6)
+            eff_thk = 10 if is_10cm else 20
+            if is_10cm:
+                sum_10 += L
+            else:
+                sum_20 += L
+            valid_segs.append({"between": between, "length_m": round(L, 2), "thickness_cm": eff_thk})
+        if (sum_20 + sum_10) > 0.0:
+            out["segments"] = valid_segs
+            out["int_walls_20cm_m"] = round(sum_20, 2)
+            out["int_walls_10cm_m"] = round(sum_10, 2)
+            out["int_walls_total_m"] = round(sum_20 + sum_10, 2)
+    return out
 
 async def extract_wall_data(image_path: str, key_manager: KeyManager = None) -> dict:
     from workflow.step3_extract import _ask_ai_with_retry

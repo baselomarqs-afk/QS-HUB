@@ -24,7 +24,7 @@ def reconstruct_project_inputs(state_data: dict):
     for page_key, page in ext_res.items():
         if not isinstance(page, dict) or not page.get("_ok"):
             continue
-        dtype = page.get("drawing_type") or page.get("detected_type")
+        dtype = page.get("detected_type") or page.get("drawing_type")
         if not dtype:
             continue
             
@@ -232,13 +232,29 @@ def reconstruct_project_inputs(state_data: dict):
                 for _sl_key in ("slab_1st", "slab_2nd", "roof_slab"):
                     _existing_sl_beams = (schedules.get(_sl_key) or {}).get("beams") or []
                     if _existing_sl_beams:
+                        _seen_sl_mks = set()
                         for _sb in _existing_sl_beams:
                             _smk = normalize_mark(str(_sb.get("mark") or "").strip())
+                            if _smk:
+                                _seen_sl_mks.add(_smk)
                             if _smk in bs_by_mark:
                                 _src_b = bs_by_mark[_smk]
                                 for _dk in ("width", "width_m", "width_mm", "depth", "depth_m", "depth_mm"):
                                     if not _sb.get(_dk) and _src_b.get(_dk):
                                         _sb[_dk] = _src_b[_dk]
+                        # Also merge missing beam marks (e.g. inverted beams `B3 INV`, `CB INV`) extracted
+                        # with explicit lengths from a companion beam_slab_schedule on the EXACT SAME page!
+                        _m_pg_bs = re.search(r"_p(\d+)_", str(page_key))
+                        if _m_pg_bs and any(
+                            f"_p{_m_pg_bs.group(1)}_{_sl_key}" in str(_ek)
+                            for _ek in ext_res.keys()
+                        ):
+                            for _nb_s in new_beams:
+                                _nmk = normalize_mark(str(_nb_s.get("mark") or "").strip())
+                                _nlen = float(_nb_s.get("length") or _nb_s.get("length_m") or 0)
+                                if _nmk and _nmk not in _seen_sl_mks and _nlen > 0:
+                                    _existing_sl_beams.append(dict(_nb_s))
+                                    _seen_sl_mks.add(_nmk)
                 roof_bs = [
                     b for b in merged_bs
                     if str(b.get("level") or "").lower() in ("roof", "top_roof")
@@ -284,7 +300,7 @@ def reconstruct_project_inputs(state_data: dict):
     for page_key, page in ext_res.items():
         if not isinstance(page, dict) or not page.get("_ok"):
             continue
-        dtype = page.get("drawing_type") or page.get("detected_type")
+        dtype = page.get("detected_type") or page.get("drawing_type")
         if dtype in ["schedules", "door_schedule", "window_schedule", "arch_doors", "arch_windows"]:
             for d in (page.get("doors") or []):
                 mk = normalize_mark(str(d.get("mark") or d.get("type") or "").strip())
@@ -354,12 +370,17 @@ def reconstruct_project_inputs(state_data: dict):
         h_m = _extract_dim_m(r, ("height_m", "height"), ("height_mm",))
         mk_u = str(r.get("mark") or r.get("type") or "").strip().upper()
         if is_window:
-            # Guard against F.F.L. level tags (e.g. 7.77m) even for count <= 3
+            # Guard against F.F.L. level tags (e.g. 7.77m) leaking onto repeated window marks (qty >= 3),
+            # while preserving genuine double-height staircase/foyer feature glass (qty <= 2, up to 6.8m)!
             is_curtain_panel = mk_u.startswith(("CW", "P", "ST", "CURTAIN", "STAIR")) and qty <= 2
+            is_double_height_feature = (qty <= 2) and (4.2 < h_m <= 6.8)
             if h_m > 4.2:
-                h_m = min(h_m, 6.0) if is_curtain_panel else 2.8
-                r["size_source"] = "clamped_elevation_tag"
-                r["_clamped"] = True
+                if is_double_height_feature:
+                    pass  # Keep real double-height atrium/stair glass height (qty <= 2)
+                else:
+                    h_m = min(h_m, 6.0) if is_curtain_panel else 2.8
+                    r["size_source"] = "clamped_elevation_tag"
+                    r["_clamped"] = True
         else:
             # Fix #6: Physical guard against bogus door heights (e.g. Train 10 1.92 x 7.97 m door!)
             if h_m > 4.2:
@@ -397,7 +418,7 @@ def reconstruct_project_inputs(state_data: dict):
     for page_key, page in ext_res.items():
         if not isinstance(page, dict) or not page.get("_ok"):
             continue
-        dtype = page.get("drawing_type") or page.get("detected_type")
+        dtype = page.get("detected_type") or page.get("drawing_type")
         if dtype in ["ground_floor_plan", "first_floor_plan", "second_floor_plan", "roof_floor_plan"]:
             if not openings.get("doors"):
                 doors = page.get("total_doors_count")
@@ -487,9 +508,45 @@ def reconstruct_project_inputs(state_data: dict):
 
         openings["_source"] = "ai_schedule_merged" if keep_ai_windows else "vector_text"
 
-    # Re-sync totals strictly to the final table rows (so UI box and table can NEVER disagree)
+    # Re-sync totals strictly to the final table rows (so UI box and table can NEVER disagree),
+    # EXCEPT when a type-only / unverified schedule (no vector plan count_source) has fewer rows
+    # than the enclosed-room door count extracted directly from floor plans (scanned/outlined PDFs)!
+    _plan_non_corr_doors = 0
+    _seen_door_flrs = set()
+    _non_door_room_kw = (
+        "corridor", "hall", "lobby", "foyer", "passage", "living",
+        "dining", "stair", "balcony", "terrace", "dress", "wash", "open", "void",
+    )
+    _enclosed_door_kw = (
+        "bed", "bath", "toilet", "toil", "w.c", "wc", "maid", "laund",
+        "iron", "store", "kitch", "majlis", "guest", "powder", "study",
+        "office", "prayer", "pantry",
+    )
+    for _pk_d, _pg_d in ext_res.items():
+        if not isinstance(_pg_d, dict) or not _pg_d.get("_ok"):
+            continue
+        _dt_d = _pg_d.get("detected_type") or _pg_d.get("drawing_type")
+        if _dt_d in ("ground_floor_plan", "first_floor_plan", "second_floor_plan") and _dt_d not in _seen_door_flrs and _pg_d.get("rooms"):
+            _seen_door_flrs.add(_dt_d)
+            for _rm_d in (_pg_d.get("rooms") or []):
+                if not isinstance(_rm_d, dict):
+                    continue
+                _rnm = str(_rm_d.get("name") or "").lower()
+                if any(_xk in _rnm for _xk in _non_door_room_kw):
+                    continue
+                _dc_raw = _rm_d.get("doors_count")
+                if _dc_raw is not None:
+                    _plan_non_corr_doors += int(_dc_raw or 0)
+                elif any(_ek in _rnm for _ek in _enclosed_door_kw):
+                    _plan_non_corr_doors += 1
     if openings.get("doors"):
-        openings["totals"]["door_count"] = sum(int(d.get("count") or 0) for d in openings["doors"])
+        _sched_d_sum = sum(int(d.get("count") or 0) for d in openings["doors"])
+        _all_vec_door_src = all(bool(d.get("count_source")) for d in openings["doors"])
+        _all_ones_d = all(int(d.get("count") or 0) <= 1 for d in openings["doors"])
+        if not _all_vec_door_src and (_all_ones_d or _sched_d_sum < 12) and _plan_non_corr_doors > _sched_d_sum:
+            openings["totals"]["door_count"] = _plan_non_corr_doors
+        else:
+            openings["totals"]["door_count"] = _sched_d_sum
     if openings.get("windows"):
         openings["totals"]["window_area"] = round(
             sum(float(w.get("width_m") or 0) * float(w.get("height_m") or 0) * int(w.get("count") or 0) for w in openings["windows"]),
@@ -561,12 +618,28 @@ def reconstruct_project_inputs(state_data: dict):
         "setback", "courtyard", "open yard", "ramp", "مسبح", "موقف", "حديقة",
     )
 
+    # Identify main-villa floor plan areas per floor type so tiny accessory-building plans
+    # (e.g. a 14 m² Guard Room misclassified as ground_floor_plan) never overwrite or pollute
+    # the Main Villa floor/wall totals when a real >= 80 m² main floor plan exists.
+    _main_floor_max_by_dt: dict[str, float] = {}
+    for _pk_m, _pg_m in ext_res.items():
+        if not isinstance(_pg_m, dict) or not _pg_m.get("_ok"):
+            continue
+        _dt_m = _pg_m.get("drawing_type") or _pg_m.get("detected_type")
+        if _dt_m in floor_map:
+            _a_m = float(_pg_m.get("total_floor_area") or _pg_m.get("floor_area") or 0.0)
+            if _a_m > _main_floor_max_by_dt.get(_dt_m, 0.0):
+                _main_floor_max_by_dt[_dt_m] = _a_m
+
     for page_key, page in ext_res.items():
         if not isinstance(page, dict) or not page.get("_ok"):
             continue
-        dtype = page.get("drawing_type") or page.get("detected_type")
+        dtype = page.get("detected_type") or page.get("drawing_type")
         if dtype in floor_map:
             fk = floor_map[dtype]
+            _raw_chk_a = float(page.get("total_floor_area") or page.get("floor_area") or 0.0)
+            if dtype in ("ground_floor_plan", "first_floor_plan") and _main_floor_max_by_dt.get(dtype, 0.0) >= 80.0 and 0 < _raw_chk_a < 55.0:
+                continue
             # Deterministically compute wet rooms, balconies, and outdoor exclusions from extracted rooms list
             # so small bathrooms/laundries/pantries/balconies are never dropped and outdoor pools/terraces
             # never inflate enclosed indoor floor area!
@@ -627,8 +700,11 @@ def reconstruct_project_inputs(state_data: dict):
                     "dry_perimeter": page.get("dry_perimeter") or 0.0,
                     "balcony_area": page_balc_area,
                     "height": page.get("floor_height") or page.get("floor_height_m") or 4.0,
+                    "rooms_area_sum": round(rm_indoor_area, 2),
                 }
             else:
+                if rm_indoor_area > float(floors[fk].get("rooms_area_sum") or 0.0):
+                    floors[fk]["rooms_area_sum"] = round(rm_indoor_area, 2)
                 # Never overwrite a real wet_area / wet_perimeter / balcony_area with a smaller/zero value!
                 if page_wet_area > float(floors[fk].get("wet_area") or 0.0):
                     floors[fk]["wet_area"] = page_wet_area
@@ -813,7 +889,7 @@ def reconstruct_project_inputs(state_data: dict):
                 "drawing_type": page.get("drawing_type") or page.get("detected_type"),
                 "model_used": page.get("model_used") or page.get("_model_used"),
             })
-        dtype = page.get("drawing_type") or page.get("detected_type")
+        dtype = page.get("detected_type") or page.get("drawing_type")
         if dtype == "ground_floor_plan":
             if not confirmed.get("gf_area") or confirmed.get("gf_area") < 30.0:
                 confirmed["gf_area"] = page.get("total_floor_area") or page.get("floor_area") or 0.0
@@ -894,14 +970,20 @@ def reconstruct_project_inputs(state_data: dict):
             fk = floor_map.get(dtype)
             if not fk or (floors.get(fk) or {}).get("is_stair_room") or fk in _seen_wall_floors:
                 continue
-            val_10 = float(page.get("int_walls_10cm_m") or 0.0)
-            val_20 = float(page.get("int_walls_20cm_m") or 0.0)
+            # If itemized room-to-room wall_segments were extracted, recompute deterministic 20cm/10cm split
+            if page.get("wall_segments"):
+                from workflow.wall_extractor import sum_wall_segments
+                _sw = sum_wall_segments(page)
+                val_10 = float(_sw.get("int_walls_10cm_m") or 0.0)
+                val_20 = float(_sw.get("int_walls_20cm_m") or 0.0)
+            else:
+                val_10 = float(page.get("int_walls_10cm_m") or 0.0)
+                val_20 = float(page.get("int_walls_20cm_m") or 0.0)
 
-            # Prevent double-counting the same wall in both 10cm and 20cm:
-            # If total_m was printed and val_10 + val_20 exceeds it, or val_10 > val_20 when
-            # wall_thickness_printed is False, flag for review and trim overlap cleanly.
+            # Prevent double-counting the same wall in both 10cm and 20cm (for scalar extractions ONLY;
+            # NEVER let arch_extractor's legacy int_walls_length crush itemized wall_segments!).
             tot_iw_raw = float(page.get("int_walls_total_m") or page.get("int_walls_length") or 0.0)
-            if val_10 > 0 and val_20 > 0 and tot_iw_raw > 0 and (val_10 + val_20) > tot_iw_raw * 1.15:
+            if not page.get("wall_segments") and val_10 > 0 and val_20 > 0 and tot_iw_raw > 0 and (val_10 + val_20) > tot_iw_raw * 1.15:
                 _scale_w = tot_iw_raw / (val_10 + val_20)
                 val_10 = round(val_10 * _scale_w, 2)
                 val_20 = round(val_20 * _scale_w, 2)
@@ -929,20 +1011,26 @@ def reconstruct_project_inputs(state_data: dict):
                 else:
                     _wall_any_missing = True
             elif not confirmed.get("walls_user_verified"):
-                # Fix #2 lossless plumbing: take max per floor and never drop thin 10cm residual!
+                # Fix #2 lossless plumbing: when itemized wall_segments were recomputed cleanly via
+                # sum_wall_segments(), write them authoritatively; otherwise take max per floor!
                 w_fk = walls.setdefault(fk, {"internal_total_m": 0.0, "internal_10cm_m": 0.0, "internal_20cm_m": 0.0})
-                if val_10 > float(w_fk.get("internal_10cm_m") or 0.0):
+                if page.get("wall_segments"):
                     w_fk["internal_10cm_m"] = round(val_10, 2)
-                if val_20 > float(w_fk.get("internal_20cm_m") or 0.0):
                     w_fk["internal_20cm_m"] = round(val_20, 2)
-                _wt = float(w_fk.get("internal_total_m") or 0.0)
-                _w20 = float(w_fk.get("internal_20cm_m") or 0.0)
-                _w10 = float(w_fk.get("internal_10cm_m") or 0.0)
-                if _w20 > 0 and _wt > (_w20 + _w10 + 0.5):
-                    _res10 = round(_wt - _w20, 2)
-                    w_fk["internal_10cm_m"] = _res10
-                    val_10 = max(val_10, _res10)
-                w_fk["internal_total_m"] = round(max(_wt, float(w_fk.get("internal_10cm_m") or 0.0) + float(w_fk.get("internal_20cm_m") or 0.0)), 2)
+                    w_fk["internal_total_m"] = round(val_10 + val_20, 2)
+                else:
+                    if val_10 > float(w_fk.get("internal_10cm_m") or 0.0):
+                        w_fk["internal_10cm_m"] = round(val_10, 2)
+                    if val_20 > float(w_fk.get("internal_20cm_m") or 0.0):
+                        w_fk["internal_20cm_m"] = round(val_20, 2)
+                    _wt = float(w_fk.get("internal_total_m") or 0.0)
+                    _w20 = float(w_fk.get("internal_20cm_m") or 0.0)
+                    _w10 = float(w_fk.get("internal_10cm_m") or 0.0)
+                    if _w20 > 0 and _wt > (_w20 + _w10 + 0.5):
+                        _res10 = round(_wt - _w20, 2)
+                        w_fk["internal_10cm_m"] = _res10
+                        val_10 = max(val_10, _res10)
+                    w_fk["internal_total_m"] = round(max(_wt, float(w_fk.get("internal_10cm_m") or 0.0) + float(w_fk.get("internal_20cm_m") or 0.0)), 2)
             _record_origin("int_walls_20cm_m", page_key, page)
             _record_origin("int_walls_10cm_m", page_key, page)
 
@@ -1026,8 +1114,18 @@ def reconstruct_project_inputs(state_data: dict):
             kv[0],
         ),
     )
+    _has_ftg_populated_sheet = any(
+        isinstance(pg, dict) and pg.get("_ok")
+        and (pg.get("drawing_type") or pg.get("detected_type")) == "foundations"
+        and bool(pg.get("footings"))
+        for pg in ext_res.values()
+    )
     for page_key, page in _ordered_pages:
+        _pg_dt_any = page.get("drawing_type") or page.get("detected_type")
+        _is_empty_dup_ftg = (_pg_dt_any == "foundations" and _has_ftg_populated_sheet and not page.get("footings"))
         for field in _ANY_PAGE_FIELDS:
+            if _is_empty_dup_ftg and field in ("longest_length", "longest_width"):
+                continue
             cur_v = float(confirmed.get(field) or 0)
             # For longest_length / longest_width, ignore single-room reads (< 7.5m) if a real outer dimension exists
             if cur_v > 0 and not (field in ("longest_length", "longest_width") and cur_v < 7.5 and sources.get(field) != "User Verified"):
@@ -1090,6 +1188,9 @@ def reconstruct_project_inputs(state_data: dict):
         _alt_ll, _alt_lw = 0.0, 0.0
         _alt_max_b = (_plot_cap * 0.82) if _plot_cap >= 120.0 else min(_bbox * 0.75, 650.0)
         for _pk_b, _pg_b in _ordered_pages:
+            _dt_b = _pg_b.get("drawing_type") or _pg_b.get("detected_type")
+            if _dt_b == "foundations" and _has_ftg_populated_sheet and not _pg_b.get("footings"):
+                continue
             _cll = float(_pg_b.get("longest_length") or _pg_b.get("overall_length_m") or 0)
             _clw = float(_pg_b.get("longest_width") or _pg_b.get("overall_width_m") or 0)
             _cb = _cll * _clw
@@ -1195,15 +1296,15 @@ def reconstruct_project_inputs(state_data: dict):
         _up_main_peers = [p for p in _main_floor_peers if p > _cur_gf * 1.15]
         _up_all_peers = [p for p in _slab_floor_peers if p > _cur_gf * 1.15]
         _peers_for_heal = _up_main_peers if _up_main_peers else _up_all_peers
-        # Only use bbox×0.85 when NO real floor/slab peers exist AND gf_area is severely broken (<100 or <0.55×bbox)
-        if (_cur_gf < 100.0 or _gf_half_bbox) and not _peers_for_heal and _bbox_valid_vs_plot and 100.0 <= (_bbox * 0.85) <= _max_sane_floor:
-            _peers_for_heal = [round(_bbox * 0.85, 2)]
+        # Only use bbox×0.70 (courtyard/L-shaped fill) when NO real floor/slab peers exist AND gf_area is severely broken (<100 or <0.55×bbox)
+        if (_cur_gf < 100.0 or _gf_half_bbox) and not _peers_for_heal and _bbox_valid_vs_plot and 100.0 <= (_bbox * 0.70) <= _max_sane_floor:
+            _peers_for_heal = [round(_bbox * 0.70, 2)]
         if _peers_for_heal:
             _peers_for_heal.sort()
             _peer_ref = round(_peers_for_heal[(len(_peers_for_heal) - 1) // 2], 2)
             _allow_heal = (
                 (_cur_gf < 100.0 and _peer_ref >= 100.0)
-                or (_gf_half_bbox and _peer_ref > _cur_gf * 1.25)
+                or (_gf_half_bbox and _peer_ref > _cur_gf * 1.18)
                 or (_cur_gf >= 100.0 and len(_slab_floor_peers) >= 1 and _peer_ref >= 130.0 and _cur_gf < _peer_ref * 0.65)
             )
             if _allow_heal and (_plot_cap <= 0 or _peer_ref <= _plot_cap):
@@ -1387,7 +1488,7 @@ def reconstruct_project_inputs(state_data: dict):
         _realistic_rc = [c for c in _all_rc if 0 < c[0] <= _roof_upper_cap]
         _stair_floor = max(45.0, _main_floor_ref * 0.35) if _main_floor_ref >= 100.0 else 45.0
         _main_rc = [c for c in _realistic_rc if c[0] >= _stair_floor]
-        _picked_rc = max(_main_rc, key=lambda c: c[0]) if _main_rc else (max(_realistic_rc, key=lambda c: c[0]) if _realistic_rc else None)
+        _picked_rc = max(_main_rc, key=lambda c: c[0]) if _main_rc else None
         if _picked_rc is not None:
             confirmed["roof_slab_area"] = round(_picked_rc[0], 2)
             if _picked_rc[1]:
@@ -1395,6 +1496,22 @@ def reconstruct_project_inputs(state_data: dict):
                 _record_origin("roof_slab_area", _picked_rc[1], _picked_rc[2])
             elif "roof_slab_area" not in sources:
                 sources["roof_slab_area"] = "AI OCR"
+        elif _realistic_rc and _upper_floor_ref >= 80.0:
+            # Only a stairhead/upper-roof stub (< 45 m² or < 35% of main floor) was extracted;
+            # fall back to the uppermost full floor directly beneath the main roof and flag for review.
+            _stub_val = max(c[0] for c in _realistic_rc)
+            confirmed["roof_slab_area"] = round(_upper_floor_ref, 2)
+            sources["roof_slab_area"] = "Uppermost Floor Fallback (Verify)"
+            field_warnings["roof_slab_area"] = (
+                f"Extracted roof slab ({_stub_val:.1f} m²) appears to be a stair-room/partial roof (< 35% of main floor) — "
+                f"set to uppermost floor area ({_upper_floor_ref:.1f} m²); please verify main roof slab."
+            )
+        elif _realistic_rc:
+            _picked_fb = max(_realistic_rc, key=lambda c: c[0])
+            confirmed["roof_slab_area"] = round(_picked_fb[0], 2)
+            if _picked_fb[1]:
+                sources["roof_slab_area"] = "AI OCR"
+                _record_origin("roof_slab_area", _picked_fb[1], _picked_fb[2])
         elif _all_rc and _prev_ra <= 0:
             # Every roof candidate exceeded plot/footprint cap -> fall back to uppermost full floor
             # beneath the roof (1F on G+1, GF on G-only) rather than max(GF, 1F).
@@ -1432,6 +1549,30 @@ def reconstruct_project_inputs(state_data: dict):
     # (e.g. 64 m inside a 19.4×19.7 m = 78.2 m bounding box) to distort external blockwork, plaster,
     # tie beams, or sub-grade solid block!
     _gf_chk_p = float(confirmed.get("gf_area") or 0.0)
+    # Check whether RAW GF & 1F architectural plans independently agree on ext_perimeter (within ±5%)
+    # BEFORE any GF->1F perimeter copying, and satisfy the isoperimetric inequality (P/4)^2 >= gf_area * 0.98.
+    # If they genuinely agree independently (e.g. both 56.2m), do NOT overwrite with a single foundations bbox!
+    _raw_gf_ep_vals = [
+        float(pg.get("ext_perimeter") or 0.0)
+        for pg in ext_res.values()
+        if isinstance(pg, dict) and pg.get("_ok")
+        and (pg.get("detected_type") or pg.get("drawing_type")) == "ground_floor_plan"
+        and float(pg.get("ext_perimeter") or 0.0) >= 25.0
+    ]
+    _raw_1f_ep_vals = [
+        float(pg.get("ext_perimeter") or 0.0)
+        for pg in ext_res.values()
+        if isinstance(pg, dict) and pg.get("_ok")
+        and (pg.get("detected_type") or pg.get("drawing_type")) == "first_floor_plan"
+        and float(pg.get("ext_perimeter") or 0.0) >= 25.0
+    ]
+    _arch_gf_ep = _raw_gf_ep_vals[0] if _raw_gf_ep_vals else 0.0
+    _arch_1f_ep = _raw_1f_ep_vals[0] if _raw_1f_ep_vals else 0.0
+    _arch_ep_agreed = (
+        _arch_gf_ep >= 25.0 and _arch_1f_ep >= 25.0
+        and abs(_arch_gf_ep - _arch_1f_ep) <= max(_arch_gf_ep, _arch_1f_ep) * 0.05
+        and (_gf_chk_p <= 0.0 or ((_arch_gf_ep / 4.0) ** 2) >= _gf_chk_p * 0.98)
+    )
     if (
         _ll >= 7.5 and _lw >= 7.5 and _bbox >= 100.0
         and not _bbox_is_plot
@@ -1442,7 +1583,12 @@ def reconstruct_project_inputs(state_data: dict):
     ):
         _min_ortho_perim = round(2.0 * (_ll + _lw), 2)
         _cur_ep_chk = float(confirmed.get("ext_perimeter") or 0.0)
-        if 0 < _cur_ep_chk < _min_ortho_perim * 0.96:
+        if _arch_ep_agreed and _cur_ep_chk >= 25.0 and _min_ortho_perim > _cur_ep_chk * 1.08:
+            # Foundations bbox over-read relative to agreeing GF/1F architectural perimeter & GF area:
+            # preserve the agreeing architectural ext_perimeter (do NOT overwrite it with 2*(LL+LW)
+            # and do NOT shrink longest_length/width which drive foundation excavation footprint!).
+            pass
+        elif 0 < _cur_ep_chk < _min_ortho_perim * 0.96:
             confirmed["ext_perimeter"] = _min_ortho_perim
             if "gf" in confirmed.get("floors", {}):
                 confirmed["floors"]["gf"]["ext_perimeter"] = _min_ortho_perim
@@ -1565,6 +1711,7 @@ def reconstruct_project_inputs(state_data: dict):
     # - If missing, derive 2*(L+W) - gate_w ONLY when plot dimensions are real and no existing
     #   neighbor walls are marked, flagged clearly for Step 4 verification!
     _so_has_neighbor_excl = False
+    _so_from_bw_sheet = False
     _so_gate_w = 0.0
     _so_pl_best, _so_pw_best = 0.0, 0.0
     for page_key, page in ext_res.items():
@@ -1576,6 +1723,8 @@ def reconstruct_project_inputs(state_data: dict):
                 _so_gate_w = gate_w
             if page.get("has_existing_neighbor_walls"):
                 _so_has_neighbor_excl = True
+            if page.get("_from_boundary_wall_sheet"):
+                _so_from_bw_sheet = True
             if pl > 5.0 and pw > 5.0 and (pl * pw) > (_so_pl_best * _so_pw_best):
                 _so_pl_best, _so_pw_best = pl, pw
 
@@ -1587,8 +1736,8 @@ def reconstruct_project_inputs(state_data: dict):
         plot_perim = round(2.0 * (_so_pl_best + _so_pw_best), 2)
         cur_cl = float(confirmed.get("compound_length") or 0.0)
         # In UAE villa BOQs, compound wall is measured overall along the plot boundary perimeter
-        # (unless an explicit EXISTING BOUNDARY WALL excludes sides). Reject both doubled reads (> 1.05x)
-        # and partial streaming-vector under-reads (< 0.88x when no existing neighbor wall is marked)!
+        # (unless an explicit EXISTING BOUNDARY WALL excludes sides, or a dedicated Boundary Wall
+        # Layout sheet explicitly measured the exact new wall sides!).
         if cur_cl > plot_perim * 1.05 and sources.get("compound_length") != "User Verified":
             confirmed["compound_length"] = plot_perim
             confirmed["compound_length_is_estimated"] = True
@@ -1597,7 +1746,7 @@ def reconstruct_project_inputs(state_data: dict):
                 f"Extracted compound wall ({cur_cl:.1f} m) exceeded plot perimeter 2×({_so_pl_best:.1f}+{_so_pw_best:.1f}) = {plot_perim:.1f} m "
                 f"(likely double-counted) — capped to {plot_perim:.1f} m; please verify."
             )
-        elif (cur_cl <= 0.0 or (cur_cl < plot_perim * 0.88 and not _so_has_neighbor_excl)) and not _so_has_neighbor_excl and sources.get("compound_length") != "User Verified":
+        elif (cur_cl <= 0.0 or (cur_cl < plot_perim * 0.88 and not _so_has_neighbor_excl and not _so_from_bw_sheet)) and not _so_has_neighbor_excl and not _so_from_bw_sheet and sources.get("compound_length") != "User Verified":
             if plot_perim > 10.0:
                 confirmed["compound_length"] = plot_perim
                 confirmed["compound_length_is_estimated"] = True

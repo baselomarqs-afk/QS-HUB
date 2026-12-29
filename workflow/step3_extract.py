@@ -750,6 +750,13 @@ async def _ask_ai_with_retry(
             is_overloaded = any(code in low_err for code in ("503", "unavailable", "high demand", "overloaded"))
             is_transient = is_overloaded or any(code in low_err for code in ("429", "resource_exhausted", "quota"))
 
+            from utils.key_manager import is_invalid_api_key_error
+            if is_invalid_api_key_error(last_err):
+                if hasattr(mgr, "mark_key_invalid"):
+                    mgr.mark_key_invalid(current_key)
+                zero_quota_skips += 1
+                continue
+
             if is_bad_request:
                 consecutive_failures += 1
                 if consecutive_failures >= 3:
@@ -901,6 +908,29 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
             with open(image_path, "rb") as f: img_bytes = f.read()
         else:
             img_bytes = _png_bytes(page_arr)
+
+        # Outlined-vector foundation plans (fewer than 4 selectable F#/CF# marks in PDF text):
+        # render ONE ultra-crisp cropped plan image (excluding the right title-block strip) so
+        # footing labels are razor-sharp WITHOUT overlapping halves that cause double-counting!
+        if pdf_path and internal_page_idx is not None and os.path.exists(pdf_path):
+            _fnd_txt_marks = re.findall(r"\b(?:CF|SF|RF|F)\s*0*\d+\*?\b", page_texts or "", re.I)
+            if len(_fnd_txt_marks) < 4:
+                try:
+                    import fitz as _fitz_fn
+                    from pdf_engine.pdf_loader import PDF_RENDER_LOCK as _FN_LOCK
+                    with _FN_LOCK:
+                        with _fitz_fn.open(pdf_path) as _fndoc:
+                            if 0 <= internal_page_idx < len(_fndoc):
+                                _fnpg = _fndoc[internal_page_idx]
+                                _fnr = _fnpg.rect
+                                _fnx = _fnr.x0 + (_fnr.width * 0.80 if _fnr.width > _fnr.height else _fnr.width * 0.96)
+                                _fnclip = _fitz_fn.Rect(_fnr.x0, _fnr.y0, _fnx, _fnr.y1)
+                                _fsc = min(2400.0 / max(_fnclip.width, _fnclip.height, 1.0), 3.0)
+                                _fpix = _fnpg.get_pixmap(matrix=_fitz_fn.Matrix(_fsc, _fsc), clip=_fnclip, colorspace=_fitz_fn.csRGB, alpha=False)
+                                img_bytes = _fpix.tobytes("jpeg", jpg_quality=92)
+                                del _fpix
+                except Exception:
+                    pass
             
         async def run_foundations():
             from workflow.structural_extractors import FOUNDATION_DIMS_PROMPT, FOOTING_SCHEDULE_PROMPT
@@ -989,7 +1019,7 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
             if page_texts and page_texts.strip():
                 txt = f"\n\n--- RAW TEXT ---\n{page_texts}\n-----------------"
                 p1 += txt; p2 += txt
-            t1 = _ask_ai_with_retry(img_bytes, p1, mgr, force_reextract=force_reextract)
+            t1 = _ask_ai_with_retry(img_bytes, p1, mgr, force_reextract=force_reextract, use_thinking=True, thinking_budget=1024)
             t2 = _ask_ai_with_retry(img_bytes, p2, mgr, force_reextract=force_reextract, extra_images=table_crops, use_thinking=True, thinking_budget=1024)
             r1, r2 = await asyncio.gather(t1, t2)
             
@@ -1072,7 +1102,7 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
             if page_texts and page_texts.strip():
                 txt = f"\n\n--- RAW TEXT ---\n{page_texts}\n-----------------"
                 p1 += txt; p2 += txt
-            t1 = _ask_ai_with_retry(img_bytes, p1, mgr, force_reextract=force_reextract)
+            t1 = _ask_ai_with_retry(img_bytes, p1, mgr, force_reextract=force_reextract, use_thinking=True, thinking_budget=1024)
             t2 = _ask_ai_with_retry(img_bytes, p2, mgr, force_reextract=force_reextract, extra_images=table_crops, use_thinking=True, thinking_budget=1024)
             r1, r2 = await asyncio.gather(t1, t2)
             
@@ -1184,28 +1214,27 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
         else:
             img_bytes = _png_bytes(page_arr)
 
-        # Outlined-vector CAD floor plans (no selectable decimal dimension numbers in PDF text)
-        # often place the actual building plan in the left 75% of the sheet beside wide notes/title
-        # columns — render a crisp 1800px high-res JPEG of the plan region so outer dimension chains
-        # and small room dimensions are sharp and legible (peak RAM < 15 MB, freed immediately!).
+        # High-DPI Cropped-Building Rendering (ALL architectural floor plans — < 20 MB peak RAM):
+        # Strip off the right title-block strip (keep left 80% building plan region) and render ONE
+        # ultra-crisp 2400px JPEG so 20cm vs 10cm wall double-line widths, small wet-room dimensions,
+        # and door swings are razor-sharp WITHOUT overlapping halves that cause double-counting!
         if pdf_path and internal_page_idx is not None and os.path.exists(pdf_path):
-            _has_dim_text = len(re.findall(r"\b\d{1,2}\.\d{2}\b", page_texts or "")) >= 4
-            if not _has_dim_text:
-                try:
-                    import fitz as _fitz_fp
-                    from pdf_engine.pdf_loader import PDF_RENDER_LOCK as _FP_LOCK
-                    with _FP_LOCK:
-                        with _fitz_fp.open(pdf_path) as _fpdoc:
-                            if 0 <= internal_page_idx < len(_fpdoc):
-                                _fppg = _fpdoc[internal_page_idx]
-                                _fpr = _fppg.rect
-                                _fpclip = _fitz_fp.Rect(_fpr.x0, _fpr.y0, _fpr.x0 + _fpr.width * 0.80, _fpr.y1)
-                                _fpsc = min(1800.0 / max(_fpclip.width, _fpclip.height, 1.0), 2.5)
-                                _fppix = _fppg.get_pixmap(matrix=_fitz_fp.Matrix(_fpsc, _fpsc), clip=_fpclip, colorspace=_fitz_fp.csRGB, alpha=False)
-                                img_bytes = _fppix.tobytes("jpeg", jpg_quality=90)
-                                del _fppix
-                except Exception:
-                    pass
+            try:
+                import fitz as _fitz_fp
+                from pdf_engine.pdf_loader import PDF_RENDER_LOCK as _FP_LOCK
+                with _FP_LOCK:
+                    with _fitz_fp.open(pdf_path) as _fpdoc:
+                        if 0 <= internal_page_idx < len(_fpdoc):
+                            _fppg = _fpdoc[internal_page_idx]
+                            _fpr = _fppg.rect
+                            _x_end = _fpr.x0 + (_fpr.width * 0.80 if _fpr.width > _fpr.height else _fpr.width * 0.96)
+                            _fpclip = _fitz_fp.Rect(_fpr.x0, _fpr.y0, _x_end, _fpr.y1)
+                            _fpsc = min(2400.0 / max(_fpclip.width, _fpclip.height, 1.0), 3.0)
+                            _fppix = _fppg.get_pixmap(matrix=_fitz_fp.Matrix(_fpsc, _fpsc), clip=_fpclip, colorspace=_fitz_fp.csRGB, alpha=False)
+                            img_bytes = _fppix.tobytes("jpeg", jpg_quality=92)
+                            del _fppix
+            except Exception:
+                pass
             
         async def run_dedicated_extractors():
             from workflow.arch_extractor import ARCH_PROMPT
@@ -1235,13 +1264,13 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
             # 3x faster per floor plan); stay sequential on single-key setups.
             if mgr.key_count() >= 3:
                 arch_raw, wall_raw, open_raw = await asyncio.gather(
-                    _ask_ai_with_retry(img_bytes, arch_p, mgr, force_reextract=force_reextract),
-                    _ask_ai_with_retry(img_bytes, wall_p, mgr, force_reextract=force_reextract),
+                    _ask_ai_with_retry(img_bytes, arch_p, mgr, force_reextract=force_reextract, use_thinking=True, thinking_budget=1024),
+                    _ask_ai_with_retry(img_bytes, wall_p, mgr, force_reextract=force_reextract, use_thinking=True, thinking_budget=1024),
                     _ask_ai_with_retry(img_bytes, open_p, mgr, force_reextract=force_reextract),
                 )
             else:
-                arch_raw = await _ask_ai_with_retry(img_bytes, arch_p, mgr, force_reextract=force_reextract)
-                wall_raw = await _ask_ai_with_retry(img_bytes, wall_p, mgr, force_reextract=force_reextract)
+                arch_raw = await _ask_ai_with_retry(img_bytes, arch_p, mgr, force_reextract=force_reextract, use_thinking=True, thinking_budget=1024)
+                wall_raw = await _ask_ai_with_retry(img_bytes, wall_p, mgr, force_reextract=force_reextract, use_thinking=True, thinking_budget=1024)
                 open_raw = await _ask_ai_with_retry(img_bytes, open_p, mgr, force_reextract=force_reextract)
             
             arch_data = parse_json(arch_raw)
@@ -1268,8 +1297,14 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                         if "windows_count" in r_op: r_arch["windows_count"] = r_op["windows_count"]
                         break
             
-            # Inject walls (strictly preserve printed thickness split vs combined total!)
+            # Inject walls (deterministically sum itemized room-to-room segments when present!)
+            from workflow.wall_extractor import sum_wall_segments
+            wall_data = sum_wall_segments(wall_data)
             merged["wall_thickness_printed"] = bool(wall_data.get("wall_thickness_printed", False))
+            if wall_data.get("wall_system"):
+                merged["wall_system"] = wall_data.get("wall_system")
+            if wall_data.get("segments"):
+                merged["wall_segments"] = wall_data.get("segments")
             if wall_data.get("int_walls_10cm_m") is not None:
                 merged["int_walls_10cm_m"] = wall_data.get("int_walls_10cm_m")
             else:
@@ -1407,7 +1442,7 @@ Return ONLY this JSON structure (null for not found):
     hasher.update(full_prompt.encode('utf-8'))
     for cb in table_crops[:2]:
         hasher.update(cb)
-    hasher.update(f"|think={int(bool(_sync_thinking))}:1024".encode('utf-8'))
+    hasher.update(f"|dt={drawing_type}|think={int(bool(_sync_thinking))}:1024".encode('utf-8'))
     cache_key = hasher.hexdigest()
     
     if not force_reextract and os.path.exists(cache_file):
@@ -1416,7 +1451,9 @@ Return ONLY this JSON structure (null for not found):
                 with open(cache_file, "r", encoding="utf-8") as f:
                     cache_data = json.load(f)
             if cache_key in cache_data:
-                cached_res = cache_data[cache_key]
+                cached_res = dict(cache_data[cache_key])
+                cached_res["drawing_type"] = drawing_type
+                cached_res["detected_type"] = drawing_type
                 cached_res["_from_cache"] = True
                 return cached_res
         except Exception as cache_ex:
@@ -1638,6 +1675,13 @@ Return ONLY this JSON structure (null for not found):
             is_daily_quota = is_daily_quota_error(last_err)
             is_overloaded = any(code in low_err for code in ("503", "unavailable", "high demand", "overloaded"))
             is_transient = is_overloaded or any(code in low_err for code in ("429", "resource_exhausted", "quota"))
+
+            from utils.key_manager import is_invalid_api_key_error
+            if is_invalid_api_key_error(last_err):
+                if hasattr(mgr, "mark_key_invalid"):
+                    mgr.mark_key_invalid(current_key)
+                zero_quota_skips += 1
+                continue
 
             if is_bad_request:
                 consecutive_failures += 1

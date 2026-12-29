@@ -921,7 +921,7 @@ def test_roof_slab_plot_cap_gf_underread_half_bbox_subgrade_and_gf_compound_wall
     reconstruct_project_inputs(st2)
     assert st2["confirmed_auto_data"]["roof_slab_area"] == 220.0
 
-    # (c) gf_area = 107.87 m² with bbox = 15.0 × 14.67 = 220 m² (ratio 0.49 < 0.55) -> heals using bbox*0.85 <= plot!
+    # (c) gf_area = 107.87 m² with bbox = 15.0 × 14.67 = 220 m² (ratio 0.49 < 0.55) -> heals using courtyard fill bbox*0.70 <= plot!
     st3 = {
         "extraction_results": {
             "str_p1_fnd": {"_ok": True, "drawing_type": "foundations", "longest_length": 15.0, "longest_width": 14.67},
@@ -931,7 +931,7 @@ def test_roof_slab_plot_cap_gf_underread_half_bbox_subgrade_and_gf_compound_wall
         "confirmed_auto_data": {},
     }
     reconstruct_project_inputs(st3)
-    assert st3["confirmed_auto_data"]["gf_area"] == round(15.0 * 14.67 * 0.85, 2)
+    assert st3["confirmed_auto_data"]["gf_area"] == round(15.0 * 14.67 * 0.70, 2)
     assert "gf_area" in st3["confirmed_auto_data"]["field_warnings"]
 
     # (d) Sub-grade deterministic derivation with exc=1.25m, ftg=0.50m, tb=0.60m (without explicit pcc note)
@@ -1468,7 +1468,169 @@ def test_wave7_pomi_clear_height_subgrade_roof_and_door_preservation():
     assert floors_b["gf"]["floor_height"] == 4.32  # 4.60 - 0.28 clear structural height!
     assert floors_b["1f"]["floor_height"] == 4.34  # 4.60 - 0.26 clear structural height!
     assert floors_b["roof"]["slab_area"] == 312.5  # Cantilevered roof preserved in bridge too!
-    assert base_b["tb_total_length"] == round(56.2 * 2.2, 2)
+    assert base_b["tb_total_length"] == round(56.2 * 2.0, 2)
+
+
+def test_wave8_to_12_accuracy_and_reliability_invariants():
+    """Waves 8-12 general engineering & production reliability invariants:
+    1. 400 API_KEY_INVALID permanently disables only the broken key across all models.
+    2. Starred marks (C3*, F1*) preserved when distinct from unstarred marks in PDF word dedup.
+    3. Wall H+V grid-sweep sum_wall_segments(): deduplicates across axes and enforces structural-core
+       20cm invariant even when wall_thickness_printed=True with 0m of 20cm walls.
+    4. Classification: ROOF FLOOR COLUMN LAYOUT beats stale FIRST FLOOR COLUMN text in title block;
+       GROUND FLOOR SLAB LAYOUT classifies as slab_1st; ELEVATION E1-E4 classifies as elevations.
+    5. Data review: detected_type beats stale cached drawing_type; dedicated Boundary Wall sheet
+       length is never overwritten by full plot perimeter; raw agreeing GF/1F ext_perimeter is
+       preserved against oversized foundations bbox; tiny <55m² accessory plan never overrides main GF;
+       enclosed room doors recover count when type-only schedule lacks vector counts.
+    6. Bridge: Structural Load-Path GF column cap, Vision-only footing equilibrium guard, C0 neck/super
+       handling, Bay-Grid tie-beam geometry, and 0.24m slab-thickness deduction for drop beams."""
+    from utils.key_manager import KeyManager, is_invalid_api_key_error
+    from api.routers.extraction import _dedup_pdf_words_by_pos
+    from api.routers.data_review import reconstruct_project_inputs
+    from workflow.wall_extractor import sum_wall_segments
+    from engine.project_boq_bridge import build_inputs
+
+    # 1. Invalid API key detection & per-key ban
+    assert is_invalid_api_key_error("400 INVALID_ARGUMENT API_KEY_INVALID API key not valid")
+    assert not is_invalid_api_key_error("400 INVALID_ARGUMENT unknown field thinking_budget")
+    km = KeyManager(["BAD_KEY", "GOOD_KEY"])
+    km.mark_key_invalid("BAD_KEY")
+    assert all(u["exhausted"] for (k, _), u in km._usage.items() if k == "BAD_KEY")
+    assert all(not u["exhausted"] for (k, _), u in km._usage.items() if k == "GOOD_KEY")
+
+    # 2. Starred structural mark preservation (C3* distinct from C3)
+    words = [
+        (10.0, 10.0, 20.0, 18.0, "C3", 0, 0, 0),
+        (50.0, 10.0, 62.0, 18.0, "C3*", 0, 0, 0),
+    ]
+    deduped = _dedup_pdf_words_by_pos(words, target_marks={"C3", "C3*"})
+    tokens = [tok for tok, _, _ in deduped]
+    assert tokens.count("C3") == 1 and tokens.count("C3*") == 1
+
+    # 3. H+V wall segments + Structural Core 20cm Invariant (0m 20cm impossible on villa floor!)
+    ws_out = sum_wall_segments({
+        "wall_system": "heavy_10cm",
+        "wall_thickness_printed": True,
+        "horizontal_walls": [
+            {"between": "Majlis / Entrance Hall", "length_m": 5.0, "thickness_cm": 10},
+            {"between": "Bath / Dress", "length_m": 2.4, "thickness_cm": 10},
+        ],
+        "vertical_walls": [
+            {"between": "Entrance Hall / Majlis", "length_m": 5.0, "thickness_cm": 10},  # duplicate across axis
+            {"between": "Bedroom / Bath", "length_m": 2.6, "thickness_cm": 10},
+        ],
+    })
+    assert ws_out["int_walls_20cm_m"] == 5.0
+    assert ws_out["int_walls_10cm_m"] == 5.0
+
+    # 4. Structural & Architectural classification fixes
+    res_rc = _classify_single(
+        "ROOF FLOOR COLUMN LAYOUT\nFIRST FLOOR COLUMN LAYOUT",
+        "structural",
+        title_block_text="DRAWING TITLE: ROOF FLOOR COLUMN LAYOUT\nFIRST FLOOR COLUMN LAYOUT",
+    )
+    assert res_rc["detected_type"] == "columns_roof"
+    res_gfs = _classify_single(
+        "GROUND FLOOR SLAB LAYOUT\nSLAB THK 250MM",
+        "structural",
+        title_block_text="DRAWING TITLE: GROUND FLOOR SLAB LAYOUT",
+    )
+    assert res_gfs["detected_type"] == "slab_1st"
+    res_el = _classify_single(
+        "ELEVATION E1\nELEVATION E2\nF.F.L +0.60\nF.F.L +4.20",
+        "architectural",
+        title_block_text="DRAWING TITLE: ELEVATION E1 & E2",
+    )
+    assert res_el["detected_type"] == "elevations"
+
+    # 5. Data review invariants: detected_type priority, BoundaryWall protection, agreeing ep, <55m2 accessory guard
+    st = {
+        "extraction_results": {
+            "str_p4_gf": {
+                "_ok": True, "drawing_type": "ground_columns", "detected_type": "ground_columns",
+                "columns": [{"mark": "C1", "width_m": 0.2, "length_m": 0.6, "count": 6}],
+            },
+            "str_p5_1f": {
+                "_ok": True, "drawing_type": "columns_1f", "detected_type": "columns_1f",
+                "columns": [{"mark": "C1", "width_m": 0.2, "length_m": 0.6, "count": 6}],
+            },
+            "str_p6_roof": {
+                "_ok": True, "drawing_type": "columns_1f", "detected_type": "columns_roof",  # stale cache drawing_type!
+                "columns": [{"mark": "C1", "width_m": 0.2, "length_m": 0.6, "count": 2}],
+            },
+            "str_p7_fnd": {
+                "_ok": True, "drawing_type": "foundations", "detected_type": "foundations",
+                "longest_length": 15.3, "longest_width": 15.9,
+                "footings": [{"mark": "F1", "width": 2.0, "length": 2.0, "depth": 0.4, "count": 6}],
+            },
+            "arch_p1_site": {
+                "_ok": True, "drawing_type": "setting_out", "detected_type": "setting_out",
+                "plot_length_m": 35.0, "plot_width_m": 32.0, "plot_area": 1120.0,
+                "compound_length": 32.0, "_from_boundary_wall_sheet": True,
+            },
+            "arch_p2_gf": {
+                "_ok": True, "drawing_type": "ground_floor_plan", "detected_type": "ground_floor_plan",
+                "total_floor_area": 184.0, "ext_perimeter": 56.2,
+                "rooms": [
+                    {"name": "Bedroom 1", "area_m2": 20.0},
+                    {"name": "Bath 1", "area_m2": 5.0},
+                    {"name": "Kitchen", "area_m2": 16.0},
+                    {"name": "Majlis", "area_m2": 30.0},
+                ],
+            },
+            "arch_p3_guard": {
+                "_ok": True, "drawing_type": "ground_floor_plan", "detected_type": "ground_floor_plan",
+                "total_floor_area": 14.15, "ext_perimeter": 16.4,
+            },
+            "arch_p4_1f": {
+                "_ok": True, "drawing_type": "first_floor_plan", "detected_type": "first_floor_plan",
+                "total_floor_area": 184.0, "ext_perimeter": 56.2,
+                "rooms": [{"name": "Master Bedroom", "area_m2": 24.0}, {"name": "Bath 2", "area_m2": 6.0}],
+            },
+            "arch_p5_sched": {
+                "_ok": True, "drawing_type": "schedules", "detected_type": "schedules",
+                "doors": [{"mark": "D1", "width_m": 1.0, "height_m": 2.2, "count": 1}, {"mark": "D2", "width_m": 0.9, "height_m": 2.2, "count": 1}, {"mark": "D3", "width_m": 0.8, "height_m": 2.2, "count": 1}],
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(st)
+    cad = st["confirmed_auto_data"]
+    c1_row = next(c for c in cad["schedules"]["column_schedule"]["columns"] if c["mark"] == "C1")
+    assert c1_row["count_1f"] == 6 and c1_row["count_roof"] == 2
+    assert cad["compound_length"] == 32.0  # Dedicated Boundary Wall sheet NOT overwritten to 134m!
+    assert cad["ext_perimeter"] == 56.2  # Agreeing raw GF & 1F perimeter preserved!
+    assert cad["floors"]["gf"]["area"] == 184.0  # Tiny 14.15m² guard room skipped!
+    assert cad["openings"]["totals"]["door_count"] == 6  # Enclosed room doors > 3 type-only rows!
+
+    # 6. Bridge invariants: Bay-Grid tie beam & Vision-only footing equilibrium & C0 exclusion
+    base, floors, _ = build_inputs({
+        "longest_length": 18.0,
+        "longest_width": 16.0,
+        "gf_area": 240.0,
+        "ext_perimeter": 68.0,
+        "tb_total_length": 40.0,
+        "floors": {"gf": {"area": 240.0, "ext_perimeter": 68.0}},
+        "schedules": {
+            "foundation": {"footings": [{"mark": "F1", "width": 2.0, "length": 2.0, "depth": 0.4, "count": 30}]},
+            "column_schedule": {
+                "columns": [
+                    {"mark": "C0", "width_m": 0.2, "length_m": 0.3, "count_neck": 2, "count_gf": 2},
+                    {"mark": "C1", "width_m": 0.2, "length_m": 0.6, "count_neck": 16, "count_gf": 20},
+                ]
+            },
+        },
+    })
+    # C0 excluded from GF superstructure; C1 capped at count_neck=16!
+    gf_cols = floors["gf"]["columns_schedule"]
+    assert all(c["mark"] != "C0" for c in gf_cols)
+    assert next(c for c in gf_cols if c["mark"] == "C1")["count"] == 16
+    # Vision-only footings (30 > 18 * 1.15) scaled back to base column count!
+    assert sum(f["count"] for f in base["foundations_schedule"]) <= 20
+    # Bay-Grid tie-beam length raised above under-read 40m
+    assert base["tb_total_length"] >= 68.0 * 1.45
+
 
 
 

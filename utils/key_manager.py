@@ -150,6 +150,22 @@ def is_daily_quota_error(err_text: str) -> bool:
     )
 
 
+def is_invalid_api_key_error(err_text: str) -> bool:
+    """Detect HTTP 400 API_KEY_INVALID / expired / revoked API key errors so the
+    broken key is permanently removed from rotation instead of aborting valid pages."""
+    low = (err_text or "").lower()
+    return any(
+        marker in low
+        for marker in (
+            "api_key_invalid",
+            "api key not valid",
+            "api key expired",
+            "api_key_expired",
+            "invalid api key",
+        )
+    )
+
+
 def is_zero_quota_error(err_text: str) -> bool:
     """Detect Gemini 429 RESOURCE_EXHAUSTED responses whose tier quota limit is literally 0
     (e.g. 'limit: 0' or 'quota_limit_value: 0'), which retrying will never fix."""
@@ -321,6 +337,19 @@ class KeyManager:
                         u["exhausted"] = True
                         u["exhausted_at"] = now
                         u["permanent"] = True
+
+    def mark_key_invalid(self, key: str):
+        """Permanently disable an invalid/revoked API key across ALL models for this session
+        without touching any other healthy keys."""
+        if not key:
+            return
+        with self._lock:
+            now = time.time()
+            for combo, u in self._usage.items():
+                if combo[0] == key:
+                    u["exhausted"] = True
+                    u["exhausted_at"] = now
+                    u["permanent"] = True
 
     def mark_model_unavailable(self, model: str, key: str | None = None):
         """Disable (key, model) per-key on 404.

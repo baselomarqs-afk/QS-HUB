@@ -223,9 +223,17 @@ def _is_non_takeoff_sheet(raw_text: str, clean_text: str, pdf_type: str) -> tupl
             return True, "area_calculation_sheet"
 
         # Accessory / ancillary structure sheets (Car Shade, Pergola, Guard Room, Pump Room, etc.)
-        # Must NOT be misclassified as main villa roof_floor_plan or ground_floor_plan!
+        # Must NOT reject sheets whose PROJECT NAME merely lists "VILLA + GUARD ROOM + CAR PARKING SHADE"
+        # alongside door/window schedule details or opening marks!
+        _is_door_win_detail = (
+            _has_kw(up, r"\b(?:DOOR\s+JAMB|FRAME\s+TYPES?|SADDLE\s+TYPES?|WOODEN\s+DOORS?|ALUMINI?UM\s+OPENING)\b")
+            or len(set(re.findall(r"\b(?:W|DW|AD|SD|GD)\s*0*\d+\b", up))) >= 4
+        )
+        _is_project_title_bundle = _has_kw(up, r"\b(?:VILLA\s*\(?\s*G\.?R?\.?\s*\+|PROPOSED\s+(?:G\+\d|VILLA))\b")
         if (
             not _is_site_or_setting_out
+            and not _is_door_win_detail
+            and not _is_project_title_bundle
             and _room_cnt < 3
             and _mark_cnt < 5
             and _has_kw(
@@ -422,10 +430,13 @@ def _classify_structural(raw_text: str, clean_text: str, title_block_text: str |
                 best_c = "ground_columns"
             elif _match_str(r"\b(?:(?:2ND|SECOND)\s*(?:SLAB|FLOOR)?\s*TO\s+ROOF|(?:2ND|SECOND)\s+FLOOR\s+COL\w*)\b"):
                 best_c = "columns_2f"
+            elif (
+                _match_str(r"\b(?:ROOF\s+(?:FLOOR\s+)?COL\w*|PENTHOUSE\s+COL\w*|UPPER\s+ROOF\s+COL\w*|STAIR\s*(?:ROOM|CASE)\s+COL\w*|ROOF\s+TO\s+(?:UPPER|TOP))\b")
+                and not _match_str(r"\b(?:F\.?\s*FLOOR|FIRST|1ST)\s*(?:SLAB|FLOOR)?\s*TO\s+ROOF\b")
+            ):
+                best_c = "columns_roof"
             elif _match_str(r"\b(?:(?:F\.?\s*FLOOR|FIRST|1ST)\s*(?:SLAB|FLOOR)?\s*TO\s+(?:ROOF|2ND|SECOND)|(?:FIRST|1ST|FISRT)\s+FLOOR\s+COL\w*)\b"):
                 best_c = "columns_1f"
-            elif _match_str(r"\b(?:ROOF\s+(?:FLOOR\s+)?COL\w*|PENTHOUSE\s+COL\w*|UPPER\s+ROOF\s+COL\w*|STAIR\s*(?:ROOM|CASE)\s+COL\w*|ROOF\s+TO\s+(?:UPPER|TOP))\b"):
-                best_c = "columns_roof"
             elif _match_str(r"\b(?:COLUMN\s+SCHEDULE|COLUMNS?\s+SCHEDULE|SCHEDULE\s+OF\s+COLUMNS?|COL\.?\s*SCH\.?)\b"):
                 best_c = "upper_columns"
             else:
@@ -442,7 +453,7 @@ def _classify_structural(raw_text: str, clean_text: str, title_block_text: str |
             return {"detected_type": "roof_slab", "confidence": "high", "items": PAGE_ITEMS_MAP["roof_slab"]["extract_items"]}
         if _match_str(r"\b(?:(?:2ND|SECOND)\s+(?:FLOOR\s+)?(?:LAYOUT\s+)?SLAB|(?:2ND|SECOND)\s+FLOOR\s+(?:SLAB\s+)?(?:LAYOUT|PLAN|FRAMING|RFT))\b"):
             return {"detected_type": "slab_2nd", "confidence": "high", "items": PAGE_ITEMS_MAP["slab_2nd"]["extract_items"]}
-        if _match_str(r"\b(?:(?:1ST|FIRST|F\.?)\s*FLOOR\s+(?:LAYOUT\s+)?SLAB|(?:1ST|FIRST)\s+(?:LAYOUT\s+)?SLAB|(?:G\.?|GROUND)\s*FLOOR\s+(?:CEILING|COVERING|ROOF)\s+SLAB|G\.?\s*FLOOR\s+(?:LAYOUT\s+)?SLAB|(?:1ST|FIRST)\s+FLOOR\s+(?:SLAB\s+)?(?:FRAMING|RFT|REINFORCEMENT)|SLAB\s*&\s*BEAM\s+PLAN)\b"):
+        if _match_str(r"\b(?:(?:1ST|FIRST|F\.?)\s*FLOOR\s+(?:LAYOUT\s+)?SLAB|(?:1ST|FIRST)\s+(?:LAYOUT\s+)?SLAB|(?:G\.?|GROUND)\s*FLOOR\s+(?:CEILING|COVERING|ROOF)\s+SLAB|(?:G\.?|GROUND)\s*FLOOR\s+(?:LAYOUT\s+)?SLAB|(?:1ST|FIRST)\s+FLOOR\s+(?:SLAB\s+)?(?:FRAMING|RFT|REINFORCEMENT)|SLAB\s*&\s*BEAM\s+PLAN)\b"):
             return {"detected_type": "slab_1st", "confidence": "high", "items": PAGE_ITEMS_MAP["slab_1st"]["extract_items"]}
         if _match_str(r"\b(?:BEAM\s*(?:&|AND|/)?\s*SLAB\s+SCHEDULE|SLAB\s*(?:&|AND|/)?\s*BEAM\s+SCHEDULE|SCHEDULE\s+(?:OF|FOR)\s+(?:BEAMS?|SLABS?)|BEAMS?\s+SCHEDULE)\b"):
             return {"detected_type": "beam_slab_schedule", "confidence": "high", "items": PAGE_ITEMS_MAP["beam_slab_schedule"]["extract_items"]}
@@ -513,10 +524,13 @@ def _classify_structural(raw_text: str, clean_text: str, title_block_text: str |
             best = "ground_columns"
         elif _has_kw(up, r"\b(?:(?:2ND|SECOND)\s*(?:SLAB|FLOOR)?\s*TO\s+ROOF|(?:2ND|SECOND)\s+FLOOR\s+COL\w*)\b"):
             best = "columns_2f"
+        elif (
+            _has_kw(up, r"\b(?:ROOF\s+(?:FLOOR\s+)?COL\w*|PENTHOUSE\s+COL\w*|UPPER\s+ROOF\s+COL\w*|STAIR\s*(?:ROOM|CASE)\s+COL\w*|ROOF\s+TO\s+(?:UPPER|TOP))\b")
+            and not _has_kw(up, r"\b(?:F\.?\s*FLOOR|FIRST|1ST)\s*(?:SLAB|FLOOR)?\s*TO\s+ROOF\b")
+        ):
+            best = "columns_roof"
         elif _has_kw(up, r"\b(?:(?:F\.?\s*FLOOR|FIRST|1ST)\s*(?:SLAB|FLOOR)?\s*TO\s+(?:ROOF|2ND|SECOND)|(?:FIRST|1ST|FISRT)\s+FLOOR\s+COL\w*)\b"):
             best = "columns_1f"
-        elif _has_kw(up, r"\b(?:ROOF\s+(?:FLOOR\s+)?COL\w*|PENTHOUSE\s+COL\w*|UPPER\s+ROOF\s+COL\w*|STAIR\s*(?:ROOM|CASE)\s+COL\w*|ROOF\s+TO\s+(?:UPPER|TOP))\b"):
-            best = "columns_roof"
         elif is_col_sched:
             best = "upper_columns"
         else:
@@ -570,7 +584,7 @@ def _classify_structural(raw_text: str, clean_text: str, title_block_text: str |
         up,
         r"\b(?:(?:1ST|FIRST|F\.?)\s*FLOOR\s+(?:LAYOUT\s+)?SLAB|(?:1ST|FIRST)\s+(?:LAYOUT\s+)?SLAB|"
         r"(?:G\.?|GROUND)\s*FLOOR\s+(?:CEILING|COVERING|ROOF)\s+SLAB|"
-        r"G\.?\s*FLOOR\s+(?:LAYOUT\s+)?SLAB\s*(?:LAYOUT|PLAN)?|"
+        r"(?:G\.?|GROUND)\s*FLOOR\s+(?:LAYOUT\s+)?SLAB\s*(?:LAYOUT|PLAN)?|"
         r"(?:1ST|FIRST)\s+FLOOR\s+(?:SLAB\s+)?(?:FRAMING|RFT|REINFORCEMENT)|SCHEDULE\s+OF\s+(?:FIRST|1ST)\s+(?:FLOOR\s+)?SLAB|"
         r"SLAB\s*&\s*BEAM\s+PLAN)\b",
     ):
@@ -683,7 +697,7 @@ def _classify_architectural(raw_text: str, clean_text: str, title_block_text: st
         r"\b(?:ELEVATION\s+FINISHING|(?:FRONT|REAR|BACK|LEFT|RIGHT|SIDE|NORTH|SOUTH|EAST|WEST)\s*"
         r"(?:(?:&|AND|/)\s*(?:FRONT|REAR|BACK|LEFT|RIGHT|SIDE|NORTH|SOUTH|EAST|WEST)\s*)?(?:SIDE\s+)?ELEVATIONS?|"
         r"VILLA\s+ELEVATIONS?|EXTERIOR\s+ELEVATIONS?|MAIN\s+ELEVATIONS?|ELEVATIONS?\s*&\s*SECTIONS?|"
-        r"ELEVATION\s*[\-:]?\s*[A-D1-4])\b"
+        r"ELEVATION\s*[\-:]?\s*(?:E\s*[1-4]|[A-D1-4]))\b"
     )
     _TB_DETAIL_OR_BW_PAT = (
         r"\b(?:ARCHITECTURAL\s+DETAILS?|CONSTRUCTION\s+DETAILS?|WATERPROOFING\s+DETAILS?|"
@@ -715,8 +729,19 @@ def _classify_architectural(raw_text: str, clean_text: str, title_block_text: st
         and _has_kw(up, r"\b(?:WINDOW|DOOR)\b")
     )
     has_sched_items = (
-        len(re.findall(r"\b(?:MAIN\s+DOOR|DOOR|WINDOW|PANEL)\s*[\-:]\s*0*\d+\b", up)) >= 3
-        and room_hits < 3
+        (len(re.findall(r"\b(?:MAIN\s+DOOR|DOOR|WINDOW|PANEL)\s*[\-:]\s*0*\d+\b", up)) >= 3 and room_hits < 3)
+        or (
+            room_hits == 0
+            and not _has_kw(up, _TB_ELEV_PAT)
+            and not _has_kw(up, r"\bSECTION\s+[A-Z]\s*-\s*[A-Z]\b")
+            and (
+                len(set(re.findall(r"\b(?:W|DW|AD|SD|GD)\s*0*\d+\b", up))) >= 4
+                or (
+                    _has_kw(up, r"\bDOOR\s+JAMB\b|\bFRAME\s+TYPES?\b|\bSADDLE\s+TYPES?\b")
+                    and len(set(re.findall(r"\bD\s*0*\d+\b", up))) >= 2
+                )
+            )
+        )
     )
     if has_sched_title or has_sched_items or has_glazing_spec:
         return {
@@ -1049,36 +1074,36 @@ def _ai_classify(
         if pdf_type == "architectural":
             guidance = (
                 "Carefully read the DRAWING TITLE BLOCK (usually bottom-right or right border: Drawing Title & Sheet Number like A-01, A-03, A-07, etc.) AND inspect the visual drawing. Pick ONE type from:\n"
-                "- ground_floor_plan: Ground Floor architectural plan of the main villa (shows rooms: entrance, majlis, living, kitchen, bath — NEVER use for Area Calculation tables/diagrams, Affection Plans, Kerb & Interlocking site plans, Setting Out plans, Staircase details, or Door/Window schedules)\n"
-                "- first_floor_plan: First Floor architectural plan (upper bedrooms)\n"
-                "- second_floor_plan: Second Floor architectural plan\n"
-                "- roof_floor_plan: Main Villa Roof / Top Roof / Penthouse plan (NEVER use for Car Shade / Parking Shade / Pergola / Guard Room)\n"
-                "- elevations: Exterior Villa Elevations ONLY (Front, Rear, Left, Right, North/South/East/West exterior facades — NEVER pick elevations for vertical cut sections showing interior slabs/stairs/footings!)\n"
+                "- ground_floor_plan: Ground Floor architectural plan of the MAIN VILLA ONLY (shows rooms: entrance, majlis, living, kitchen, bath — NEVER use for Service Block, Guard Room, Driver Room, Area Calculation tables/diagrams, Affection Plans, Kerb & Interlocking site plans, Setting Out plans, Staircase details, or Door/Window schedules)\n"
+                "- first_floor_plan: First Floor architectural plan of the MAIN VILLA ONLY (upper bedrooms — NEVER Service Block / Guard Room)\n"
+                "- second_floor_plan: Second Floor architectural plan OR Dubai 'Exception Roof Floor Plan' / Penthouse floor plan that contains habitable enclosed rooms (Maid Room, Laundry, Bath, Bedroom, Store)\n"
+                "- roof_floor_plan: Main Villa open Roof / Top Roof plan (ONLY when mostly open roof without full habitable rooms; NEVER use for Car Shade / Parking Shade / Pergola / Guard Room / Service Block)\n"
+                "- elevations: Exterior Villa Elevations ONLY (Front, Rear, Left, Right, North/South/East/West, Elevation E1/E2/E3/E4 exterior facades — NEVER pick setting_out or sections for elevations!)\n"
                 "- sections: Vertical Building Cross-Sections, Longitudinal Sections, Typical Wall Sections, or Foundation Sections (titled SECTION A-A / B-B / 1-1 / TYPICAL SECTION / FOUNDATION DETAIL — shows cut interior rooms, slabs, stairs, tie beams, footings, and vertical datum levels; NEVER classify these as elevations or ground_floor_plan!)\n"
-                "- setting_out: Site Plan / Setting Out Plan / Setting Layout / Affection Plan / Kerb & Interlocking Site Plan / External Paving & Pavement Layout / Plot Layout / Block Plan (shows full plot boundary, setbacks, dimensions to boundary, road/gate, interlock)\n"
-                "- schedules: Door and/or Window Schedule, Joinery Schedule, or Opening Details sheet (even if a table column lists Ground Floor / First Floor)\n"
+                "- setting_out: Site Plan / Setting Out Plan / Setting Layout / Affection Plan / Kerb & Interlocking Site Plan / External Paving & Pavement Layout / Plot Layout / Block Plan (shows full plot boundary, setbacks, dimensions to boundary, road/gate, interlock — NEVER pick setting_out for Elevations, General Notes, or Door/Window Opening Details!)\n"
+                "- schedules: Door and/or Window Schedule, Aluminum Opening Details, Wooden Door Details, Joinery Schedule, or Opening Details sheet (even if a table column lists Ground Floor / First Floor)\n"
                 "- staircase: Dedicated Staircase Details, Stair Section, or Staircase Plan/Layout sheet\n"
-                "- unknown: Cover sheet, general notes, regulations, legend, Area Calculation / BUA summary table, standalone Compound Wall / Boundary Wall layout/elevation/details, MEP / Drainage / Plumbing / Electrical / Lighting / HVAC / Furniture / Reflected Ceiling sheets, Car Shade / Pergola / Guard Room / Accessory structures, 3D perspectives, or blank/non-takeoff sheet."
+                "- unknown: Cover sheet, general notes, regulations, legend, Area Calculation / BUA summary table, standalone Compound Wall / Boundary Wall layout/elevation/details, Service Block / Guard Room / Driver Room / Majlis Annex sheets, MEP / Drainage / Plumbing / Electrical / Lighting / HVAC / Furniture / Reflected Ceiling sheets, Car Shade / Pergola / Accessory structures, 3D perspectives, or blank/non-takeoff sheet."
             )
             json_fmt = '{"type": "<chosen_type>"}'
         else:
             guidance = (
                 "Carefully read the DRAWING TITLE BLOCK (usually bottom-right or right border: Drawing Title & Sheet Number like S-01, S-02, S-06, etc.) AND inspect the visual drawing. Pick ONE type from:\n"
-                "- foundations: Project-specific Villa Footing / Foundation Layout Plan or Footing Schedule (NEVER standard/typical structural details and NEVER boundary wall)\n"
-                "- tie_beam: Villa Tie Beam / Ground Beam / Plinth Beam Layout Plan or Tie Beam Schedule\n"
-                "- column_layout: General Column Axis Layout Plan\n"
+                "- foundations: Project-specific MAIN VILLA Footing / Foundation Layout Plan or Footing Schedule (NEVER Service Block / Guard Room / Driver Room foundations, NEVER standard/typical structural details, and NEVER boundary wall)\n"
+                "- tie_beam: MAIN VILLA Tie Beam / Ground Beam / Plinth Beam Layout Plan or Tie Beam Schedule (NEVER Service Block / Guard Room tie beams)\n"
+                "- column_layout: MAIN VILLA General Column Axis Layout Plan\n"
                 "- upper_columns: Combined Column Schedule / Column Reinforcement Details table\n"
                 "- neck_columns: Foundation-to-Tie-Beam / Up-to-Tie-Beam Neck Column Layout\n"
                 "- ground_columns: Tie-Beam-to-First-Floor / Ground Floor Column Layout\n"
                 "- columns_1f: First-Floor-to-Roof (or 1st-to-2nd) / First Floor Column Layout\n"
                 "- columns_2f: Second-Floor-to-Roof / Second Floor Column Layout\n"
                 "- columns_roof: Roof-Level / Penthouse Column Layout (columns standing ON the roof slab)\n"
-                "- slab_1st: First Floor Slab & Beam Framing Layout (or Ground Floor Covering Slab) — ALWAYS pick slab_1st (NOT beam_slab_schedule) if the sheet has a 1st Floor Slab plan AND a beam table!\n"
-                "- slab_2nd: Second Floor Slab & Beam Framing Layout — ALWAYS pick slab_2nd if the sheet has a 2nd Floor Slab plan AND a beam table!\n"
-                "- roof_slab: Roof Slab & Beam Framing Layout — ALWAYS pick roof_slab if the sheet has a Roof Slab plan AND a beam table!\n"
+                "- slab_1st: MAIN VILLA First Floor Slab & Beam Framing Layout (or Ground Floor Covering Slab) — ALWAYS pick slab_1st (NOT beam_slab_schedule) if the sheet has a 1st Floor Slab plan AND a beam table!\n"
+                "- slab_2nd: MAIN VILLA Second Floor Slab & Beam Framing Layout — ALWAYS pick slab_2nd if the sheet has a 2nd Floor Slab plan AND a beam table!\n"
+                "- roof_slab: MAIN VILLA Main Roof Slab & Beam Framing Layout — ALWAYS pick roof_slab if the sheet has a Main Roof Slab plan AND a beam table! (NEVER use for secondary 'Roof Floor Cover Slab' / Upper Roof Cover Slab / Penthouse Cover Slab / Stairhead Cover Slab / Entrance Canopy Slab / Service Block / Guard Room roof slabs!)\n"
                 "- beam_slab_schedule: ONLY for a standalone Beam/Slab Schedule table sheet with NO floor slab plan\n"
                 "- staircase: Staircase Structural Layout, Stair Section, Flight/Landing & Waist Slab Reinforcement Details\n"
-                "- unknown: Cover sheet, general notes, legend, STANDARD STRUCTURAL / typical footing-column-beam-slab rebar details (NOT project layouts!), boundary/compound wall structural sheet, or non-takeoff sheet.\n"
+                "- unknown: Cover sheet, general notes, legend, STANDARD STRUCTURAL / typical footing-column-beam-slab rebar details (NOT project layouts!), secondary Roof Floor Cover Slab / Upper Roof Cover Slab / Stairhead Cover Slab, Service Block / Guard Room / Driver Room / Car Shade / Entrance Canopy Slab / Boundary Wall / Swimming Pool structural sheets, or non-takeoff sheet.\n"
                 "ALSO set has_beam_schedule=true ONLY if this sheet is a slab layout (slab_1st, slab_2nd, roof_slab) AND visibly contains a Beam Schedule table (listing beam marks B1/RB1/FB1 with width, depth, top/bottom bars, stirrups)."
             )
             json_fmt = '{"type": "<chosen_type>", "has_beam_schedule": false}'
@@ -1141,6 +1166,12 @@ def _ai_classify(
                 low = err.lower()
                 key_hint = f"...{api_key[-4:]}" if api_key and len(api_key) >= 4 else "????"
                 print(f"[Gemini classify err] model={current_model} key={key_hint} err={err[:300]}")
+                from utils.key_manager import is_invalid_api_key_error
+                if is_invalid_api_key_error(err):
+                    if hasattr(mgr, "mark_key_invalid"):
+                        mgr.mark_key_invalid(api_key)
+                    zero_quota_skips += 1
+                    continue
                 # NEVER disable/cool down keys on 400 payload/schema errors
                 if "400" in low or "invalid_argument" in low:
                     attempts_used += 1

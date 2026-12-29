@@ -247,9 +247,9 @@ def test_structural_cm_mm_and_misdivided_column_units_normalize_accurately():
         "floors": cad["floors"],
     }
     results, _ = compute_all_quantities(project)
-    # Neck = 3.81 m3; POMI/NRM2 clear height (4.48 - 0.24 = 4.24m): GF->1st = 14.63 m3, 1st->Roof = 13.48 m3, Roof = 0.0 m3
+    # Neck = 3.81 m3; Structural Load-Path Invariant caps GF C1 to neck count (min(16,14)=14) -> GF->1st = 13.61 m3, 1st->Roof = 13.48 m3, Roof = 0.0 m3
     assert abs(results["neck_column_concrete"] - 3.81) < 0.05
-    assert abs(results["col_gf_to_1st"] - 14.63) < 0.05
+    assert abs(results["col_gf_to_1st"] - 13.61) < 0.05
     assert abs(results["col_1st_to_2nd"] - 13.48) < 0.05
     assert results["col_roof"] == 0.0
 

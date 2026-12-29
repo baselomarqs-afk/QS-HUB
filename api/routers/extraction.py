@@ -81,9 +81,20 @@ def _dedup_pdf_words_by_pos(
     seen_pos: dict[str, list[tuple[float, float]]] = {}
     out: list[tuple[str, float, float]] = []
     tol_sq = tol_pt * tol_pt
+    _has_starred_targets = any("*" in str(m) for m in target_marks)
     for w in words:
-        raw = str(w[4] or "").strip().rstrip("*#,:;")
-        tok = normalize_fn(raw) if normalize_fn else raw.upper()
+        raw_keep_star = str(w[4] or "").strip().rstrip("#,:;")
+        raw_no_star = raw_keep_star.rstrip("*")
+        # Preserve trailing '*' when starred marks (e.g. C3*, F1*) exist in target_marks
+        # so C3* is NEVER collapsed into C3 and double-counted!
+        if raw_keep_star.upper() in target_marks:
+            tok = raw_keep_star.upper()
+        elif _has_starred_targets and raw_keep_star.endswith("*"):
+            tok = normalize_fn(raw_keep_star) if normalize_fn else raw_keep_star.upper()
+            if tok not in target_marks:
+                continue
+        else:
+            tok = normalize_fn(raw_no_star) if normalize_fn else raw_no_star.upper()
         if tok not in target_marks:
             continue
         xc = (float(w[0]) + float(w[2])) / 2.0
@@ -395,7 +406,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
     for p in ready:
         k = f"{p['pdf']}_p{p['page_num']}_{p['detected_type']}"
         prev_val = prev_results.get(k)
-        if isinstance(prev_val, dict) and prev_val.get("_ok") is True and prev_val.get("detected_type") == p["detected_type"]:
+        if isinstance(prev_val, dict) and prev_val.get("_ok") is True and (prev_val.get("detected_type") or prev_val.get("drawing_type")) == p["detected_type"]:
             results[k] = prev_val
         else:
             initial_args.append((p, None))
@@ -915,7 +926,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                 elif _is_early_std_sheet:
                     _typ_ftg_cands.append((2, _cp_idx, _cp, _cp_pdf, _cp_iidx, _cp_txt))
             _typ_ftg_cands.sort(key=lambda x: (x[0], x[1]))
-            for _prio, _cp_idx, _cp, _cp_pdf, _cp_iidx, _cp_txt in _typ_ftg_cands[:2]:
+            for _prio, _cp_idx, _cp, _cp_pdf, _cp_iidx, _cp_txt in _typ_ftg_cands[:4]:
                 _tb = _render_highdpi_crop(_cp_pdf, _cp_iidx, (0.0, 0.0, 0.88, 0.62))
                 if _tb:
                     _hd_targets.append((f"str_p{_cp.get('page_num')}_typ_hd", _tb, _cp_txt))
@@ -942,20 +953,28 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
 
         if _computed_sub.get("_subgrade_derivation_log"):
             print(f"[Sub-Grade Derived] sources={_level_source_sheets} | {_computed_sub['_subgrade_derivation_log']}")
+        _sub_targets = []
         if _target_rk and _target_rk in results and isinstance(results[_target_rk], dict):
+            _sub_targets.append(results[_target_rk])
+        for _rv in results.values():
+            if isinstance(_rv, dict) and _rv.get("_ok") and (_rv.get("drawing_type") or _rv.get("detected_type")) == "foundations":
+                if _rv not in _sub_targets:
+                    _sub_targets.append(_rv)
+                break
+        for _tgt_d in _sub_targets:
             for _sk in (
                 "excavation_depth", "neck_column_height", "solid_block_height",
                 "top_of_footing_m", "bottom_of_footing_m", "top_of_pcc_m", "bottom_of_pcc_m",
                 "pcc_thickness_m", "top_of_tie_beam_m", "bottom_of_tie_beam_m",
             ):
-                _cur_sv = results[_target_rk].get(_sk)
+                _cur_sv = _tgt_d.get(_sk)
                 # Fill ONLY when missing/zero — NEVER overwrite a genuinely printed value!
                 if _computed_sub.get(_sk) is not None and _cur_sv is None:
-                    results[_target_rk][_sk] = _computed_sub[_sk]
+                    _tgt_d[_sk] = _computed_sub[_sk]
                 elif _sk in ("excavation_depth", "neck_column_height", "solid_block_height") and _computed_sub.get(_sk) is not None and not _cur_sv:
-                    results[_target_rk][_sk] = _computed_sub[_sk]
+                    _tgt_d[_sk] = _computed_sub[_sk]
             if _computed_sub.get("_subgrade_derivation_log"):
-                results[_target_rk]["_subgrade_derivation_log"] = _computed_sub["_subgrade_derivation_log"]
+                _tgt_d["_subgrade_derivation_log"] = _computed_sub["_subgrade_derivation_log"]
     else:
         _computed_sub = compute_subgrade_depths_from_levels(_combined_levels)
         if _computed_sub.get("_subgrade_derivation_log"):
@@ -1039,6 +1058,9 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                     )
                     if _bw_target is not None:
                         _bw_target["compound_length"] = _bw_cl
+                        _bw_target["_from_boundary_wall_sheet"] = True
+                        if _bw_res.get("has_existing_neighbor_walls"):
+                            _bw_target["has_existing_neighbor_walls"] = True
                         if _bw_res.get("has_existing_neighbor_walls"):
                             _bw_target["has_existing_neighbor_walls"] = True
                         if _bw_res.get("gate_opening_width_m"):
@@ -1304,6 +1326,23 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                     if item:
                         key, val = item
                         if isinstance(val, dict) and val.get("_ok"):
+                            _old_val = results.get(key)
+                            if isinstance(_old_val, dict):
+                                # Preserve derived sub-grade depths/levels (from Pass A/B typical footing
+                                # detail crops) so a targeted re-zoom NEVER wipes excavation_depth / neck_h!
+                                for _sk_p in (
+                                    "excavation_depth", "neck_column_height", "solid_block_height",
+                                    "top_of_footing_m", "bottom_of_footing_m", "top_of_pcc_m",
+                                    "bottom_of_pcc_m", "pcc_thickness_m", "top_of_tie_beam_m",
+                                    "bottom_of_tie_beam_m", "_subgrade_derivation_log",
+                                ):
+                                    if not val.get(_sk_p) and _old_val.get(_sk_p) is not None:
+                                        val[_sk_p] = _old_val[_sk_p]
+                                if _old_val.get("_from_boundary_wall_sheet") and _old_val.get("compound_length"):
+                                    val["compound_length"] = _old_val["compound_length"]
+                                    val["_from_boundary_wall_sheet"] = True
+                                    if _old_val.get("has_existing_neighbor_walls"):
+                                        val["has_existing_neighbor_walls"] = True
                             results[key] = val
                 except Exception:
                     pass

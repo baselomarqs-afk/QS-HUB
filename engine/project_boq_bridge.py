@@ -71,7 +71,29 @@ def _footings(project: dict) -> list[dict]:
             "width_m":  _norm_footing_plan_m(width_val),
             "depth_m":  _norm_footing_depth_m(depth_val),
             "count":    safe_int(f.get("count")),
+            "_count_source": f.get("count_source"),
         })
+
+    # Structural Equilibrium Guard (every isolated/combined footing supports >= 1 column):
+    # On outlined-vector sheets where PyMuPDF could NOT count marks (pure Vision OCR count),
+    # Gemini sometimes adds +1 per schedule-table row, making total_footing_count >> total_columns.
+    # When NO footing came from PyMuPDF text counting AND total_footing_count > base_cols * 1.15
+    # (with >= 12 verified base columns), scale counts proportionally down to base_cols.
+    _has_text_ftg = any(bool(f.get("_count_source")) for f in out)
+    _ftg_tot = sum(f["count"] for f in out)
+    if not _has_text_ftg and _ftg_tot > 0:
+        _col_list = (project.get("schedules", {}).get("column_schedule", {}) or {}).get("columns") or []
+        _base_cols = (
+            sum(safe_int(c.get("count_neck")) for c in _col_list)
+            or sum(safe_int(c.get("count_gf")) for c in _col_list)
+            or sum(safe_int(c.get("count")) for c in _col_list)
+        )
+        if _base_cols >= 12 and _ftg_tot > (_base_cols * 1.15):
+            _f_scale = _base_cols / float(_ftg_tot)
+            for f in out:
+                f["count"] = max(1, int(round(f["count"] * _f_scale)))
+    for f in out:
+        f.pop("_count_source", None)
     return out
 
 
@@ -138,7 +160,7 @@ def _neck_columns(project: dict) -> tuple[list[dict], bool]:
     gf_cols = _columns_for_floor(project, "gf")
     if neck_cols:
         has_main_neck = any(
-            not bool(_re_nc.match(r"^(?:NC|CN|NECK)\d*[A-Z]?$", _re_nc.sub(r"[\s\-_./*#]+", "", str(c.get("mark") or "").upper())))
+            not bool(_re_nc.match(r"^(?:NC|CN|NECK|C0)\d*[A-Z]?$", _re_nc.sub(r"[\s\-_./*#]+", "", str(c.get("mark") or "").upper())))
             for c in neck_cols
         )
         if has_main_neck or not gf_cols:
@@ -214,7 +236,7 @@ def _tie_beam_dims(project: dict) -> tuple[float, float, float, bool]:
                 total_len = round(ext + intl, 2)
                 estimated = True
     else:
-        if w is None: w = 0.30
+        if w is None: w = 0.20  # UAE standard residential villa tie beam sits under 200mm block wall
         if d is None: d = 0.60
         if not total_len:
             ext  = project.get("external_perimeter") or project.get("ext_perimeter") or 0.0
@@ -222,7 +244,7 @@ def _tie_beam_dims(project: dict) -> tuple[float, float, float, bool]:
             total_len = round(ext + intl, 2)
             estimated = True
 
-    return _norm_struct_section_m(w, 0.30), _norm_struct_section_m(d, 0.60), safe_float(total_len), estimated
+    return _norm_struct_section_m(w, 0.20), _norm_struct_section_m(d, 0.60), safe_float(total_len), estimated
 
 
 def is_tie_beam_mark(mark: str) -> bool:
@@ -430,8 +452,9 @@ def _columns_for_floor(project: dict, floor_key: str) -> list[dict]:
     for c in cols:
         _mk_raw = str(c.get("mark") or c.get("type") or "").strip().upper()
         _mk_compact = _re_col.sub(r"[\s\-_./*#]+", "", _mk_raw)
-        # Neck-only stub columns (NC, CN, NECK) sit below tie beams ONLY — never include them in GF/1F/2F/Roof columns!
-        _is_neck_only = bool(_re_col.match(r"^(?:NC|CN|NECK)\d*[A-Z]?$", _mk_compact)) or ("NECK" in _mk_raw)
+        # Neck-only / porch / boundary stub columns (NC, CN, NECK, C0) sit below tie beams or
+        # on external porch/compound walls — never include them in main villa superstructure columns!
+        _is_neck_only = bool(_re_col.match(r"^(?:NC|CN|NECK|C0)\d*[A-Z]?$", _mk_compact)) or ("NECK" in _mk_raw)
         # Parapet / boundary-wall stiffener columns (SC, STIFFENER) are small 20×20cm non-structural stiffeners — never villa story columns!
         _is_stiffener = bool(_re_col.match(r"^SC\d*[A-Z]?$", _mk_compact)) or ("STIFFENER" in _mk_raw) or ("PARAPET" in _mk_raw)
         if _is_stiffener and floor_key in ("neck", "gf", "1f", "2f"):
@@ -440,6 +463,13 @@ def _columns_for_floor(project: dict, floor_key: str) -> list[dict]:
             continue
         if has_per_floor:
             n = safe_int(c.get(f"count_{floor_key}"))
+            # Structural Load-Path Invariant: a ground-floor column mark (non-planted) stands on
+            # top of its foundation neck columns, so count_gf cannot exceed count_neck when both
+            # were extracted from dedicated structural layouts (prevents GF schedule/callout double-count).
+            _is_planted = bool(_re_col.match(r"^PC\d*[A-Z]?$", _mk_compact)) or ("PLANTED" in _mk_raw)
+            _c_neck = safe_int(c.get("count_neck"))
+            if floor_key == "gf" and not _is_planted and _c_neck > 0 and n > _c_neck:
+                n = _c_neck
             # Neck-only marks (NC/CN) sometimes have their count stored under count_gf when read from a combined layout
             if floor_key == "neck" and _is_neck_only and n == 0:
                 n = safe_int(c.get("count_gf")) or safe_int(c.get("count"))
@@ -538,7 +568,8 @@ def _doors(project: dict) -> list[dict]:
             for d in _valid_door_rows
         )
     )
-    if _is_type_only_sched and plan_count > sched_total:
+    _not_all_vec_src = bool(_valid_door_rows) and not all(bool(d.get("count_source")) for d in _valid_door_rows)
+    if _not_all_vec_src and (_is_type_only_sched or sched_total < 12) and plan_count > sched_total:
         return [{"count": plan_count}]
 
     if sched_total > 0:
@@ -644,6 +675,18 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         or _gf_floor.get("area")
         or 0.0
     )
+
+    # Rectangular Building Perimeter Invariant:
+    # When a villa's ground floor occupies >= 88% of its outer bounding rectangle (LL × LW),
+    # the building is a near-rectangle with minimal recesses, so its true outer perimeter
+    # cannot exceed 2*(LL+LW) by more than ~6%.
+    _LL_ep = safe_float(project.get("longest_length"))
+    _LW_ep = safe_float(project.get("longest_width"))
+    if _LL_ep >= 6.0 and _LW_ep >= 6.0 and gf_area >= 80.0 and ext_perim > 0.0:
+        _rect_fill = gf_area / (_LL_ep * _LW_ep)
+        _rect_perim = round(2.0 * (_LL_ep + _LW_ep), 2)
+        if _rect_fill >= 0.88 and ext_perim > (_rect_perim * 1.06):
+            ext_perim = _rect_perim
 
     # structural_levels: prefer explicit; fall back to count of floor keys
     _floor_keys = [k for k in project.get("floors", {}) if k in ("gf", "1f", "2f")]
@@ -811,19 +854,30 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
     elif _footprint > 0 and base["roof_slab_area"] <= 0:
         base["roof_slab_area"] = round(_footprint, 2)
 
-    # ── Guard: tie-beam total length under-read ──────────────────────────────
-    # Tie beams run under EVERY external wall (the full perimeter) AND across the
-    # internal column grid. A total run below 1.75x external perimeter is physically
-    # impossible for a villa with internal column grids (measured UAE networks average ~2.2x).
+    # ── Guard: tie-beam total length under-read (Structural Bay-Grid Geometry) ──
+    # Tie beams run under the full external perimeter plus internal column grid lines
+    # (typical UAE residential villa bay spacing ~4.8 m). Using actual L × W bay-grid
+    # geometry prevents over-estimating small compact villas (~1.5x ep) while still
+    # capturing dense multi-bay large villas (~2.2-2.4x ep).
     _ep = base["ext_perimeter"] or 0.0
-    if _ep > 0 and base["tb_total_length"] < _ep * 1.75:
-        _tb_est = round(_ep * 2.2, 2)
-        if _tb_est > base["tb_total_length"]:
+    _tb_ll = base["longest_length"] or 0.0
+    _tb_lw = base["longest_width"] or 0.0
+    if _ep > 0 and _tb_ll >= 6.0 and _tb_lw >= 6.0:
+        _int_grid_x = max(1, int(round(_tb_ll / 4.8)) - 1)
+        _int_grid_y = max(1, int(round(_tb_lw / 4.8)) - 1)
+        _grid_tb_est = round(
+            min(max(_ep + (_int_grid_x * _tb_lw) + (_int_grid_y * _tb_ll), _ep * 1.45), _ep * 2.35),
+            2,
+        )
+    else:
+        _grid_tb_est = round(_ep * 2.0, 2) if _ep > 0 else 0.0
+    if _ep > 0 and base["tb_total_length"] < (_grid_tb_est * 0.85):
+        if _grid_tb_est > base["tb_total_length"]:
             estimates.append(
                 f"Tie-beam length looked under-read ({round(base['tb_total_length'])} m vs a "
-                f"~{round(_ep)} m perimeter) - raised to {_tb_est} m; confirm in review."
+                f"~{round(_ep)} m perimeter) - raised to {_grid_tb_est} m via bay-grid geometry; confirm in review."
             )
-            base["tb_total_length"] = _tb_est
+            base["tb_total_length"] = _grid_tb_est
 
     if nc_estimated and base["foundations_schedule"]:
         estimates.append("neck columns (typical 0.30×0.40 m section × footing count)")
@@ -944,17 +998,16 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                     break
             slab_thk = max(slab_thk, 0.25)   # enforce 25 cm minimum for slab concrete spec
             # Pass actual drawn slab thickness (clamped 0.14..0.24m) to beam drop-depth subtraction
-            # so 200-220mm slabs do not over-deduct 250-280mm from 600mm drop beams!
-            _beam_deduct_thk = min(max(actual_slab_thk, 0.14), 0.22)
+            # so 200-240mm slabs deduct their real drawn depth from drop beams without over-deducting!
+            _beam_deduct_thk = min(max(actual_slab_thk, 0.14), 0.24)
             beams, beam_est = _slab_beams(project, slab_key, area, slab_thk_m=_beam_deduct_thk)
             if beam_est and beams:
                 estimates.append(f"{slab_key} some beam lengths not measured — "
                                  f"fell back to count × typical bay (confirm in review)")
 
-            # Sanity-bound beam lengths: use the larger of floor & GF perimeter so an under-read
-            # 1F perimeter never crushes real vector-measured beams!
+            # Sanity-bound beam lengths: UAE villa slab drop-beam grids run ~1.0-1.75x external perimeter per floor
             _beam_perim_ref = max(ext_perim, safe_float(base.get("ext_perimeter")))
-            _grid_cap = _beam_perim_ref * 2.20
+            _grid_cap = _beam_perim_ref * 1.80
             _beam_sum = sum(safe_float(b.get("length_m")) * max(1, safe_int(b.get("count") or 1)) for b in beams)
             if _grid_cap > 0 and _beam_sum > _grid_cap:
                 _sc = _grid_cap / _beam_sum
@@ -1018,6 +1071,22 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         # internal partition footprint (~10-12% of BUA). Concrete slabs (`slab_area`) use Gross BUA,
         # while flooring tiles (`floor_area` -> `dry_floor`) cover ONLY net interior floor area!
         _ep_fk = (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0
+        # Sync rectangular perimeter cap onto GF & identical-perimeter upper floors too
+        if _ep_fk > ext_perim * 1.06 and ext_perim > 0.0 and _LL_ep >= 6.0 and _LW_ep >= 6.0 and gf_area >= 80.0 and (gf_area / (_LL_ep * _LW_ep)) >= 0.88:
+            _ep_fk = ext_perim
+        # Independent Upper-Floor Setback Perimeter Scaling: if 1F/2F area is noticeably smaller
+        # than GF (< 90%) yet its ext_perimeter was inherited/copied identical to GF, scale perimeter
+        # geometrically by sqrt(area / gf_area) so recessed upper floors do not over-count ext_block.
+        if (
+            fk in ("1f", "2f")
+            and _in_proj_floors
+            and not f.get("is_stair_room")
+            and gf_area >= 80.0
+            and 40.0 <= area < (gf_area * 0.90)
+            and ext_perim > 0.0
+            and abs(_ep_fk - ext_perim) <= 0.5
+        ):
+            _ep_fk = round(ext_perim * ((area / gf_area) ** 0.5), 2)
         _gross_fa_fk = (_raw_floor_area if fk == "roof" else (area if _in_proj_floors else 0.0))
         _net_fa_fk = _gross_fa_fk
         if fk in ("gf", "1f", "2f") and _gross_fa_fk >= 80.0 and not f.get("is_stair_room"):
@@ -1053,8 +1122,8 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
             "slab_area":        area,
             "slab_thickness":   slab_thk,
             "floor_height":     _clear_fh,
-            "ext_perimeter":    (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0,
-            "external_perimeter": (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0,
+            "ext_perimeter":    _ep_fk,
+            "external_perimeter": _ep_fk,
             "int_walls_length": project.get("int_walls_length") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_length") is not None) else _wtot_fk,
             "int_walls_10cm": project.get("int_walls_10cm_m") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_10cm_m") is not None) else _w10_fk,
             "int_walls_20cm": project.get("int_walls_20cm_m") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_20cm_m") is not None) else _w20_fk,
@@ -1068,22 +1137,35 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
             "doors_deduction_count": base["total_doors_count"] * area_ratio,
         }
 
-        # ── Anti-over-estimation guard for internal walls ──────────────────
-        # The internal partition-wall length of a villa floor is empirically
-        # bounded by the floor area. A cross-page bug (the SAME floor plan
-        # classified on two pages and its wall lengths summed) can inflate these
-        # values several-fold — e.g. internal blockwork reading 5000+ m² on a
-        # 270 m² floor. Clamp the 10 cm / 20 cm split (and the total) to a
-        # generous floor-area ceiling; skip only when the user manually verified walls.
+        # ── Euler Planar Wall-Conservation Lower Bound ─────────────────────
+        # Planar graph identity: Sum(ALL interior space perimeters) == ext_perimeter + 2 * L_int.
+        # Because `dry_perimeter + wet_perimeter` covers only extracted rooms (omitting corridors,
+        # stairs, shafts), `(room_p - ep) / 2` is strictly a mathematical LOWER BOUND on internal
+        # walls (NEVER an upper bound!). When AI wall segments clearly missed a wing/rooms
+        # (`_split < 0.72 * _euler_m`), recover the missing run into 20cm main walls cleanly.
         _fa = floors[fk]["floor_area"] or 0.0
+        if fk in ("gf", "1f", "2f") and _fa > 0 and not project.get("walls_user_verified") and not f.get("is_stair_room"):
+            _room_p = safe_float(floors[fk]["dry_perimeter"]) + safe_float(floors[fk]["wet_perimeter"])
+            _ep_eul = safe_float(floors[fk]["ext_perimeter"])
+            _iwl10 = floors[fk]["int_walls_10cm"] or 0.0
+            _iwl20 = floors[fk]["int_walls_20cm"] or 0.0
+            _split = _iwl10 + _iwl20
+            if _room_p > _ep_eul + 12.0 and _split > 0:
+                _euler_m = (_room_p - _ep_eul) / 2.0
+                if _split < _euler_m * 0.72:
+                    _missing_m = round((_euler_m * 0.92) - _split, 2)
+                    if _missing_m > 0.0:
+                        floors[fk]["int_walls_20cm"] = round(_iwl20 + _missing_m, 2)
+                        floors[fk]["int_walls_length"] = round(_iwl10 + floors[fk]["int_walls_20cm"], 2)
+                        estimates.append(
+                            f"{fk} internal walls ({round(_split)} m) were below room-topology conservation "
+                            f"({round(_euler_m)} m) — added {_missing_m:.1f} m to 20cm main walls; confirm in review."
+                        )
+
         if _fa > 0 and not project.get("walls_user_verified"):
-            # Internal partition-wall RUN of a villa floor is empirically ~0.4–0.5
-            # of the floor area; 0.55 is a realistic ceiling. The vector wall
-            # measurement over-reads (double face-lines, gridlines, a floor plan
-            # classified on two pages and summed) and can report 2x the floor area
-            # in metres (e.g. 707 m on a 355 m2 floor). Bound to 0.55x and flag as
-            # ESTIMATED. Layouts already under the ceiling are left untouched.
-            _cap = _fa * 0.55
+            # Architectural internal wall density ceiling: compact floors (<145m2) reach ~0.46-0.50 m/m2,
+            # while larger villa floors (>=145m2) sit in 0.23-0.40 m/m2 (cap at 0.43 m/m2).
+            _cap = _fa * (0.50 if _fa < 145.0 else 0.43)
             _iwl10 = floors[fk]["int_walls_10cm"] or 0.0
             _iwl20 = floors[fk]["int_walls_20cm"] or 0.0
             _split = _iwl10 + _iwl20
