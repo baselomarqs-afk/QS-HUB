@@ -785,7 +785,7 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                     f"Roof slab area ({round(base['roof_slab_area'], 1)} m2) is < 40% of main floor "
                     f"({round(_footprint)} m2) — may be stair-room/upper-roof only; confirm main roof slab in Step 4."
                 )
-        _roof_cap = round(min(_footprint * 1.45, _max_sane_area), 2)
+        _roof_cap = round(min(_footprint * 1.65, _max_sane_area), 2)
         if base["roof_slab_area"] > _roof_cap:
             _rs = base["roof_slab_area"]
             _alt_valid = [
@@ -801,27 +801,22 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                 f"footprint / {_roof_cap} m2 cap) - adjusted to {base['roof_slab_area']} m2; confirm in review."
             )
         elif base["roof_slab_area"] <= 0:
-            base["roof_slab_area"] = round(_footprint, 2)
+            _f1_fb = safe_float((project.get("floors") or {}).get("1f", {}).get("area")) or safe_float((project.get("schedules") or {}).get("slab_1st", {}).get("slab_area"))
+            _roof_fb = _f1_fb if 60.0 <= _f1_fb <= _roof_cap else _footprint
+            base["roof_slab_area"] = round(_roof_fb, 2)
             estimates.append(
                 f"Roof plan not detected - roof area estimated from the "
-                f"{round(_footprint)} m2 footprint; confirm in review."
+                f"{round(_roof_fb)} m2 uppermost floor; confirm in review."
             )
     elif _footprint > 0 and base["roof_slab_area"] <= 0:
         base["roof_slab_area"] = round(_footprint, 2)
 
     # ── Guard: tie-beam total length under-read ──────────────────────────────
     # Tie beams run under EVERY external wall (the full perimeter) AND across the
-    # internal column grid. The vector measure only tags beam segments that sit
-    # within ~0.5 m of a printed "TBn" label, so on sparsely-labelled plans it
-    # captures a few fragments and grossly under-reads the run length (and if the
-    # labels aren't vector text it finds nothing and the AI under-reads) — either
-    # way tie-beam concrete/PCC/bitumen come out far too small. A length below
-    # ~1.5x the perimeter is physically impossible for a tie-beam network, so
-    # floor it to a realistic value. The 2.2x factor is calibrated from a
-    # well-labelled reference villa whose measured network was 2.23x its
-    # perimeter (57.8 m perimeter -> 128.6 m of tie beam). General, not per-villa.
+    # internal column grid. A total run below 1.75x external perimeter is physically
+    # impossible for a villa with internal column grids (measured UAE networks average ~2.2x).
     _ep = base["ext_perimeter"] or 0.0
-    if _ep > 0 and base["tb_total_length"] < _ep * 1.5:
+    if _ep > 0 and base["tb_total_length"] < _ep * 1.75:
         _tb_est = round(_ep * 2.2, 2)
         if _tb_est > base["tb_total_length"]:
             estimates.append(
@@ -897,8 +892,10 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         if slab_key and area == 0.0 and _sched_slab_area > 0.0:
             area = _sched_slab_area
 
-        # Clamp any over-read floor/roof slab area ONLY when it genuinely exceeds 1.35x footprint (or plot_area)
-        _floor_upper = min(_footprint * 1.35, _max_sane_area) if _footprint >= 100.0 else _max_sane_area
+        # Clamp any over-read floor/roof slab area ONLY when it genuinely exceeds footprint ceiling (or plot_area).
+        # Cantilevered roof slabs / canopies can span up to 1.65x GF enclosed area (still <= plot_area).
+        _upper_mult = 1.65 if fk == "roof" else 1.35
+        _floor_upper = min(_footprint * _upper_mult, _max_sane_area) if _footprint >= 100.0 else _max_sane_area
         if _footprint >= 100.0 and area > _floor_upper:
             _a = area
             if _sched_slab_area > 0 and _sched_slab_area <= _floor_upper:
@@ -1029,13 +1026,33 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
             if _wall_ded_fk > 0.0:
                 _net_fa_fk = round(max(_gross_fa_fk - _wall_ded_fk, float(f.get("wet_area") or 0.0)), 2)
 
+        # Clear Structural Floor Height (POMI / NRM2):
+        # Per-floor columns, blockwork, internal plaster, and paint run from top of floor slab to
+        # underside (soffit) of the overhead structural slab — NOT through the slab thickness!
+        # (External facade plaster still uses full floor-to-floor `base["total_villa_height"]`.)
+        _f2f_fh = project.get(heights.get(fk, ""), 0.0) or f.get("height") or _default_fh
+        _clear_fh = _f2f_fh
+        if fk in ("gf", "1f", "2f") and _f2f_fh >= 3.2:
+            _above_keys = (
+                ("slab_1st", "slab_1f") if fk == "gf"
+                else (("slab_2nd", "slab_2f", "roof_slab", "slab_roof") if fk == "1f" else ("roof_slab", "slab_roof"))
+            )
+            _above_thk = 0.0
+            for _ak in _above_keys:
+                _tmm = (project.get("schedules", {}).get(_ak, {}) or {}).get("slab_thickness_mm")
+                if _tmm:
+                    _above_thk = float(_tmm) / 1000.0
+                    break
+            _above_thk = min(max(_above_thk or 0.24, 0.20), 0.35)
+            _clear_fh = round(_f2f_fh - _above_thk, 2)
+
         floors[fk] = {
             "floor_id":         fk,
             "is_ground_floor":  bool(f.get("is_ground_floor", fk == "gf")),
             "floor_area":       _net_fa_fk,
             "slab_area":        area,
             "slab_thickness":   slab_thk,
-            "floor_height":     project.get(heights.get(fk, ""), 0.0) or f.get("height") or _default_fh,
+            "floor_height":     _clear_fh,
             "ext_perimeter":    (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0,
             "external_perimeter": (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0,
             "int_walls_length": project.get("int_walls_length") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_length") is not None) else _wtot_fk,

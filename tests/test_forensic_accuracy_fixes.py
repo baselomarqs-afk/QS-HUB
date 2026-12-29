@@ -126,9 +126,9 @@ def test_deterministic_subgrade_depths_from_levels_and_no_silent_defaults():
     })
     assert res["excavation_depth"] == 2.05
     # UAE POMI/NRM2: neck column spans TopFtg (-1.45) to TopTB (+0.45) = 1.90m;
-    # solid blockwork beneath external tie beams spans TopPCC (-1.95) to BottomTB (-0.15) = 1.80m
+    # solid retaining blockwork spans TopPCC (-1.95) to underside of ground slab (TopTB - 0.10 = +0.35) = 2.30m
     assert res["neck_column_height"] == 1.90
-    assert res["solid_block_height"] == 1.80
+    assert res["solid_block_height"] == 2.30
 
     # 2. Missing levels -> returns empty dict (NO silent 1.25 / 1.0 fabrication!)
     assert compute_subgrade_depths_from_levels({}) == {}
@@ -419,7 +419,7 @@ def test_sections_classification_beats_generic_level_markers_and_subgrade_tb_dep
     })
     assert sub["bottom_of_tie_beam_m"] == -0.15
     assert sub["neck_column_height"] == 1.80
-    assert sub["solid_block_height"] == 1.70
+    assert sub["solid_block_height"] == 2.20
     assert sub["excavation_depth"] == 1.95
     assert "neck_column_height=1.8m" in sub["_subgrade_derivation_log"]
 
@@ -579,7 +579,7 @@ def test_explicit_interlock_priority_outer_roof_guard_internal_10cm_and_get_revi
         "openings": cad["openings"],
     })
     assert res["interlock_paving"] == 287.22
-    assert res["internal_block_10_gf"] == round(18.5 * 4.0, 2)
+    assert res["internal_block_10_gf"] == round(18.5 * 3.76, 2)
 
     # GET /api/workflow/review returns 200 with needs_confirmation & field_meta
     monkeypatch.setattr(
@@ -949,8 +949,8 @@ def test_roof_slab_plot_cap_gf_underread_half_bbox_subgrade_and_gf_compound_wall
         "footing_thickness_m": 0.50,
         "tb_depth": 0.60,
     })
-    assert sub_with_ffl["neck_column_height"] == 1.30
-    assert sub_with_ffl["solid_block_height"] == 1.30
+    assert sub_with_ffl["neck_column_height"] == 1.15
+    assert sub_with_ffl["solid_block_height"] == 1.55
 
     # (f) Columnar window schedule text parses with zero Vision calls
     col_sz = parse_window_sizes_from_text("MARK   WIDTH   HEIGHT\nW1     1500    2100\nW-02   1.80    1.50")
@@ -1130,7 +1130,7 @@ def test_followup_subgrade_tof_lossless_10cm_compound_roof_perim_1f_and_neck_tb(
         "tb_depth": 0.60,
     })
     assert sub["excavation_depth"] == 1.50
-    assert sub["neck_column_height"] == 1.50
+    assert sub["neck_column_height"] == 1.35
     assert "TOF" in sub["_subgrade_derivation_log"]
 
     # 2, 3, 4, 5. Lossless 10cm merge across multi-page GF + surplus distribution + compound cap + roof_perim cap + 1F < 50% -> slab_1st
@@ -1372,6 +1372,104 @@ def test_wave1_to_wave6_general_uae_villa_accuracy_rules(tmp_path):
     })
     assert fin["wet_area"] == 13.0
     assert fin["total_floor_area"] == 43.0  # pool (32m²) excluded!
+
+
+def test_wave7_pomi_clear_height_subgrade_roof_and_door_preservation():
+    """Wave 7 general UAE villa engineering rules (zero changes to item_calculator.py):
+    1. Sub-grade datum completion from printed excavation_depth derives real TopTB - TopFtg neck height
+       and (TopTB - 0.10) - TopPCC retaining solid block height (preserving BottomTB under deep soil replacement).
+    2. Cantilevered roof slab up to 1.65x GF (still <= plot_area) is preserved; over-plot roof falls back to 1F.
+    3. POMI/NRM2 clear structural floor height (f2f - slab_above_thk) for per-floor items while keeping
+       total_villa_height as full floor-to-floor for external facade plaster.
+    4. Tie-beam under-read guard triggers below 1.75x external perimeter.
+    5. Printed schedule door count (>= 2) is never shrunk by a partial PDF text count (`count_in_plans`)."""
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.project_boq_bridge import build_inputs
+    from workflow.structural_extractors import compute_subgrade_depths_from_levels
+
+    # 1a. Normal isolated footing: exc=1.25, TopTB=+0.60, ftg=0.40, pcc=0.10 -> top_pcc=-1.15, top_ftg=-0.75
+    sub_norm = compute_subgrade_depths_from_levels({
+        "ngl_m": 0.0,
+        "top_of_tie_beam_m": 0.60,
+        "bottom_of_tie_beam_m": 0.0,
+        "tb_depth": 0.60,
+        "excavation_depth": 1.25,
+        "footing_thickness_m": 0.40,
+        "neck_column_height": 0.60,  # sub-TB fragment must NOT override full TopTB - TopFtg!
+    })
+    assert sub_norm["neck_column_height"] == 1.35
+    assert sub_norm["solid_block_height"] == 1.65
+
+    # 1b. Deep soil replacement (bot_ftg=-1.0 vs top_pcc=-2.4 -> gap > 0.60m) preserves BottomTB - TopPCC
+    sub_rep = compute_subgrade_depths_from_levels({
+        "ngl_m": 0.0,
+        "ffl_m": 0.45,
+        "bottom_of_footing_m": -1.0,
+        "top_of_pcc_m": -2.4,
+        "bottom_of_pcc_m": -2.5,
+        "footing_thickness_m": 0.35,
+        "tb_depth": 0.60,
+    })
+    assert sub_rep["neck_column_height"] == 0.95
+    assert sub_rep["solid_block_height"] == 2.25
+
+    # 2a. Cantilevered roof slab (312.5 m² on 203 m² GF inside 754 m² plot) is preserved (1.54x <= 1.65x)
+    st_cant = {
+        "extraction_results": {
+            "arch_p1_gf": {"_ok": True, "drawing_type": "ground_floor_plan", "total_floor_area": 203.0, "ext_perimeter": 68.0},
+            "arch_p2_site": {"_ok": True, "drawing_type": "setting_out", "plot_area": 754.55},
+            "str_p1_roof": {"_ok": True, "drawing_type": "roof_slab", "slab_area": 312.5, "slab_thickness": 0.23},
+            "arch_p3_sched": {
+                "_ok": True, "drawing_type": "schedules",
+                "doors": [
+                    {"mark": "D1", "width_m": 1.0, "height_m": 2.2, "count": 5, "count_in_plans": 3},
+                    {"mark": "D2", "width_m": 0.9, "height_m": 2.2, "count": 2},
+                ],
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(st_cant)
+    cad_c = st_cant["confirmed_auto_data"]
+    assert cad_c["roof_slab_area"] == 312.5
+    # 5. Printed schedule count (5) NOT shrunk to partial plan text count (3)!
+    assert cad_c["openings"]["totals"]["door_count"] == 7
+
+    # 2b. Over-plot roof candidate falls back to 1F area (225.7 m²), NOT GF area (273.4 m²)
+    st_over = {
+        "extraction_results": {
+            "arch_p1_gf": {"_ok": True, "drawing_type": "ground_floor_plan", "total_floor_area": 273.41, "ext_perimeter": 82.1},
+            "arch_p2_1f": {"_ok": True, "drawing_type": "first_floor_plan", "total_floor_area": 225.70, "ext_perimeter": 82.1},
+            "arch_p3_site": {"_ok": True, "drawing_type": "setting_out", "plot_area": 1000.0},
+            "str_p1_roof": {"_ok": True, "drawing_type": "roof_slab", "slab_area": 1277.6, "slab_thickness": 0.25},
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(st_over)
+    assert st_over["confirmed_auto_data"]["roof_slab_area"] == 225.70
+
+    # 3 & 4. Clear structural floor height & 1.75x tie-beam minimum ratio
+    base_b, floors_b, _ = build_inputs({
+        "gf_area": 203.0,
+        "gf_height": 4.60,
+        "f1_height": 4.60,
+        "total_villa_height": 9.20,
+        "ext_perimeter": 56.2,
+        "tb_total_length": 86.95,  # 1.55x < 1.75x -> raised to 2.2x
+        "roof_slab_area": 312.5,
+        "plot_area": 754.55,
+        "floors": {"gf": {"area": 203.0, "ext_perimeter": 56.2}, "1f": {"area": 203.0, "ext_perimeter": 56.2}},
+        "schedules": {
+            "slab_1st": {"slab_area": 203.0, "slab_thickness_mm": 280},
+            "roof_slab": {"slab_area": 312.5, "slab_thickness_mm": 260},
+        },
+    })
+    assert base_b["total_villa_height"] == 9.20  # Full F2F preserved for external plaster!
+    assert floors_b["gf"]["floor_height"] == 4.32  # 4.60 - 0.28 clear structural height!
+    assert floors_b["1f"]["floor_height"] == 4.34  # 4.60 - 0.26 clear structural height!
+    assert floors_b["roof"]["slab_area"] == 312.5  # Cantilevered roof preserved in bridge too!
+    assert base_b["tb_total_length"] == round(56.2 * 2.2, 2)
+
 
 
 

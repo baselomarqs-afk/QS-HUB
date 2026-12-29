@@ -291,6 +291,21 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     if exc_val is not None:
         out["excavation_depth"] = exc_val
 
+    # Complete missing sub-grade datum levels deterministically from printed excavation_depth
+    # (when bottom_of_pcc / top_of_pcc / top_of_footing were not labelled separately on the sheet).
+    _ref_g = ref_ground if ref_ground is not None else 0.0
+    if bot_pcc is None and exc_val is not None:
+        bot_pcc = round(_ref_g - exc_val, 3)
+    if top_pcc is None and bot_pcc is not None:
+        top_pcc = round(bot_pcc + pcc_thk, 3)
+    _is_deep_replacement = (
+        bot_ftg is not None and top_pcc is not None and (bot_ftg - top_pcc) > 0.60
+    )
+    if top_ftg is None and ftg_thk is not None and 0.20 <= ftg_thk <= 1.50:
+        _ftg_base_lvl = bot_ftg if _is_deep_replacement else top_pcc
+        if _ftg_base_lvl is not None:
+            top_ftg = round(_ftg_base_lvl + ftg_thk, 3)
+
     # Resolve real plinth rise above NGL (FFL - NGL, explicit plinth_height_m, or positive FFL when NGL=0)
     plinth_rise = _to_signed_level_m(data.get("plinth_height_m") if data.get("plinth_height_m") is not None else data.get("ffl_rise_above_ngl"))
     if plinth_rise is not None and not (0.05 <= plinth_rise <= 1.80):
@@ -307,15 +322,19 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
 
     # 2. Neck column height (UAE POMI/NRM2 concrete measurement rule):
     #    Neck columns span from TOP OF FOOTING up to TOP OF TIE BEAM / GROUND FLOOR SLAB SOFFIT
-    #    (column-beam junction volume belongs to the column). Using TopTB (or FFL, or BottomTB + tb_depth)
-    #    instead of BottomTB prevents systematically under-counting neck columns by 45-60%!
+    #    (column-beam junction volume belongs to the column). When only FFL is printed (no explicit
+    #    top_of_tie_beam), top of tie beam sits ~0.15 m below FFL (100 mm SOG + 50 mm screed/tile).
     neck_val = None
     _tb_d_eff = tb_depth if (tb_depth is not None and 0.25 <= tb_depth <= 1.20) else 0.60
+    _ffl_tb = (
+        round(ffl - 0.15, 3) if (ffl is not None and 0.30 <= ffl <= 1.80)
+        else (ffl if (ffl is not None and 0.10 <= ffl <= 1.80) else None)
+    )
     tb_top_ref = (
         top_tb if top_tb is not None
         else (
             round(bot_tb + _tb_d_eff, 3) if bot_tb is not None
-            else (ffl if (ffl is not None and 0.10 <= ffl <= 1.80) else None)
+            else _ffl_tb
         )
     )
     if tb_top_ref is not None and top_ftg is not None:
@@ -323,7 +342,7 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         if 0.35 <= cand <= 4.0:
             neck_val = cand
             derived_from_levels.append("neck_column_height")
-            lbl = "TopTB" if top_tb is not None else ("BottomTB+tb" if bot_tb is not None else "FFL")
+            lbl = "TopTB" if top_tb is not None else ("BottomTB+tb" if bot_tb is not None else "FFL-0.15")
             derivation_log.append(f"neck_column_height={neck_val}m ({lbl} {tb_top_ref:+.2f} - TopFtg {top_ftg:+.2f})")
     if neck_val is None:
         raw_neck = _to_signed_level_m(data.get("neck_column_height") or data.get("neck_column_height_m"))
@@ -348,23 +367,25 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     if neck_val is not None:
         out["neck_column_height"] = neck_val
 
-    # 3. Sub-grade solid block height (under external tie beams — matches item_calculator._calc_solid_bw):
-    #    Engineering geometry: 20cm solid blockwork beneath external tie beams spans BETWEEN isolated
-    #    footings down to blinding/founding level (Top of PCC / Bottom of Footing), retaining compacted fill
-    #    under the ground slab — it does NOT stop at Top of Footing!
-    #    (a) Explicit printed solid_block_height (always authoritative when printed directly on section!)
-    #    (b) Printed level difference: Bottom of Tie Beam (or FFL - tb_depth) minus Top of PCC / Bottom of Footing
-    #    (c) Fallback: derived neck_column_height + footing thickness when top_pcc unavailable
+    # 3. Sub-grade solid block height (under external tie beams & plinth — matches item_calculator._calc_solid_bw):
+    #    Engineering geometry: 200 mm solid blockwork beneath external perimeter walls/tie beams retains
+    #    compacted fill from blinding/founding level (Top of PCC) up to underside of ground slab
+    #    (TopTB - 0.10 m on normal isolated footings, or BottomTB when deep soil replacement exists).
     block_val = None
     raw_blk = _to_signed_level_m(
         data.get("solid_block_height")
         or data.get("solid_block_subgrade_height")
         or data.get("solid_block_height_m")
     )
-    _tb_blk_top = bot_tb
-    if _tb_blk_top is None and ffl is not None:
-        _tb_eff_b = tb_depth if (tb_depth is not None and 0.25 <= tb_depth <= 1.20) else 0.60
-        _tb_blk_top = round(ffl - _tb_eff_b, 3)
+    if _is_deep_replacement:
+        _tb_blk_top = bot_tb if bot_tb is not None else (round(ffl - _tb_d_eff, 3) if ffl is not None else None)
+        _top_lbl = "BottomTB"
+    else:
+        _tb_blk_top = (
+            round(tb_top_ref - 0.10, 3) if tb_top_ref is not None
+            else (bot_tb if bot_tb is not None else (round(ffl - _tb_d_eff, 3) if ffl is not None else None))
+        )
+        _top_lbl = "TopTB-0.10" if tb_top_ref is not None else "BottomTB"
     _blk_base = top_pcc if top_pcc is not None else (bot_ftg if bot_ftg is not None else top_ftg)
     _blk_lbl = "TopPCC" if top_pcc is not None else ("BOF" if bot_ftg is not None else "TopFtg")
     if _tb_blk_top is not None and _blk_base is not None:
@@ -372,7 +393,7 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         if 0.35 <= cand <= 3.5:
             block_val = cand
             derived_from_levels.append("solid_block_height")
-            derivation_log.append(f"solid_block_height={block_val}m (BottomTB {_tb_blk_top:+.2f} - {_blk_lbl} {_blk_base:+.2f})")
+            derivation_log.append(f"solid_block_height={block_val}m ({_top_lbl} {_tb_blk_top:+.2f} - {_blk_lbl} {_blk_base:+.2f})")
     if block_val is None and raw_blk is not None:
         raw_blk = abs(raw_blk)
         if 0.35 <= raw_blk <= 3.5:

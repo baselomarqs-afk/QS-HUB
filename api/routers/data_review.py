@@ -345,7 +345,11 @@ def reconstruct_project_inputs(state_data: dict):
 
     def _normalize_opening_row(item: dict, is_window: bool) -> dict:
         r = dict(item)
-        qty = int(r.get("count_in_plans") or r.get("count") or r.get("qty") or r.get("quantity") or 1)
+        _raw_cnt = int(r.get("count") or r.get("qty") or r.get("quantity") or 0)
+        _plan_cnt = int(r.get("count_in_plans") or 0)
+        # Never let a partial PDF text count (`floor_plans_fitz`) shrink an explicit printed
+        # schedule quantity (>= 2); use `count_in_plans` when the schedule is type-only (<= 1).
+        qty = _raw_cnt if _raw_cnt >= 2 else (_plan_cnt or _raw_cnt or 1)
         w_m = _extract_dim_m(r, ("width_m", "width"), ("width_mm",))
         h_m = _extract_dim_m(r, ("height_m", "height"), ("height_mm",))
         mk_u = str(r.get("mark") or r.get("type") or "").strip().upper()
@@ -1365,8 +1369,14 @@ def reconstruct_project_inputs(state_data: dict):
     if _plot_cap >= 120.0:
         _roof_bounds.append(_plot_cap)
     if _main_floor_ref >= 100.0:
-        _roof_bounds.append(round(_main_floor_ref * 1.45, 2))
+        _roof_bounds.append(round(_main_floor_ref * 1.65, 2))
     _roof_upper_cap = min(_roof_bounds)
+
+    # Uppermost full floor directly beneath the main roof (1F for G+1 villas, GF for G-only villas)
+    _f1_roof_ref = float((confirmed.get("floors") or {}).get("1f", {}).get("area") or 0)
+    if _f1_roof_ref < 60.0:
+        _f1_roof_ref = float((confirmed.get("schedules") or {}).get("slab_1st", {}).get("slab_area") or 0)
+    _upper_floor_ref = _f1_roof_ref if _f1_roof_ref >= 60.0 else _main_floor_ref
 
     if sources.get("roof_slab_area") != "User Verified":
         # Preserve any previously saved positive roof_slab_area as a fallback candidate
@@ -1386,9 +1396,10 @@ def reconstruct_project_inputs(state_data: dict):
             elif "roof_slab_area" not in sources:
                 sources["roof_slab_area"] = "AI OCR"
         elif _all_rc and _prev_ra <= 0:
-            # Every roof candidate exceeded plot/footprint cap -> pick smallest candidate capped to plot_cap/main_floor (never fabricate 1.25×!)
+            # Every roof candidate exceeded plot/footprint cap -> fall back to uppermost full floor
+            # beneath the roof (1F on G+1, GF on G-only) rather than max(GF, 1F).
             _over_val = min(c[0] for c in _all_rc)
-            _safe_cap = round(min(_plot_cap, _main_floor_ref) if (_plot_cap >= 120.0 and _main_floor_ref >= 100.0) else _roof_upper_cap, 2)
+            _safe_cap = round(min(_plot_cap, _upper_floor_ref) if (_plot_cap >= 120.0 and _upper_floor_ref >= 60.0) else _roof_upper_cap, 2)
             confirmed["roof_slab_area"] = _safe_cap
             sources["roof_slab_area"] = "Capped vs Plot/Footprint (Verify)"
             field_warnings["roof_slab_area"] = (

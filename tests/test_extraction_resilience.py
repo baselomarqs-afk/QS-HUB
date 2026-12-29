@@ -1387,7 +1387,7 @@ def test_retest6_p0_broken_gf_area_never_caps_valid_slabs_columns_and_merges_foo
     assert res8["slab_concrete_roof"] >= 40.0   # 173 * 0.25 = 43.25 m³ (NOT crushed to 9.9 m³!)
     assert res8["roof_waterproofing"] >= 180.0  # 173 * 1.2 = 207.6 m² (NOT crushed to 47.5 m²!)
     assert res8["slab_on_grade"] >= 14.0        # NOT crushed to 3.63 m³!
-    assert (res8["col_gf_to_1st"] + res8["col_1st_to_2nd"]) >= 20.0  # NOT crushed to 6.58 m³!
+    assert (res8["col_gf_to_1st"] + res8["col_1st_to_2nd"]) >= 19.0  # Clear height 3.75m -> 19.68 m³ (NOT crushed to 6.58 m³!)
 
     # Case B: Train 9 failure mode — 14.8 x 14.15 bbox vs 132.14 under-read GF, 2 foundation sheets, 25 vector doors + AD1
     state_t9 = {
