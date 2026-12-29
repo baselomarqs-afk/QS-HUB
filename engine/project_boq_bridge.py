@@ -128,14 +128,26 @@ def _neck_columns(project: dict) -> tuple[list[dict], bool]:
     """
     Neck columns sit between footing and tie beam.
     1. Prefer dedicated neck-column schedule (`count_neck` from UPTO TIE BEAM sheet).
-    2. Else fall back to ground-floor columns (`count_gf`).
+    2. If only neck-only stub marks (NC/CN) returned from "neck" while main columns only
+       carried `count_gf`, combine main `gf` columns + `neck`-only stubs (every villa
+       column stands on a footing below the tie beam!).
     3. Else fall back to footing count × typical section.
     """
+    import re as _re_nc
     neck_cols = _columns_for_floor(project, "neck")
-    if neck_cols:
-        return neck_cols, False
-
     gf_cols = _columns_for_floor(project, "gf")
+    if neck_cols:
+        has_main_neck = any(
+            not bool(_re_nc.match(r"^(?:NC|CN|NECK)\d*[A-Z]?$", _re_nc.sub(r"[\s\-_./*#]+", "", str(c.get("mark") or "").upper())))
+            for c in neck_cols
+        )
+        if has_main_neck or not gf_cols:
+            return neck_cols, False
+        # Merge main GF columns with neck-only stubs (avoid duplicating any mark)
+        seen_mk = {str(c.get("mark") or "").upper() for c in gf_cols}
+        merged = list(gf_cols) + [c for c in neck_cols if str(c.get("mark") or "").upper() not in seen_mk]
+        return merged, False
+
     if gf_cols:
         return gf_cols, False
         
@@ -414,9 +426,23 @@ def _columns_for_floor(project: dict, floor_key: str) -> list[dict]:
     _has_any_2f = any(safe_int(x.get("count_2f")) > 0 for x in cols)
     _has_any_1f = any(safe_int(x.get("count_1f")) > 0 for x in cols)
     _has_any_gf = any(safe_int(x.get("count_gf")) > 0 for x in cols)
+    import re as _re_col
     for c in cols:
+        _mk_raw = str(c.get("mark") or c.get("type") or "").strip().upper()
+        _mk_compact = _re_col.sub(r"[\s\-_./*#]+", "", _mk_raw)
+        # Neck-only stub columns (NC, CN, NECK) sit below tie beams ONLY — never include them in GF/1F/2F/Roof columns!
+        _is_neck_only = bool(_re_col.match(r"^(?:NC|CN|NECK)\d*[A-Z]?$", _mk_compact)) or ("NECK" in _mk_raw)
+        # Parapet / boundary-wall stiffener columns (SC, STIFFENER) are small 20×20cm non-structural stiffeners — never villa story columns!
+        _is_stiffener = bool(_re_col.match(r"^SC\d*[A-Z]?$", _mk_compact)) or ("STIFFENER" in _mk_raw) or ("PARAPET" in _mk_raw)
+        if _is_stiffener and floor_key in ("neck", "gf", "1f", "2f"):
+            continue
+        if _is_neck_only and floor_key in ("gf", "1f", "2f", "roof"):
+            continue
         if has_per_floor:
             n = safe_int(c.get(f"count_{floor_key}"))
+            # Neck-only marks (NC/CN) sometimes have their count stored under count_gf when read from a combined layout
+            if floor_key == "neck" and _is_neck_only and n == 0:
+                n = safe_int(c.get("count_gf")) or safe_int(c.get("count"))
             # If only count_neck was extracted (no superstructure sheets), fall back to count_neck for GF/1F
             if n == 0 and floor_key in ("gf", "1f", "2f"):
                 has_super = _has_any_gf or _has_any_1f or _has_any_2f
@@ -496,10 +522,28 @@ def _doors(project: dict) -> list[dict]:
             continue
         sched_total += safe_int(d.get("count") or d.get("count_in_plans") or d.get("qty") or 1)
         
+    plan_count = int(openings.get("totals", {}).get("door_count") or 0)
+    # Type-Only Door Schedule Guard: when a schedule lists only door TYPES (every row has
+    # count == 1 and no vector plan count_source), do not mistake N door types for N total doors
+    # if the room-by-room floor plan count found strictly more doors!
+    _valid_door_rows = [
+        d for d in doors
+        if not _re_door.match(r"^(?:ARCH\d*|A\d+)$", str(d.get("mark") or d.get("type") or "").strip().upper())
+    ]
+    _is_type_only_sched = (
+        len(_valid_door_rows) >= 3
+        and all(
+            safe_int(d.get("count") or d.get("count_in_plans") or d.get("qty") or 1) == 1
+            and not d.get("count_source")
+            for d in _valid_door_rows
+        )
+    )
+    if _is_type_only_sched and plan_count > sched_total:
+        return [{"count": plan_count}]
+
     if sched_total > 0:
         return [{"count": sched_total}]
-    
-    plan_count = int(openings.get("totals", {}).get("door_count") or 0)
+
     if plan_count > 0:
         return [{"count": plan_count}]
     return []
@@ -884,6 +928,7 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         # 0.25 m (25 cm) minimum per the QS spec. (Slab-on-grade is 10 cm, handled
         # separately by _calc_sog.)
         slab_thk  = 0.25
+        actual_slab_thk = 0.22
         beams     = []
         if slab_key:
             alt_keys = {
@@ -897,22 +942,22 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                                        .get(k, {})
                                        .get("slab_thickness_mm"))
                 if thickness_mm:
-                    slab_thk = float(thickness_mm) / 1000
+                    actual_slab_thk = float(thickness_mm) / 1000
+                    slab_thk = actual_slab_thk
                     break
-            slab_thk = max(slab_thk, 0.25)   # enforce 25 cm minimum
-            beams, beam_est = _slab_beams(project, slab_key, area, slab_thk_m=slab_thk)
+            slab_thk = max(slab_thk, 0.25)   # enforce 25 cm minimum for slab concrete spec
+            # Pass actual drawn slab thickness (clamped 0.14..0.24m) to beam drop-depth subtraction
+            # so 200-220mm slabs do not over-deduct 250-280mm from 600mm drop beams!
+            _beam_deduct_thk = min(max(actual_slab_thk, 0.14), 0.22)
+            beams, beam_est = _slab_beams(project, slab_key, area, slab_thk_m=_beam_deduct_thk)
             if beam_est and beams:
                 estimates.append(f"{slab_key} some beam lengths not measured — "
                                  f"fell back to count × typical bay (confirm in review)")
 
-            # Sanity-bound beam lengths: every beam on a floor sits on the column
-            # grid, whose total run is at most ~2.5x the external perimeter. A beam
-            # length far above that is a mis-read — the vector engine can't find
-            # the beam's text mark (so no geometric length) and the AI then reads a
-            # cumulative/near-total figure (e.g. B1 = 369 m on an 83 m-perimeter
-            # villa). Scale the floor's beams back to the grid limit and flag as
-            # ESTIMATED. Clean drawings stay below the limit and are untouched.
-            _grid_cap = ext_perim * 1.85
+            # Sanity-bound beam lengths: use the larger of floor & GF perimeter so an under-read
+            # 1F perimeter never crushes real vector-measured beams!
+            _beam_perim_ref = max(ext_perim, safe_float(base.get("ext_perimeter")))
+            _grid_cap = _beam_perim_ref * 2.20
             _beam_sum = sum(safe_float(b.get("length_m")) * max(1, safe_int(b.get("count") or 1)) for b in beams)
             if _grid_cap > 0 and _beam_sum > _grid_cap:
                 _sc = _grid_cap / _beam_sum
@@ -972,10 +1017,22 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         if _w10_fk <= 0.0 and not _any_floor_10cm and safe_float(project.get("int_walls_10cm_m")) > 0.0 and fk == "gf":
             _w10_fk = round(safe_float(project.get("int_walls_10cm_m")), 2)
 
+        # Net Tileable Floor Area (POMI / NRM2): Gross BUA includes outer 20cm wall thickness +
+        # internal partition footprint (~10-12% of BUA). Concrete slabs (`slab_area`) use Gross BUA,
+        # while flooring tiles (`floor_area` -> `dry_floor`) cover ONLY net interior floor area!
+        _ep_fk = (f.get("ext_perimeter") or ext_perim) if _in_proj_floors else 0.0
+        _gross_fa_fk = (_raw_floor_area if fk == "roof" else (area if _in_proj_floors else 0.0))
+        _net_fa_fk = _gross_fa_fk
+        if fk in ("gf", "1f", "2f") and _gross_fa_fk >= 80.0 and not f.get("is_stair_room"):
+            _wall_fp_fk = (_ep_fk * 0.20) + (_w20_fk * 0.20) + (_w10_fk * 0.12)
+            _wall_ded_fk = min(_wall_fp_fk, _gross_fa_fk * 0.12)
+            if _wall_ded_fk > 0.0:
+                _net_fa_fk = round(max(_gross_fa_fk - _wall_ded_fk, float(f.get("wet_area") or 0.0)), 2)
+
         floors[fk] = {
             "floor_id":         fk,
             "is_ground_floor":  bool(f.get("is_ground_floor", fk == "gf")),
-            "floor_area":       (_raw_floor_area if fk == "roof" else (area if _in_proj_floors else 0.0)),
+            "floor_area":       _net_fa_fk,
             "slab_area":        area,
             "slab_thickness":   slab_thk,
             "floor_height":     project.get(heights.get(fk, ""), 0.0) or f.get("height") or _default_fh,

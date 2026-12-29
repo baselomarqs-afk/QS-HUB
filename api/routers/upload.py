@@ -20,11 +20,11 @@ os.makedirs(CACHE_ROOT, exist_ok=True)
 MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "512")) * 1024 * 1024
 
 _STRUCT_FNAME_RE = re.compile(
-    r"(?:^|[\s_\-\(\)\[\]0-9])(STC|STR|STRUCT|STRUCTURAL|ST)(?:$|[\s_\-\(\)\[\]0-9\.])",
+    r"(?:^|[\s_\-\(\)\[\]0-9])(STC|STR|STRUCT|STRUCTURE|STRUCTURAL|ST)(?:$|[\s_\-\(\)\[\]0-9\.])",
     re.IGNORECASE,
 )
 _ARCH_FNAME_RE = re.compile(
-    r"(?:^|[\s_\-\(\)\[\]0-9])(ARCH|ARCHITECTURAL|ARC)(?:$|[\s_\-\(\)\[\]0-9\.])",
+    r"(?:^|[\s_\-\(\)\[\]0-9])(ARCH|ARCHITECTURE|ARCHITECTURAL|ARC|AR)(?:$|[\s_\-\(\)\[\]0-9\.])",
     re.IGNORECASE,
 )
 

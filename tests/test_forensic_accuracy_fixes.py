@@ -125,8 +125,10 @@ def test_deterministic_subgrade_depths_from_levels_and_no_silent_defaults():
         "bottom_of_pcc_m": -2.05,
     })
     assert res["excavation_depth"] == 2.05
-    assert res["neck_column_height"] == 1.30
-    assert res["solid_block_height"] == 1.30
+    # UAE POMI/NRM2: neck column spans TopFtg (-1.45) to TopTB (+0.45) = 1.90m;
+    # solid blockwork beneath external tie beams spans TopPCC (-1.95) to BottomTB (-0.15) = 1.80m
+    assert res["neck_column_height"] == 1.90
+    assert res["solid_block_height"] == 1.80
 
     # 2. Missing levels -> returns empty dict (NO silent 1.25 / 1.0 fabrication!)
     assert compute_subgrade_depths_from_levels({}) == {}
@@ -416,10 +418,10 @@ def test_sections_classification_beats_generic_level_markers_and_subgrade_tb_dep
         "bottom_of_pcc_m": -1.95,
     })
     assert sub["bottom_of_tie_beam_m"] == -0.15
-    assert sub["neck_column_height"] == 1.20
-    assert sub["solid_block_height"] == 1.20
+    assert sub["neck_column_height"] == 1.80
+    assert sub["solid_block_height"] == 1.70
     assert sub["excavation_depth"] == 1.95
-    assert "neck_column_height=1.2m" in sub["_subgrade_derivation_log"]
+    assert "neck_column_height=1.8m" in sub["_subgrade_derivation_log"]
 
 
 def test_beam_tb_exclusion_hidden_beam_exclusion_and_drop_depth_no_double_counting():
@@ -610,15 +612,15 @@ def test_subgrade_pdf_regex_neck_formula_and_printed_1m_preservation():
     assert rx["pcc_thickness_m"] == 0.10
     assert rx["parapet_height_m"] == 1.20
 
-    # Derive neck_column_height from real printed excavation_depth + pcc + footing + tb_depth
-    # e.g. 2.10m excavation - 0.10m PCC - 0.50m footing - 0.60m tie beam = 0.90m!
+    # Derive neck_column_height from real printed excavation_depth - pcc - footing (up to TopTB/FFL):
+    # e.g. 2.10m excavation - 0.10m PCC - 0.50m footing = 1.50m!
     sub = compute_subgrade_depths_from_levels({
         "excavation_depth": 2.10,
         "pcc_thickness_m": 0.10,
         "footing_thickness_m": 0.50,
         "tb_depth": 0.60,
     })
-    assert sub["neck_column_height"] == 0.90
+    assert sub["neck_column_height"] == 1.50
     assert "exc 2.10" in sub["_subgrade_derivation_log"]
 
     # Printed 1.00 m neck_column_height MUST NOT be overwritten when explicitly printed!
@@ -947,8 +949,8 @@ def test_roof_slab_plot_cap_gf_underread_half_bbox_subgrade_and_gf_compound_wall
         "footing_thickness_m": 0.50,
         "tb_depth": 0.60,
     })
-    assert sub_with_ffl["neck_column_height"] == 0.70
-    assert sub_with_ffl["solid_block_height"] == 0.70
+    assert sub_with_ffl["neck_column_height"] == 1.30
+    assert sub_with_ffl["solid_block_height"] == 1.30
 
     # (f) Columnar window schedule text parses with zero Vision calls
     col_sz = parse_window_sizes_from_text("MARK   WIDTH   HEIGHT\nW1     1500    2100\nW-02   1.80    1.50")
@@ -971,7 +973,7 @@ def test_8_root_causes_walls_plumbing_subgrade_compound_2f_stack_1f_and_classifi
     from workflow.structural_extractors import compute_subgrade_depths_from_levels, extract_subgrade_from_pdf_text
     from workflow.step3_extract import _render_window_mark_crops
 
-    # #1 Sub-grade: B.O.F -1.50 + 100mm PCC -> exc=1.60; plinth 0.60 + ftg 0.50 + tb 0.60 -> neck=1.00, solid=1.00
+    # #1 Sub-grade: B.O.F -1.50 + 100mm PCC -> exc=1.60; plinth 0.60 -> neck = 1.60 + 0.60 - 0.10 - 0.50 = 1.60
     rx = extract_subgrade_from_pdf_text("N.G.L +0.00  PLINTH HEIGHT 600mm  BOTTOM OF FOOTING -1.50  100mm PCC")
     assert rx["plinth_height_m"] == 0.60
     sub = compute_subgrade_depths_from_levels({
@@ -980,8 +982,8 @@ def test_8_root_causes_walls_plumbing_subgrade_compound_2f_stack_1f_and_classifi
         "tb_depth": 0.60,
     })
     assert sub["excavation_depth"] == 1.60
-    assert sub["neck_column_height"] == 1.00
-    assert sub["solid_block_height"] == 1.00
+    assert sub["neck_column_height"] == 1.60
+    assert sub["solid_block_height"] == 1.60
 
     # #2A Walls 10cm plumbing: pre-existing walls.gf with internal_10cm_m=0 MUST sync real 10cm & residual
     st_w = {
@@ -1049,8 +1051,8 @@ def test_8_root_causes_walls_plumbing_subgrade_compound_2f_stack_1f_and_classifi
     assert res_w["internal_block_10_gf"] > 0.0
     assert res_w["internal_block_10_1f"] > 0.0
 
-    # #4: Compound length derived from plot boundary minus 5m gate (166.66 - 5 = 161.66) when no neighbor exclusion
-    assert cad["compound_length"] == round(2.0 * (34.18 + 49.15) - 5.0, 2)
+    # #4: Compound length derived overall along plot boundary 2*(34.18 + 49.15) = 166.66 when no neighbor exclusion
+    assert cad["compound_length"] == round(2.0 * (34.18 + 49.15), 2)
     # #5a: Real 324.32 m² roof slab preserved (NOT replaced by 1.25 × gf_area!)
     assert cad["roof_slab_area"] == 324.32
     # #5b: 2F 333.65 m² cross-checked down to real slab_2nd = 110.0 m²!
@@ -1128,7 +1130,7 @@ def test_followup_subgrade_tof_lossless_10cm_compound_roof_perim_1f_and_neck_tb(
         "tb_depth": 0.60,
     })
     assert sub["excavation_depth"] == 1.50
-    assert sub["neck_column_height"] == 0.90
+    assert sub["neck_column_height"] == 1.50
     assert "TOF" in sub["_subgrade_derivation_log"]
 
     # 2, 3, 4, 5. Lossless 10cm merge across multi-page GF + surplus distribution + compound cap + roof_perim cap + 1F < 50% -> slab_1st
@@ -1200,11 +1202,11 @@ def test_followup_subgrade_tof_lossless_10cm_compound_roof_perim_1f_and_neck_tb(
     assert cad["roof_perimeter"] == 64.0
     assert "roof_perimeter" in cad["field_warnings"]
 
-    # Doubled compound_length (195 > 105) capped to plot_perim - gate_w = 100 - 4.5 = 95.5 with Step 4 warning
-    assert cad["compound_length"] == 95.5
+    # Doubled compound_length (195 > 105) capped to plot_perim = 100.0 with Step 4 warning
+    assert cad["compound_length"] == 100.0
     assert "compound_length" in cad["field_warnings"]
 
-    # Bridge also enforces 1F < 50% -> slab_1st area
+    # Bridge also enforces 1F < 50% -> slab_1st area (slab_area=205.0; floor_area deducts wall footprint when walls exist)
     _, floors_b, _ = build_inputs({
         "structural_levels": 2,
         "gf_area": 240.0,
@@ -1228,6 +1230,148 @@ def test_followup_subgrade_tof_lossless_10cm_compound_roof_perim_1f_and_neck_tb(
         title_block_text="DRAWING TITLE: SUBSTRUCTURE COLUMNS LAYOUT\nSHEET: S-02A",
     )
     assert sub_col_res["detected_type"] == "neck_columns"
+
+
+def test_wave1_to_wave6_general_uae_villa_accuracy_rules(tmp_path):
+    """Comprehensive unit tests for Waves 1-6 general UAE villa engineering rules:
+    1. Upload domain routing (`STRUCTURE.pdf` -> structural, `ARCHITECTURE.pdf` -> architectural).
+    2. Official Municipality Area Table extractor (`area_table_extractor.py`).
+    3. AutoCAD `%%U` duplicate-text spatial dedup (`<=8pt`) + vertical Schedule-Column removal.
+    4. `item_detection_map.py` includes `skirting_1f`, `skirting_2f`, `int_paint_2f`.
+    5. `step2_classify.py`: `SWIMMING POOL` in project name does NOT drop villa foundations;
+       `SETTINGOUT PLAN` (one word) -> `setting_out`; consecutive `slab_1st` promotes 2nd -> `roof_slab`.
+    6. `project_boq_bridge.py`: excludes `NC`/`SC` stub/stiffener columns from superstructure floors;
+       net tileable `floor_area` deducts wall footprint while keeping Gross `slab_area` & `gf_area`;
+       type-only door schedule guard falls back to room-by-room plan count.
+    7. `data_review.py`: Orthogonal Polygon Perimeter Theorem (`ext_perimeter >= 2*(L+W)` for verified bbox)
+       & rejects impossible `< 0.60m` excavation_depth.
+    8. `step3_extract.py`: recognizes UAE wet spellings `LAUNDARY` and `W/C` and excludes outdoor pools/parking."""
+    import fitz
+    from api.routers.upload import classify_upload_domain
+    from api.routers.extraction import _dedup_pdf_words_by_pos, _exclude_schedule_column
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.item_detection_map import DRAWING_ITEMS_MAP
+    from engine.project_boq_bridge import build_inputs, _columns_for_floor, _doors
+    from workflow.area_table_extractor import extract_areas_from_arch_pdfs
+    from workflow.step2_classify import classify_pages_hybrid
+    from workflow.step3_extract import _finishes_from_rooms
+    from _pdf_utils import normalize_mark
+
+    # 1. Upload domain routing
+    assert classify_upload_domain("STRUCTURE.pdf", "architectural") == "structural"
+    assert classify_upload_domain("ARCHITECTURE_VILLA.pdf", "structural") == "architectural"
+
+    # 2. Official Municipality Area Table PDF extraction
+    at_pdf = tmp_path / "area_calc.pdf"
+    doc = fitz.open()
+    pg = doc.new_page(width=842, height=595)
+    pg.insert_text((50, 80), "AREA CALCULATION SCHEDULE\nPLOT AREA : 754.55 SQ.M\nGROUND FLOOR AREA : 223.03 SQ.M\nFIRST FLOOR AREA : 237.20 SQ.M\nTOTAL INTERLOCK AREA : 459.18 SQ.M", fontsize=11)
+    doc.save(str(at_pdf))
+    doc.close()
+    at_res = extract_areas_from_arch_pdfs([str(at_pdf)])
+    assert at_res["plot_area"] == 754.55
+    assert at_res["gf_area"] == 223.03
+    assert at_res["f1_area"] == 237.20
+    assert at_res["interlock_area_m2"] == 459.18
+
+    # 3. AutoCAD duplicate-text dedup + vertical Schedule-Column removal
+    fake_words = [
+        # Schedule column aligned at x=847 (4 distinct marks -> MUST be removed!)
+        (845, 270, 850, 280, "F1"),
+        (845, 290, 850, 300, "F2"),
+        (845, 310, 850, 320, "F3"),
+        (845, 330, 850, 340, "F4"),
+        # Layout plan marks (with an AutoCAD %%U duplicate of F1 2pt away!)
+        (200, 400, 210, 410, "F1"),
+        (201, 401, 211, 411, "F1"),  # duplicate within 8pt -> deduped!
+        (350, 400, 360, 410, "F1"),
+        (500, 420, 510, 430, "F2"),
+        (320, 600, 330, 610, "F3"),
+        (600, 620, 610, 630, "F4"),
+    ]
+    deduped = _dedup_pdf_words_by_pos(fake_words, {"F1", "F2", "F3", "F4"}, normalize_fn=normalize_mark)
+    assert len(deduped) == 9  # removed 1 AutoCAD duplicate
+    cleaned = _exclude_schedule_column(deduped)
+    assert len(cleaned) == 5  # removed all 4 schedule-table marks at x=847!
+    assert sum(1 for t, _, _ in cleaned if t == "F1") == 2
+
+    # 4. Detection map skirting_1f / skirting_2f / int_paint_2f
+    assert "skirting_1f" in {it["key"] for it in DRAWING_ITEMS_MAP["first_floor_plan"]["items"]}
+    assert "skirting_2f" in {it["key"] for it in DRAWING_ITEMS_MAP["second_floor_plan"]["items"]}
+    assert "int_paint_2f" in {it["key"] for it in DRAWING_ITEMS_MAP["second_floor_plan"]["items"]}
+
+    # 5. Classification: project-name SWIMMING POOL, one-word SETTINGOUT PLAN, consecutive slab_1st promotion
+    p_villa_pool = _classify_single(
+        "PROJECT: PROPOSED VILLA G+1+PENTHOUSE+SWIMMING POOL AND BOUNDARY WALL\nFOUNDATIONS LAYOUT\nSCHEDULE OF FOOTINGS\nF1 1.5x1.5",
+        "structural",
+    )
+    assert p_villa_pool["detected_type"] == "foundations"
+    p_settingout = _classify_single("SETTINGOUT PLAN\nPLOT LIMIT 25.26 x 30.50", "architectural")
+    assert p_settingout["detected_type"] == "setting_out"
+    promoted = classify_pages_hybrid(
+        [
+            {"pdf": "structural", "page_index": 0, "page_num": 1, "detected_type": "slab_1st", "confidence": "high", "text_preview": "GROUND FLOOR SLAB"},
+            {"pdf": "structural", "page_index": 1, "page_num": 2, "detected_type": "slab_1st", "confidence": "high", "text_preview": "FIRST FLOOR SLAB"},
+        ],
+        project_cache=None,
+    )
+    assert promoted[0]["detected_type"] == "slab_1st"
+    assert promoted[1]["detected_type"] == "roof_slab"
+
+    # 6. Bridge: NC/SC exclusion, net tileable floor_area vs Gross slab_area, type-only door schedule guard
+    cols_gf = _columns_for_floor(
+        {"schedules": {"column_schedule": {"columns": [
+            {"mark": "NC1", "width_m": 0.2, "length_m": 0.3, "count_gf": 4},
+            {"mark": "SC1", "width_m": 0.2, "length_m": 0.2, "count_gf": 8},
+            {"mark": "C1", "width_m": 0.2, "length_m": 0.6, "count_gf": 12},
+        ]}}},
+        "gf",
+    )
+    assert [c["mark"] for c in cols_gf] == ["C1"]
+
+    base_n, fls_n, _ = build_inputs({
+        "structural_levels": 2,
+        "gf_area": 240.0,
+        "ext_perimeter": 64.0,
+        "floors": {"gf": {"area": 240.0, "ext_perimeter": 64.0, "wet_area": 30.0}},
+        "walls": {"gf": {"internal_20cm_m": 50.0, "internal_10cm_m": 20.0}},
+        "schedules": {},
+    })
+    assert base_n["gf_area"] == 240.0
+    assert fls_n["gf"]["slab_area"] == 240.0
+    assert fls_n["gf"]["floor_area"] < 240.0  # wall footprint deducted cleanly!
+
+    doors_out = _doors({"openings": {
+        "doors": [{"mark": "D1", "count": 1}, {"mark": "D2", "count": 1}, {"mark": "D3", "count": 1}],
+        "totals": {"door_count": 14},
+    }})
+    assert doors_out == [{"count": 14}]
+
+    # 7. Orthogonal Polygon Perimeter Theorem & <0.60m excavation_depth rejection
+    st_ortho = {
+        "extraction_results": {
+            "str_p1_fnd": {"_ok": True, "drawing_type": "foundations", "longest_length": 19.4, "longest_width": 19.7, "excavation_depth": 0.20},
+            "arch_p1_gf": {"_ok": True, "drawing_type": "ground_floor_plan", "total_floor_area": 223.0, "ext_perimeter": 64.2},
+            "arch_p2_site": {"_ok": True, "drawing_type": "setting_out", "plot_area": 750.0},
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(st_ortho)
+    cad_o = st_ortho["confirmed_auto_data"]
+    assert cad_o["ext_perimeter"] == round(2.0 * (19.4 + 19.7), 2)
+    assert cad_o["excavation_depth"] is None
+
+    # 8. UAE wet room spellings (`LAUNDARY`, `W/C`) & outdoor pool/parking exclusion
+    fin = _finishes_from_rooms({
+        "rooms": [
+            {"name": "LAUNDARY", "length_m": 4.0, "width_m": 2.5},
+            {"name": "W/C", "length_m": 2.0, "width_m": 1.5},
+            {"name": "LIVING", "length_m": 6.0, "width_m": 5.0},
+            {"name": "SWIMMING POOL", "length_m": 8.0, "width_m": 4.0},
+        ]
+    })
+    assert fin["wet_area"] == 13.0
+    assert fin["total_floor_area"] == 43.0  # pool (32m²) excluded!
 
 
 

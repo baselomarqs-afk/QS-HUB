@@ -325,9 +325,9 @@ def test_staircase_and_beam_slab_schedule_feed_boq_quantities():
     }
     res, _ = compute_all_quantities(project)
     assert abs(res["staircase_1st"] - 12.04) < 0.05
-    # Drop-depth beam concrete below 250mm slab (0.60 - 0.25 = 0.35m) — zero slab-beam overlap double-counting!
-    assert abs(res["beam_concrete_roof"] - round(53.75 * 0.20 * 0.35, 2)) < 0.05
-    assert abs(res["beam_concrete_1st"] - round(45.0 * 0.20 * 0.35, 2)) < 0.05
+    # Drop-depth beam concrete below actual drawn slab thickness (clamped <=0.22m -> 0.60 - 0.22 = 0.38m)
+    assert abs(res["beam_concrete_roof"] - round(53.75 * 0.20 * 0.38, 2)) < 0.05
+    assert abs(res["beam_concrete_1st"] - round(45.0 * 0.20 * 0.38, 2)) < 0.05
 
 
 def test_excel_calculation_backup_sheet_has_live_formulas_and_cross_sheet_links():

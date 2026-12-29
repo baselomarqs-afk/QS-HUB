@@ -65,6 +65,78 @@ def _count_available_page_images(project_cache: str, ready: List[Dict[str, Any]]
     )
 
 
+def _dedup_pdf_words_by_pos(
+    words: list,
+    target_marks: set[str],
+    normalize_fn=None,
+    tol_pt: float = 8.0,
+) -> list[tuple[str, float, float]]:
+    """Return deduplicated `(token, xc, yc)` entries for matching marks.
+
+    AutoCAD PDF exporters frequently emit underlined (`%%U`) or bold-stroked
+    footing/column tags twice at nearly identical `(x, y)` coordinates (<= 5 pt
+    apart), which would otherwise double vector layout counts. Real adjacent
+    footings/columns on A1/A3 villa sheets are always > 20 pt apart.
+    """
+    seen_pos: dict[str, list[tuple[float, float]]] = {}
+    out: list[tuple[str, float, float]] = []
+    tol_sq = tol_pt * tol_pt
+    for w in words:
+        raw = str(w[4] or "").strip().rstrip("*#,:;")
+        tok = normalize_fn(raw) if normalize_fn else raw.upper()
+        if tok not in target_marks:
+            continue
+        xc = (float(w[0]) + float(w[2])) / 2.0
+        yc = (float(w[1]) + float(w[3])) / 2.0
+        prev_pts = seen_pos.setdefault(tok, [])
+        if any((xc - px) ** 2 + (yc - py) ** 2 <= tol_sq for px, py in prev_pts):
+            continue
+        prev_pts.append((xc, yc))
+        out.append((tok, xc, yc))
+    return out
+
+
+def _exclude_schedule_column(
+    pts: list[tuple[str, float, float]],
+    x_tol: float = 14.0,
+) -> list[tuple[str, float, float]]:
+    """Remove tokens belonging to a vertical Schedule Table `MARK / TYPE` column.
+
+    On virtually every structural CAD sheet (left, right, or bottom schedule),
+    the schedule table lists distinct marks (`F0, F1, F2, F3...` or `C1, C2, C3...`)
+    aligned vertically at nearly the exact same `x` coordinate (within ±14 pt).
+    Removing that aligned column prevents +1 schedule-row over-counting per mark
+    without relying on fragile fixed page-margin cutoffs.
+    """
+    if len(pts) < 4:
+        return pts
+    # Group points by x-coordinate clusters within x_tol
+    xs = sorted(set(round(p[1], 1) for p in pts))
+    sched_x_bands: list[tuple[float, float]] = []
+    for x0 in xs:
+        in_band = [p for p in pts if abs(p[1] - x0) <= x_tol]
+        distinct_marks = {p[0] for p in in_band}
+        # A vertical column with >= 3 distinct marks (where each mark appears at most twice in that column)
+        # is a schedule table MARK column (on a plan grid, marks are spread across different columns/rows,
+        # OR repeated many times rather than listing 3-8 distinct marks once each in a single vertical strip).
+        if len(distinct_marks) >= 3 and len(in_band) <= len(distinct_marks) * 2:
+            # Verify compact vertical table spacing (not randomly scattered across full 800pt sheet height
+            # unless >= 4 distinct marks align tightly within <= 8 pt!)
+            ys = sorted(p[2] for p in in_band)
+            y_span = ys[-1] - ys[0]
+            max_gap = max((ys[i + 1] - ys[i] for i in range(len(ys) - 1)), default=0.0)
+            x_spread = max(p[1] for p in in_band) - min(p[1] for p in in_band)
+            if (x_spread <= 8.0 and max_gap <= 95.0) or (len(distinct_marks) >= 4 and x_spread <= 14.0 and y_span <= 380.0 and max_gap <= 75.0):
+                sched_x_bands.append((min(p[1] for p in in_band) - 6.0, max(p[1] for p in in_band) + 6.0))
+    if not sched_x_bands:
+        return pts
+    filtered = [
+        p for p in pts
+        if not any(lo <= p[1] <= hi for lo, hi in sched_x_bands)
+    ]
+    return filtered if filtered else pts
+
+
 def _extraction_page_workers() -> int:
     """Decouple RAM-heavy PDF/OpenCV steps (serialized via _HEAVY_MEM_LOCK RLock) from
     I/O-bound Gemini HTTP calls (~200-400KB JPEG each). Running 3 concurrent I/O workers
@@ -475,13 +547,13 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                 _ph = _pg.rect.height
                 plan_counts = {}
                 total_counts = {}
-                for _w in _pg.get_text("words"):
-                    tok = _w[4].strip().rstrip("*#").upper()
-                    if tok in known_marks:
-                        total_counts[tok] = total_counts.get(tok, 0) + 1
-                        yc = (_w[1] + _w[3]) / 2.0
-                        if yc < _ph * 0.74:
-                            plan_counts[tok] = plan_counts.get(tok, 0) + 1
+                _col_pts = _exclude_schedule_column(
+                    _dedup_pdf_words_by_pos(_pg.get_text("words"), set(known_marks.keys()))
+                )
+                for tok, _xc, yc in _col_pts:
+                    total_counts[tok] = total_counts.get(tok, 0) + 1
+                    if yc < _ph * 0.78:
+                        plan_counts[tok] = plan_counts.get(tok, 0) + 1
                 use_counts = plan_counts if sum(plan_counts.values()) >= 3 else {
                     mk: max(1, cnt - 1) if cnt > 1 else cnt for mk, cnt in total_counts.items()
                 }
@@ -525,12 +597,13 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                             _cph, _cpw = _cpg.rect.height, _cpg.rect.width
                             plan_c: dict[str, int] = {}
                             tot_c: dict[str, int] = {}
-                            for _w in _cpg.get_text("words"):
-                                ntok = normalize_mark(str(_w[4] or "").strip().rstrip("*#,:;"))
-                                if ntok in norm_cols:
-                                    tot_c[ntok] = tot_c.get(ntok, 0) + 1
-                                    if ((_w[1] + _w[3]) / 2.0) < _cph * 0.76 and ((_w[0] + _w[2]) / 2.0) < _cpw * 0.80:
-                                        plan_c[ntok] = plan_c.get(ntok, 0) + 1
+                            _c_pts = _exclude_schedule_column(
+                                _dedup_pdf_words_by_pos(_cpg.get_text("words"), set(norm_cols.keys()), normalize_fn=normalize_mark)
+                            )
+                            for ntok, xc, yc in _c_pts:
+                                tot_c[ntok] = tot_c.get(ntok, 0) + 1
+                                if yc < _cph * 0.80 and xc < _cpw * 0.84:
+                                    plan_c[ntok] = plan_c.get(ntok, 0) + 1
                         counts = plan_c if sum(plan_c.values()) >= max(3, len(norm_cols)) else {
                             mk: max(1, cnt - 1) if cnt > 1 else cnt for mk, cnt in tot_c.items()
                         }
@@ -590,19 +663,25 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                 _fpw = _fpg.rect.width
                 plan_f_counts = {}
                 tot_f_counts = {}
-                for _w in _fpg.get_text("words"):
-                    tok = normalize_mark(str(_w[4] or "").strip().rstrip("*#,:;"))
-                    if tok in f_marks:
-                        tot_f_counts[tok] = tot_f_counts.get(tok, 0) + 1
-                        yc = (_w[1] + _w[3]) / 2.0
-                        xc = (_w[0] + _w[2]) / 2.0
-                        # Exclude bottom/far-right schedule table zone when counting layout occurrences
-                        if yc < _fph * 0.76 and xc < _fpw * 0.80:
-                            plan_f_counts[tok] = plan_f_counts.get(tok, 0) + 1
-                use_f = plan_f_counts if sum(plan_f_counts.values()) >= len(f_marks) + 2 else {
+                _f_raw_pts = _dedup_pdf_words_by_pos(_fpg.get_text("words"), set(f_marks.keys()), normalize_fn=normalize_mark)
+                _f_clean_pts = _exclude_schedule_column(_f_raw_pts)
+                _sched_removed = len(_f_clean_pts) < len(_f_raw_pts)
+                for tok, xc, yc in _f_clean_pts:
+                    tot_f_counts[tok] = tot_f_counts.get(tok, 0) + 1
+                    # When schedule column was dynamically identified & removed, count ALL remaining layout marks!
+                    if _sched_removed or (yc < _fph * 0.76 and xc < _fpw * 0.80):
+                        plan_f_counts[tok] = plan_f_counts.get(tok, 0) + 1
+                use_f = plan_f_counts if sum(plan_f_counts.values()) >= len(f_marks) else {
                     mk: max(1, cnt - 1) if cnt > 1 else cnt for mk, cnt in tot_f_counts.items()
                 }
-                if sum(use_f.values()) > sum(int(f.get("count") or 0) for f in foots):
+                if _sched_removed and sum(use_f.values()) >= len(f_marks):
+                    # Authoritative layout count after removing schedule column — fixes BOTH AI under-counts AND +1 schedule-row over-counts!
+                    for mk, f_obj in f_marks.items():
+                        vec_c = int(use_f.get(mk) or 0)
+                        if vec_c > 0:
+                            f_obj["count"] = vec_c
+                            f_obj["count_source"] = "footing_layout_fitz_clean"
+                elif sum(use_f.values()) > sum(int(f.get("count") or 0) for f in foots):
                     for mk, f_obj in f_marks.items():
                         ai_c = int(f_obj.get("count") or 0)
                         vec_c = int(use_f.get(mk) or 0)
@@ -666,6 +745,41 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
         _combined_levels["footing_thickness_m"] = _footing_depths_seen[len(_footing_depths_seen) // 2]
         _level_source_sheets["footing_thickness_m"] = "footing_schedule_median"
 
+    # Deterministic official UAE Municipality Area Table scan (0 API calls, <5MB RAM) +
+    # full-PDF structural General-Notes excavation/founding depth scan.
+    try:
+        from workflow.area_table_extractor import (
+            extract_areas_from_arch_pdfs,
+            extract_subgrade_from_all_structural_pages,
+        )
+        _arch_pdf_paths = []
+        for _b in (state_data.get("arch_boundaries") or []):
+            _p = os.path.join(project_cache, _b.get("pdf_path") or "")
+            if os.path.exists(_p) and _p not in _arch_pdf_paths:
+                _arch_pdf_paths.append(_p)
+        if not _arch_pdf_paths and os.path.exists(os.path.join(project_cache, "arch_0.pdf")):
+            _arch_pdf_paths.append(os.path.join(project_cache, "arch_0.pdf"))
+        if _arch_pdf_paths:
+            state_data["_area_table"] = extract_areas_from_arch_pdfs(_arch_pdf_paths)
+            if state_data["_area_table"] and len(state_data["_area_table"]) > 1:
+                print(f"[AreaTable] Printed official areas: { {k: v for k, v in state_data['_area_table'].items() if k != 'sources'} }")
+
+        _str_pdf_paths = []
+        for _b in (state_data.get("str_boundaries") or []):
+            _p = os.path.join(project_cache, _b.get("pdf_path") or "")
+            if os.path.exists(_p) and _p not in _str_pdf_paths:
+                _str_pdf_paths.append(_p)
+        if not _str_pdf_paths and os.path.exists(os.path.join(project_cache, "str_0.pdf")):
+            _str_pdf_paths.append(os.path.join(project_cache, "str_0.pdf"))
+        if _str_pdf_paths:
+            _gen_sub = extract_subgrade_from_all_structural_pages(_str_pdf_paths)
+            for _lk, _lv in _gen_sub.items():
+                if _lv is not None and _lk not in _combined_levels:
+                    _combined_levels[_lk] = _lv
+                    _level_source_sheets[_lk] = "str_all_pages_regex"
+    except Exception as _at_err:
+        print(f"[AreaTable/Subgrade] non-fatal error: {_at_err}")
+
     if not (_has_exc_depth and _has_neck_h and _has_solid_h and _has_para_h):
         # Scan classified section/substructure/elevation sheets AND any unclassified typical-section/detail sheets
         _scan_pages = list(ready) + [
@@ -721,13 +835,124 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             _release_memory()
 
         _computed_sub = compute_subgrade_depths_from_levels(_combined_levels)
+        # High-DPI Quadrant Vision fallback ONLY when excavation_depth is STILL missing after all
+        # classified sheets + full-PDF General Notes regex!
+        # Pass A: High-DPI (220 DPI) crop of the Notes / Soil-Report box on the `foundations` sheet
+        #         (reads pasted Soil Report screenshots like "Excavate the ground up to 1.25 m").
+        # Pass B: High-DPI (220 DPI) top-half crop of concise `unknown` typical-footing / standard-detail
+        #         sheets (reads tiny vertical callouts like "NOT LESS THAN 1200mm + 100mm BLINDING" or "1.2m (4'-0") MIN.").
+        if not _has_exc_depth and _computed_sub.get("excavation_depth") is None:
+            def _render_highdpi_crop(pdf_p: str, i_idx: int, clip_fracs: tuple[float, float, float, float]) -> bytes | None:
+                if not (pdf_p and os.path.exists(pdf_p)):
+                    return None
+                try:
+                    import fitz as _fitz_hd
+                    with _HEAVY_MEM_LOCK:
+                        with _fitz_hd.open(pdf_p) as _hdoc:
+                            if not (0 <= i_idx < len(_hdoc)):
+                                return None
+                            _hpg = _hdoc[i_idx]
+                            _hr = _hpg.rect
+                            _clip = _fitz_hd.Rect(
+                                _hr.x0 + _hr.width * clip_fracs[0],
+                                _hr.y0 + _hr.height * clip_fracs[1],
+                                _hr.x0 + _hr.width * clip_fracs[2],
+                                _hr.y0 + _hr.height * clip_fracs[3],
+                            )
+                            _sc = min(1800.0 / max(_clip.width, _clip.height, 1.0), 3.0)
+                            _hpix = _hpg.get_pixmap(matrix=_fitz_hd.Matrix(_sc, _sc), clip=_clip, colorspace=_fitz_hd.csRGB, alpha=False)
+                            _out_b = _hpix.tobytes("jpeg", jpg_quality=90)
+                            del _hpix
+                            return _out_b
+                except Exception:
+                    return None
+
+            _sub_hd_prompt = (
+                "This is a high-resolution zoomed crop of a UAE structural foundation notes box / soil report recommendation / typical footing section detail.\n"
+                "Read EVERY printed note, table, and vertical dimension callout VERY CAREFULLY — including BOTH metric (`1.25m`, `1200mm`, `1500mm`, `100mm PCC`) AND imperial (`4'-0\"` = 1.22m, `3'-0\"` = 0.91m, `6\" PCC` = 0.15m, `4\" PCC` = 0.10m)!\n"
+                "Extract ONLY explicitly printed sub-grade depths and datum levels in METRES (never invent defaults; use null if truly absent):\n"
+                "- excavation_depth: founding/excavation depth below N.G.L / Existing Ground Level down to bottom of PCC blinding (e.g. if it says 'Excavate up to 1.25 m below EGL' -> 1.25; if it says 'NOT LESS THAN 1200mm' from NGL to footing bottom + '100mm THK BLINDING' -> 1.30; if '1.2m (4'-0\") MIN.' + 0.10m PCC -> 1.30; ignore placeholder '-0.00M')\n"
+                "- ngl_m: Natural Ground Level (usually 0.00)\n"
+                "- ffl_m: Ground Floor Finished Floor Level above NGL (e.g. 0.45, 0.60, 0.90)\n"
+                "- top_of_footing_m: Top of Footing level (negative below NGL if shown)\n"
+                "- bottom_of_footing_m: Bottom of Footing / Foundation level below EGL (e.g. -1.00 or -1.20)\n"
+                "- bottom_of_pcc_m: Bottom of PCC blinding / Excavation level (e.g. -1.25 or -1.30)\n"
+                "- bottom_of_tie_beam_m: Bottom of Tie Beam / Ground Beam level\n"
+                "- pcc_thickness_m: PCC / blinding thickness in metres (e.g. 0.10 for 100mm/4\", 0.15 for 150mm/6\")\n"
+                "- neck_column_height: explicit vertical height of neck column if printed\n"
+                "- solid_block_height: explicit vertical height of solid blockwork below tie beam if printed\n"
+                'Return ONLY JSON: {"excavation_depth":null,"ngl_m":null,"ffl_m":null,"top_of_footing_m":null,"bottom_of_footing_m":null,"bottom_of_pcc_m":null,"bottom_of_tie_beam_m":null,"pcc_thickness_m":null,"neck_column_height":null,"solid_block_height":null}'
+            )
+
+            _hd_targets: list[tuple[str, bytes, str]] = []
+            # Pass A: Foundations sheet Notes / Soil Report right-top crop (x: 0.48..0.88, y: 0.0..0.60)
+            for _fp in ready:
+                if _fp.get("pdf") == "structural" and _fp.get("detected_type") == "foundations":
+                    _f_idx = int(_fp.get("page_index", 0))
+                    _f_pdf, _f_iidx = _resolve_pdf_page("str", _f_idx)
+                    _nb = _render_highdpi_crop(_f_pdf, _f_iidx, (0.48, 0.0, 0.88, 0.62))
+                    if _nb:
+                        _hd_targets.append((f"str_p{_fp.get('page_num')}_notes_hd", _nb, ""))
+                    break
+
+            # Pass B: Concise unknown typical-footing / standard-detail sheets (top 62% at 220 DPI!)
+            _typ_ftg_cands = []
+            for _cp in classified:
+                if _cp.get("pdf") != "structural" or _cp.get("detected_type") != "unknown":
+                    continue
+                _cp_idx = int(_cp.get("page_index", 0))
+                _cp_pdf, _cp_iidx = _resolve_pdf_page("str", _cp_idx)
+                _cp_txt = _read_full_pdf_page_text(_cp_pdf, _cp_iidx, str(_cp.get("text_preview") or "")).upper()
+                if "BOUNDARY WALL" in _cp_txt or "COMPOUNDWALL" in _cp_txt or "SWIMMING POOL" in _cp_txt:
+                    continue
+                _is_explicit_ftg_sec = (
+                    ("TYPICAL SECTION" in _cp_txt or "FOOTING" in _cp_txt or "FOUNDING" in _cp_txt or "NECK COLUMN" in _cp_txt)
+                    and len(_cp_txt) < 5500
+                )
+                _is_early_std_sheet = (_cp_idx <= 3 and len(_cp_txt) < 2500)
+                if _is_explicit_ftg_sec:
+                    _typ_ftg_cands.append((0 if "TYPICAL SECTION" in _cp_txt else 1, _cp_idx, _cp, _cp_pdf, _cp_iidx, _cp_txt))
+                elif _is_early_std_sheet:
+                    _typ_ftg_cands.append((2, _cp_idx, _cp, _cp_pdf, _cp_iidx, _cp_txt))
+            _typ_ftg_cands.sort(key=lambda x: (x[0], x[1]))
+            for _prio, _cp_idx, _cp, _cp_pdf, _cp_iidx, _cp_txt in _typ_ftg_cands[:2]:
+                _tb = _render_highdpi_crop(_cp_pdf, _cp_iidx, (0.0, 0.0, 0.88, 0.62))
+                if _tb:
+                    _hd_targets.append((f"str_p{_cp.get('page_num')}_typ_hd", _tb, _cp_txt))
+
+            for _tag, _crop_b, _ctx_txt in _hd_targets:
+                if _computed_sub.get("excavation_depth") is not None:
+                    break
+                def _read_hd_sub(_ib=_crop_b, _txt=_ctx_txt):
+                    from workflow.step3_extract import _ask_ai_with_retry, parse_json
+                    from utils.key_manager import get_key_manager
+                    _pr = _sub_hd_prompt
+                    if _txt.strip():
+                        _pr += f"\n--- TEXT ---\n{_txt[:2000]}\n---"
+                    _raw = asyncio.run(_ask_ai_with_retry(_ib, _pr, get_key_manager(), force_reextract=bool(force_reextract)))
+                    return parse_json(_raw)
+                _ts_res = _run_bounded(f"subgrade_hd_{_tag}", _read_hd_sub, timeout_s=45.0)
+                if isinstance(_ts_res, dict) and "_error" not in _ts_res:
+                    for _lk, _lv in _ts_res.items():
+                        if _lv is not None and _lk not in _combined_levels:
+                            _combined_levels[_lk] = _lv
+                            _level_source_sheets[_lk] = _tag
+                    _computed_sub = compute_subgrade_depths_from_levels(_combined_levels)
+                _release_memory()
+
         if _computed_sub.get("_subgrade_derivation_log"):
             print(f"[Sub-Grade Derived] sources={_level_source_sheets} | {_computed_sub['_subgrade_derivation_log']}")
         if _target_rk and _target_rk in results and isinstance(results[_target_rk], dict):
-            for _sk in ("excavation_depth", "neck_column_height", "solid_block_height"):
+            for _sk in (
+                "excavation_depth", "neck_column_height", "solid_block_height",
+                "top_of_footing_m", "bottom_of_footing_m", "top_of_pcc_m", "bottom_of_pcc_m",
+                "pcc_thickness_m", "top_of_tie_beam_m", "bottom_of_tie_beam_m",
+            ):
                 _cur_sv = results[_target_rk].get(_sk)
-                # Fill ONLY when missing/zero — NEVER overwrite a genuinely printed 1.00 m value!
-                if _computed_sub.get(_sk) is not None and not _cur_sv:
+                # Fill ONLY when missing/zero — NEVER overwrite a genuinely printed value!
+                if _computed_sub.get(_sk) is not None and _cur_sv is None:
+                    results[_target_rk][_sk] = _computed_sub[_sk]
+                elif _sk in ("excavation_depth", "neck_column_height", "solid_block_height") and _computed_sub.get(_sk) is not None and not _cur_sv:
                     results[_target_rk][_sk] = _computed_sub[_sk]
             if _computed_sub.get("_subgrade_derivation_log"):
                 results[_target_rk]["_subgrade_derivation_log"] = _computed_sub["_subgrade_derivation_log"]
@@ -744,6 +969,99 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
                 if _computed_sub.get("_subgrade_derivation_log"):
                     _rv["_subgrade_derivation_log"] = _computed_sub["_subgrade_derivation_log"]
                 break
+
+    # Dedicated lightweight Boundary / Compound Wall Layout Vision pass (at most 1 architectural sheet!):
+    # Sheets titled "BOUNDARY WALL PLAN / LAYOUT" or "COMPOUND WALL PLAN / LAYOUT" are kept as
+    # `unknown` so they never pollute villa room/footing totals, so we read ONLY the new compound wall
+    # linear length & gate deduction from that dedicated boundary-wall sheet when present!
+    try:
+        _bw_cand = None
+        for _cp in classified:
+            if _cp.get("pdf") != "architectural" or _cp.get("detected_type") != "unknown":
+                continue
+            _cp_idx = int(_cp.get("page_index", 0))
+            _cp_pdf, _cp_iidx = _resolve_pdf_page("arch", _cp_idx)
+            _cp_txt = _read_full_pdf_page_text(_cp_pdf, _cp_iidx, str(_cp.get("text_preview") or "")).upper()
+            if (
+                re.search(r"\b(?:BOUNDARY|COMPOUND|FENCE)\s*WALL\b", _cp_txt)
+                and any(k in _cp_txt for k in ("LAYOUT", "PLAN", "SITE"))
+                and "FOOTING SCHEDULE" not in _cp_txt
+            ):
+                _bw_cand = (_cp, _cp_txt)
+                break
+        if _bw_cand is not None:
+            _cp, _cp_txt = _bw_cand
+            _cp_idx = int(_cp.get("page_index", 0))
+            _cp_img = _find_page_image(project_cache, "architectural", _cp_idx)
+            if not _cp_img:
+                _cp_pdf, _cp_iidx = _resolve_pdf_page("arch", _cp_idx)
+                if _cp_pdf and os.path.exists(_cp_pdf):
+                    try:
+                        import fitz as _fitz_bw
+                        with _HEAVY_MEM_LOCK:
+                            with _fitz_bw.open(_cp_pdf) as _bdoc:
+                                if 0 <= _cp_iidx < len(_bdoc):
+                                    _bpg = _bdoc[_cp_iidx]
+                                    _bscale = min(1400.0 / max(_bpg.rect.width, _bpg.rect.height, 1.0), 1.8)
+                                    _bpix = _bpg.get_pixmap(matrix=_fitz_bw.Matrix(_bscale, _bscale), colorspace=_fitz_bw.csRGB, alpha=False)
+                                    _cp_img = os.path.join(project_cache, f"arch_page_{_cp_idx}.jpg")
+                                    with open(_cp_img, "wb") as _jf:
+                                        _jf.write(_bpix.tobytes("jpeg", jpg_quality=88))
+                                    del _bpix
+                    except Exception:
+                        _cp_img = None
+            if _cp_img and os.path.exists(_cp_img):
+                def _read_boundary_wall():
+                    from workflow.step3_extract import _ask_ai_with_retry, parse_json
+                    from utils.key_manager import get_key_manager
+                    with open(_cp_img, "rb") as _f:
+                        _ib = _f.read()
+                    _prompt = (
+                        "This architectural drawing is a UAE villa BOUNDARY WALL / COMPOUND WALL LAYOUT.\n"
+                        "Measure the TOTAL OVERALL length of NEW compound/boundary wall to be built (in METRES):\n"
+                        "1. Identify each plot boundary side (Front, Rear, Left, Right) from printed plot dimensions.\n"
+                        "2. EXCLUDE a side ONLY if it is explicitly written as 'EXISTING WALL' / 'EXISTING BOUNDARY WALL' / 'EXISTING COMPOUND WALL' (NOTE: generic parcel labels like 'NEIGHBOR PLOT 12345' or 'ADJACENT PLOT' do NOT mean an existing wall is built — include those sides!).\n"
+                        "3. Measure overall length along the new boundary sides (do NOT double-count the same side across elevations/sections on this sheet).\n"
+                        'Return ONLY JSON: {"compound_length": 0.0, "plot_length_m": null, "plot_width_m": null, '
+                        '"gate_opening_width_m": 0.0, "has_existing_neighbor_walls": false, "notes": ""}'
+                    )
+                    if _cp_txt.strip():
+                        _prompt += f"\n--- TEXT ---\n{_cp_txt[:2500]}\n---"
+                    _raw = asyncio.run(_ask_ai_with_retry(_ib, _prompt, get_key_manager(), force_reextract=bool(force_reextract)))
+                    return parse_json(_raw)
+                _bw_res = _run_bounded("boundary_wall_layout", _read_boundary_wall, timeout_s=45.0)
+                if isinstance(_bw_res, dict) and float(_bw_res.get("compound_length") or 0) >= 10.0:
+                    _bw_cl = round(float(_bw_res["compound_length"]), 2)
+                    # Store on a dedicated lightweight record so data_review picks it up cleanly
+                    _bw_target = next(
+                        (v for v in results.values() if isinstance(v, dict) and v.get("_ok") and (v.get("drawing_type") or v.get("detected_type")) == "setting_out"),
+                        None,
+                    )
+                    if _bw_target is not None:
+                        _bw_target["compound_length"] = _bw_cl
+                        if _bw_res.get("has_existing_neighbor_walls"):
+                            _bw_target["has_existing_neighbor_walls"] = True
+                        if _bw_res.get("gate_opening_width_m"):
+                            _bw_target["gate_opening_width_m"] = float(_bw_res["gate_opening_width_m"])
+                    else:
+                        results[f"architectural_p{_cp.get('page_num')}_setting_out"] = {
+                            "_ok": True,
+                            "drawing_type": "setting_out",
+                            "detected_type": "setting_out",
+                            "pdf": "architectural",
+                            "page_num": _cp.get("page_num"),
+                            "page_index": _cp_idx,
+                            "compound_length": _bw_cl,
+                            "plot_length_m": _bw_res.get("plot_length_m"),
+                            "plot_width_m": _bw_res.get("plot_width_m"),
+                            "gate_opening_width_m": _bw_res.get("gate_opening_width_m"),
+                            "has_existing_neighbor_walls": bool(_bw_res.get("has_existing_neighbor_walls")),
+                            "notes": f"Dedicated Boundary Wall Layout read: {_bw_res.get('notes', '')}",
+                        }
+                    print(f"[BoundaryWall] Extracted compound_length={_bw_cl}m from arch p{_cp.get('page_num')}")
+                _release_memory()
+    except Exception as _bw_err:
+        print(f"[BoundaryWall] non-fatal error: {_bw_err}")
 
     state_data["extraction_results"] = results
     state_data["current_step"] = 4

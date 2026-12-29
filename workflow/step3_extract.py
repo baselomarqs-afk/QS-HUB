@@ -53,7 +53,7 @@ Read EVERY column type AND any RC shear wall / lift core wall shown in the secti
 - "mark": the column or shear wall label (e.g. Cn, C1, C2, C3, SW1)
 - "width_m":  the smaller plan dimension / wall thickness, in METRES (WARNING: UAE structural drawings often label sections in CENTIMETRES like "20" x "60" or "20" x "90" -> 0.20 and 0.60 m, NOT 0.02 or 0.06 m!)
 - "length_m": the larger plan dimension / wall length, in METRES (e.g. 60 cm = 0.60 m, 90 cm = 0.90 m, 220 cm = 2.20 m)
-- "count": exact number of elements of this mark placed on THIS layout plan (do not count the single legend label itself)
+- "count": exact number of elements of this mark placed on THIS layout plan across the ENTIRE building (if the layout shows a Twin Villa / two symmetrical units side-by-side, count BOTH units combined — do not count the single legend label itself)
 
 Return ONLY this JSON (no extra text):
 {"columns": [{"mark":"Cn","width_m":0.20,"length_m":0.30,"count":10},{"mark":"C1","width_m":0.20,"length_m":0.60,"count":14}],
@@ -80,6 +80,7 @@ Extract (ALL dimensions in METRES):
 - "solid_block_height": vertical height of solid blockwork below tie beams in METRES ONLY if printed on a section/detail, else null
 - "footings": one object per footing TYPE (F1, F2, CF1 …):
     {"mark":"F1","width":<m>,"length":<m>,"depth":<m>,"count":<how many>}
+  CRITICAL COUNTING RULE: Count ONLY the footing boxes drawn on the LAYOUT PLAN — NEVER include the label row inside the Schedule of Footings table in "count" (if a mark like F5 or F8 appears ONCE on the plan and ONCE in the schedule table, count MUST be 1, NOT 2!).
 Return ONLY this JSON:
 {"longest_length":null,"longest_width":null,"excavation_depth":null,"neck_column_height":null,"solid_block_height":null,
  "footings":[{"mark":"F1","width":1.5,"length":1.5,"depth":0.5,"count":4}],
@@ -186,7 +187,7 @@ Extract (ALL in METRES / SQUARE METRES — read ONLY explicit printed plot bound
   * If compound/boundary wall runs ARE clearly drawn and dimensioned on the site plan, SUM their actual lengths — do NOT return null or 0!
   * EXCLUDE sides explicitly labelled "EXISTING BOUNDARY WALL" / "NEIGHBOR WALL" and exclude open driveway/gate gaps when only specific sides have a new compound wall — do NOT blindly copy the full plot perimeter 2*(L+W) when only partial sides have a compound wall.
   * Return null ONLY if no compound/boundary wall is shown or dimensioned anywhere on the sheet.
-- "has_existing_neighbor_walls": true ONLY if the site plan explicitly labels one or more plot sides as "EXISTING BOUNDARY WALL" / "EXISTING WALL" / "NEIGHBOR WALL", else false
+- "has_existing_neighbor_walls": true ONLY if the site plan explicitly writes "EXISTING BOUNDARY WALL" / "EXISTING WALL" / "EXISTING COMPOUND WALL" on a side (NOTE: generic parcel labels like "NEIGHBOR PLOT 12345" or "ADJACENT PLOT" do NOT mean an existing wall is built — set false for those!), else false
 - "interlock_area_m2": Explicit printed paved/interlock/hardscape area (m²) ONLY if directly labelled in the site-plan area table or hatched paving zone with printed dimensions, else null
 - "landscape_pool_area_m2": Explicit printed garden/landscape/softscape/swimming-pool unpaved area (m²) ONLY if directly labelled on the site plan, else null
 
@@ -333,22 +334,32 @@ def _finishes_from_rooms(data: dict) -> dict:
     if not rooms:
         return data
 
-    # Deterministic wet-room & open-balcony detection by NAME (full words + UAE abbreviations)
-    _WET_KW = ("bath", "m.bath", "toilet", "kitchen", "pantry", "laundry",
-               "ensuite", "en-suite", "powder", "shower", "washroom", "wash room",
+    # Deterministic wet-room, open-balcony, & outdoor-site detection by NAME (full words + UAE abbreviations)
+    _WET_KW = ("bath", "m.bath", "maid bath", "toilet", "kitchen", "pantry", "laundry", "laundary",
+               "ensuite", "en-suite", "powder", "shower", "washroom", "wash room", "wash",
                "ablution", "dirty kitchen", "utility",
                "حمام", "دورة", "مطبخ", "مغسلة", "تواليت", "مرحاض")
-    _WET_ABBR_RE = re.compile(r"\b(?:w\.?c\.?|p\.?r\.?|toil\.?|kitch\.?|laund\.?|m\.?\s*bath|util\.?)\b", re.IGNORECASE)
+    _WET_ABBR_RE = re.compile(r"\b(?:w\.?\s*/?\s*c\.?|p\.?r\.?|toil\.?|kitch\.?|laund\w*|m\.?\s*bath|g\.?\s*toil\w*|util\.?)\b", re.IGNORECASE)
     _BALCONY_KW = ("balcony", "terrace", "open terrace", "veranda", "verandah", "loggia", "open deck",
                    "بلكونة", "بلكون", "تراس", "شرفة")
     _BALCONY_ABBR_RE = re.compile(r"\b(?:balc\.?|terr\.?)\b", re.IGNORECASE)
+    _OUTDOOR_KW = ("swimming pool", "pool", "car parking", "parking", "car shade", "carport",
+                   "outside sitting", "outdoor sitting", "garden", "landscape", "yard",
+                   "driveway", "setback", "ramp", "open to sky", "double height", "void",
+                   "cutout", "cut-out", "atrium", "court", "pergola", "barbeque", "bbq")
+
+    def is_outdoor(r):
+        name = str(r.get("name", "")).lower().strip()
+        if any(kw in name for kw in _BALCONY_KW) or bool(_BALCONY_ABBR_RE.search(name)):
+            return False
+        return any(kw in name for kw in _OUTDOOR_KW)
 
     def is_balcony(r):
         name = str(r.get("name", "")).lower()
         return any(kw in name for kw in _BALCONY_KW) or bool(_BALCONY_ABBR_RE.search(name))
 
     def is_wet(r):
-        if is_balcony(r):
+        if is_balcony(r) or is_outdoor(r):
             return False
         if r.get("wet") is True:
             return True
@@ -374,7 +385,7 @@ def _finishes_from_rooms(data: dict) -> dict:
         l, w = dim(r.get("length_m")), dim(r.get("width_m"))
         return l * w
 
-    indoor_rooms = [r for r in rooms if not is_balcony(r)]
+    indoor_rooms = [r for r in rooms if not is_balcony(r) and not is_outdoor(r)]
     balcony_rooms_area = sum(area(r) for r in rooms if is_balcony(r))
     total_area = sum(area(r) for r in indoor_rooms)
     wet_area   = sum(area(r) for r in indoor_rooms if is_wet(r))
@@ -417,12 +428,20 @@ def _finishes_from_rooms(data: dict) -> dict:
         except (TypeError, ValueError):
             pass
     if total_area <= 0 or (L and W):
-        # The AI frequently misses corridors and unmarked spaces.
-        # If L and W are present (full building footprint), L * W * 0.85 is a safer bound
-        # than a partial room sum (never below summed rooms, and preserves explicit printed BUA).
+        # When AI extracted a complete room list (>= 8 indoor rooms totalling >= 120 m²),
+        # prefer the actual enclosed room sum + wall thickness allowance (1.12x) over L*W*0.85,
+        # because L-shaped/U-shaped/courtyard UAE villas have large open cutouts inside L*W!
+        # Only fall back to L*W*0.85 when room extraction is clearly incomplete (< 8 rooms or < 120 m²),
+        # and NEVER use a plot-sized L*W (> 650 m²).
         if L and W and not explicit_area:
-            bounding_area = L * W * 0.85
-            total_area = max(summed_rooms_area, bounding_area)
+            _lw_box = L * W
+            if len(indoor_rooms) >= 8 and summed_rooms_area >= 120.0:
+                total_area = round(summed_rooms_area * 1.12, 2)
+                if _lw_box <= 650.0 and total_area < _lw_box * 0.55:
+                    total_area = round(_lw_box * 0.72, 2)
+            elif _lw_box <= 650.0:
+                bounding_area = _lw_box * 0.85
+                total_area = max(summed_rooms_area, bounding_area)
 
     # --> Consistency: a floor's external perimeter must match its built area <--
     # Only override perimeter if we DON'T have explicit L and W from dimension lines.
@@ -1164,6 +1183,29 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
                 img_bytes = f.read()
         else:
             img_bytes = _png_bytes(page_arr)
+
+        # Outlined-vector CAD floor plans (no selectable decimal dimension numbers in PDF text)
+        # often place the actual building plan in the left 75% of the sheet beside wide notes/title
+        # columns — render a crisp 1800px high-res JPEG of the plan region so outer dimension chains
+        # and small room dimensions are sharp and legible (peak RAM < 15 MB, freed immediately!).
+        if pdf_path and internal_page_idx is not None and os.path.exists(pdf_path):
+            _has_dim_text = len(re.findall(r"\b\d{1,2}\.\d{2}\b", page_texts or "")) >= 4
+            if not _has_dim_text:
+                try:
+                    import fitz as _fitz_fp
+                    from pdf_engine.pdf_loader import PDF_RENDER_LOCK as _FP_LOCK
+                    with _FP_LOCK:
+                        with _fitz_fp.open(pdf_path) as _fpdoc:
+                            if 0 <= internal_page_idx < len(_fpdoc):
+                                _fppg = _fpdoc[internal_page_idx]
+                                _fpr = _fppg.rect
+                                _fpclip = _fitz_fp.Rect(_fpr.x0, _fpr.y0, _fpr.x0 + _fpr.width * 0.80, _fpr.y1)
+                                _fpsc = min(1800.0 / max(_fpclip.width, _fpclip.height, 1.0), 2.5)
+                                _fppix = _fppg.get_pixmap(matrix=_fitz_fp.Matrix(_fpsc, _fpsc), clip=_fpclip, colorspace=_fitz_fp.csRGB, alpha=False)
+                                img_bytes = _fppix.tobytes("jpeg", jpg_quality=90)
+                                del _fppix
+                except Exception:
+                    pass
             
         async def run_dedicated_extractors():
             from workflow.arch_extractor import ARCH_PROMPT
@@ -1290,7 +1332,8 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
             
             if bbox_area > 0:
                 area = float(data.get("total_floor_area") or 0.0)
-                if area <= 0 or area > bbox_area * 1.1 or area < bbox_area * 0.3:
+                _has_full_rooms = len(data.get("rooms") or []) >= 8
+                if area <= 0 or (area > bbox_area * 1.1 and not _has_full_rooms) or (area < bbox_area * 0.3 and bbox_area <= 650.0):
                     data["total_floor_area"] = round(bbox_area * 0.85, 2)
                     data["notes"] = (data.get("notes", "") + " [BULLSHIT FILTER: AI Area rejected. Geometric fallback used.]").strip()
                     
