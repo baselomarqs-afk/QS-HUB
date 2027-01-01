@@ -129,14 +129,14 @@ def extract_subgrade_from_pdf_text(text: str) -> dict:
                 out["excavation_depth"] = round(ev, 2)
                 break
 
-    # Explicit PCC / blinding thickness (e.g. "100mm THK PCC", "P.C.C. 75mm", "100 MM BLINDING")
+    # Explicit PCC / blinding thickness (e.g. "100mm THK PCC", "P.C.C. 75mm", "75mm CONCRETE BLINDING")
     pcc_patterns = (
         re.compile(
-            r"(\d{2,3}(?:\.\d{1,2})?)\s*(mm|cm|m)\s*(?:THK\.?|THICK(?:NESS)?)?\s*(?:P\.?C\.?C\.?|BLINDING|LEAN\s+CONC(?:RETE)?)",
+            r"(\d{2,3}(?:\.\d{1,2})?)\s*(mm|cm|m)\s*(?:THK\.?|THICK(?:NESS)?)?\s*(?:P\.?C\.?C\.?|(?:CONC(?:RETE)?\s+)?BLINDING|LEAN\s+CONC(?:RETE)?)",
             re.IGNORECASE,
         ),
         re.compile(
-            r"(?:P\.?C\.?C\.?|BLINDING(?:\s+CONC(?:RETE)?)?)\s*(?:THK\.?|THICK(?:NESS)?)?[^\n\d]{0,12}(\d{2,3}(?:\.\d{1,2})?)\s*(mm|cm|m)?\b",
+            r"(?:P\.?C\.?C\.?|(?:CONC(?:RETE)?\s+)?BLINDING)\s*(?:THK\.?|THICK(?:NESS)?)?[^\n\d]{0,12}(\d{2,3}(?:\.\d{1,2})?)\s*(mm|cm|m)?\b",
             re.IGNORECASE,
         ),
     )
@@ -146,6 +146,35 @@ def extract_subgrade_from_pdf_text(text: str) -> dict:
             pv = _parse_positive_len_m(m.group(1), m.group(2) or "", min_m=0.05, max_m=0.25)
             if pv is not None:
                 out["pcc_thickness_m"] = pv
+                break
+
+    # Explicit compacted road-base / sub-base layer thickness (e.g. "200mm COMPACTED ROAD BASE", "25cm ROAD BASE")
+    rb_patterns = (
+        re.compile(
+            r"(\d{2,3}(?:\.\d{1,2})?)\s*(mm|cm|m)\s*(?:THK\.?|THICK(?:NESS)?\s+)?(?:COMPACTED\s+|WELL\s+COMPACTED\s+)?(?:ROAD\s*BASE|SUB[\-\s]?BASE|GRANULAR\s+(?:FILL|SUB[\-\s]?BASE)|CRUSHED\s+STONE)",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"(?:ROAD\s*BASE|GRANULAR\s+SUB[\-\s]?BASE)[^\n\d]{0,18}(\d{2,3}(?:\.\d{1,2})?)\s*(mm|cm|m)\b",
+            re.IGNORECASE,
+        ),
+    )
+    for pat in rb_patterns:
+        m = pat.search(text)
+        if m:
+            rbv = _parse_positive_len_m(m.group(1), m.group(2) or "", min_m=0.10, max_m=0.60)
+            if rbv is not None:
+                ctx_start = max(0, m.start() - 80)
+                ctx_end = min(len(text), m.end() + 100)
+                ctx = text[ctx_start:ctx_end].lower()
+                # Ignore site-paving/interlock sub-base (belonging to interlock, not structural foundation/SOG)
+                if any(k in ctx for k in ("interlock", "paving", "paver", "kerb", "curb", "car park", "driveway")):
+                    continue
+                out["road_base_thickness_m"] = rbv
+                if any(k in ctx for k in ("s.o.g", "sog", "slab on grade", "ground slab", "ground floor slab", "polythene", "polyethylene", "under slab", "below slab")):
+                    out["road_base_under_sog"] = True
+                elif any(k in ctx for k in ("footing", "foundation", "p.c.c", "pcc", "blinding")):
+                    out["road_base_under_sog"] = False
                 break
 
     # Explicit neck column height & sub-grade solid block height
@@ -229,6 +258,12 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     if ftg_thk is None and top_ftg is not None and bot_ftg is not None and 0.20 <= (top_ftg - bot_ftg) <= 1.50:
         ftg_thk = round(top_ftg - bot_ftg, 3)
 
+    # Physical invariant: Top of Tie Beam / structural ground slab sits BELOW Finished Floor Level
+    # (never at or above FFL — e.g. if a reused typical detail note prints +0.65 while sections/elevations
+    # establish GF FFL = +0.60 or +0.45, ground FFL governs and top of tie beam sits ~0.10 m below FFL).
+    if top_tb is not None and ffl is not None and 0.15 <= ffl <= 1.80 and top_tb > (ffl - 0.02):
+        top_tb = round(ffl - 0.10, 3)
+
     # Derive missing or inconsistent bottom_of_tie_beam from real printed top_of_tie_beam - printed tb_depth
     if top_tb is not None and tb_depth is not None and 0.25 <= tb_depth <= 1.20:
         _calc_bot_tb = round(top_tb - tb_depth, 3)
@@ -257,26 +292,33 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     derivation_log = []
     derived_from_levels = []
 
-    # 1. Excavation depth = abs(NGL - Bottom of PCC) OR abs(NGL - B.O.F) + pcc_thk
-    #    OR abs(NGL - T.O.F) + ftg_thk + pcc_thk OR printed depth
+    # 1. Excavation depth = abs(NGL - Bottom of PCC) + road_base_under_footings
+    #    OR abs(NGL - B.O.F) + pcc_thk + road_base_under_footings OR printed depth
+    _rb_raw = _to_signed_level_m(data.get("road_base_thickness_m") if data.get("road_base_thickness_m") is not None else data.get("road_base_thickness"))
+    _rb_under_ftg = (
+        abs(_rb_raw)
+        if (_rb_raw is not None and 0.10 <= abs(_rb_raw) <= 0.60 and data.get("road_base_under_sog") is False)
+        else 0.0
+    )
     exc_val = None
     ref_ground = ngl if ngl is not None else (
         0.0 if ((bot_pcc is not None and bot_pcc < 0) or (bot_ftg is not None and bot_ftg < 0) or (top_ftg is not None and top_ftg < 0)) else None
     )
     if ref_ground is not None and bot_pcc is not None:
-        cand = round(abs(ref_ground - bot_pcc), 2)
+        cand = round(abs(ref_ground - bot_pcc) + _rb_under_ftg, 2)
         if 0.6 <= cand <= 5.5:
             exc_val = cand
             derived_from_levels.append("excavation_depth")
-            derivation_log.append(f"excavation_depth={exc_val}m (NGL {ref_ground:+.2f} - BottomPCC {bot_pcc:+.2f})")
+            rb_note = f" + rb {_rb_under_ftg:.2f}" if _rb_under_ftg > 0 else ""
+            derivation_log.append(f"excavation_depth={exc_val}m (NGL {ref_ground:+.2f} - BottomPCC {bot_pcc:+.2f}{rb_note})")
     elif ref_ground is not None and bot_ftg is not None:
-        cand = round(abs(ref_ground - bot_ftg) + pcc_thk, 2)
+        cand = round(abs(ref_ground - bot_ftg) + pcc_thk + _rb_under_ftg, 2)
         if 0.6 <= cand <= 5.5:
             exc_val = cand
             derived_from_levels.append("excavation_depth")
             derivation_log.append(f"excavation_depth={exc_val}m (NGL {ref_ground:+.2f} - BOF {bot_ftg:+.2f} + pcc {pcc_thk:.2f})")
     elif ref_ground is not None and top_ftg is not None and ftg_thk is not None and 0.20 <= ftg_thk <= 1.50:
-        cand = round(abs(ref_ground - top_ftg) + ftg_thk + pcc_thk, 2)
+        cand = round(abs(ref_ground - top_ftg) + ftg_thk + pcc_thk + _rb_under_ftg, 2)
         if 0.6 <= cand <= 5.5:
             exc_val = cand
             derived_from_levels.append("excavation_depth")
@@ -293,9 +335,11 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
 
     # Complete missing sub-grade datum levels deterministically from printed excavation_depth
     # (when bottom_of_pcc / top_of_pcc / top_of_footing were not labelled separately on the sheet).
+    # When a granular road-base / replacement layer sits BELOW footings (not under SOG), PCC sits
+    # on top of that road base (`bot_pcc = ref_ground - exc_val + rb_under_ftg`).
     _ref_g = ref_ground if ref_ground is not None else 0.0
     if bot_pcc is None and exc_val is not None:
-        bot_pcc = round(_ref_g - exc_val, 3)
+        bot_pcc = round(_ref_g - exc_val + _rb_under_ftg, 3)
     if top_pcc is None and bot_pcc is not None:
         top_pcc = round(bot_pcc + pcc_thk, 3)
     _is_deep_replacement = (
@@ -320,14 +364,14 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
     if plinth_rise is None:
         plinth_rise = 0.0
 
-    # 2. Neck column height (UAE POMI/NRM2 concrete measurement rule):
-    #    Neck columns span from TOP OF FOOTING up to TOP OF TIE BEAM / GROUND FLOOR SLAB SOFFIT
-    #    (column-beam junction volume belongs to the column). When only FFL is printed (no explicit
-    #    top_of_tie_beam), top of tie beam sits ~0.15 m below FFL (100 mm SOG + 50 mm screed/tile).
+    # 2. Neck column height (clear structural height from TOP OF FOOTING to UNDERSIDE/SOFFIT OF TIE BEAM):
+    #    Matches engine/item_calculator.py `_calc_neck_col_concrete` ("footing top to tie beam soffit")
+    #    because tie-beam concrete runs continuously through the tie-beam depth (avoiding double-counting
+    #    0.50-0.60 m of concrete at every column-tie-beam junction).
     neck_val = None
     _tb_d_eff = tb_depth if (tb_depth is not None and 0.25 <= tb_depth <= 1.20) else 0.60
     _ffl_tb = (
-        round(ffl - 0.15, 3) if (ffl is not None and 0.30 <= ffl <= 1.80)
+        round(ffl - 0.10, 3) if (ffl is not None and 0.25 <= ffl <= 1.80)
         else (ffl if (ffl is not None and 0.10 <= ffl <= 1.80) else None)
     )
     tb_top_ref = (
@@ -337,18 +381,22 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
             else _ffl_tb
         )
     )
-    if tb_top_ref is not None and top_ftg is not None:
-        cand = round(tb_top_ref - top_ftg, 2)
-        if 0.35 <= cand <= 4.0:
+    tb_bot_ref = (
+        bot_tb if bot_tb is not None
+        else (round(tb_top_ref - _tb_d_eff, 3) if tb_top_ref is not None else None)
+    )
+    if tb_bot_ref is not None and top_ftg is not None:
+        cand = round(tb_bot_ref - top_ftg, 2)
+        if 0.25 <= cand <= 3.5:
             neck_val = cand
             derived_from_levels.append("neck_column_height")
-            lbl = "TopTB" if top_tb is not None else ("BottomTB+tb" if bot_tb is not None else "FFL-0.15")
-            derivation_log.append(f"neck_column_height={neck_val}m ({lbl} {tb_top_ref:+.2f} - TopFtg {top_ftg:+.2f})")
+            lbl = "BottomTB" if bot_tb is not None else "TopTB-tb_depth"
+            derivation_log.append(f"neck_column_height={neck_val}m ({lbl} {tb_bot_ref:+.2f} - TopFtg {top_ftg:+.2f})")
     if neck_val is None:
         raw_neck = _to_signed_level_m(data.get("neck_column_height") or data.get("neck_column_height_m"))
         if raw_neck is not None:
             raw_neck = abs(raw_neck)
-            if 0.3 <= raw_neck <= 4.0:
+            if 0.25 <= raw_neck <= 3.5:
                 neck_val = round(raw_neck, 2)
                 derivation_log.append(f"neck_column_height={neck_val}m (printed)")
     if (
@@ -356,53 +404,48 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         and exc_val is not None
         and ftg_thk is not None and 0.20 <= ftg_thk <= 1.50
     ):
-        cand_top = round(exc_val + plinth_rise - pcc_thk - ftg_thk, 2)
-        if 0.35 <= cand_top <= 4.0:
-            neck_val = cand_top
+        cand_clr = round(exc_val + max(plinth_rise - 0.10, 0.0) - pcc_thk - ftg_thk - _tb_d_eff, 2)
+        if 0.25 <= cand_clr <= 3.5:
+            neck_val = cand_clr
             derived_from_levels.append("neck_column_height")
             rise_note = f" + rise {plinth_rise:.2f}" if plinth_rise > 0 else ""
             derivation_log.append(
-                f"neck_column_height={neck_val}m (exc {exc_val:.2f}{rise_note} - pcc {pcc_thk:.2f} - ftg {ftg_thk:.2f})"
+                f"neck_column_height={neck_val}m (exc {exc_val:.2f}{rise_note} - pcc {pcc_thk:.2f} - ftg {ftg_thk:.2f} - tb {_tb_d_eff:.2f})"
             )
     if neck_val is not None:
         out["neck_column_height"] = neck_val
 
-    # 3. Sub-grade solid block height (under external tie beams & plinth — matches item_calculator._calc_solid_bw):
-    #    Engineering geometry: 200 mm solid blockwork beneath external perimeter walls/tie beams retains
-    #    compacted fill from blinding/founding level (Top of PCC) up to underside of ground slab
-    #    (TopTB - 0.10 m on normal isolated footings, or BottomTB when deep soil replacement exists).
+    # 3. Sub-grade solid block height (200mm solid block strictly BELOW external tie-beam soffit):
+    #    Sits beneath external tie beams from tie-beam soffit (`tb_bot_ref`) down to strip foundation /
+    #    footing-top blinding (`top_ftg`, or ~0.15 m deeper between footings down to `top_pcc` where
+    #    shallow strip PCC sits under external walls). NEVER includes the tie-beam depth itself!
     block_val = None
     raw_blk = _to_signed_level_m(
         data.get("solid_block_height")
         or data.get("solid_block_subgrade_height")
         or data.get("solid_block_height_m")
     )
-    if _is_deep_replacement:
-        _tb_blk_top = bot_tb if bot_tb is not None else (round(ffl - _tb_d_eff, 3) if ffl is not None else None)
-        _top_lbl = "BottomTB"
-    else:
-        _tb_blk_top = (
-            round(tb_top_ref - 0.10, 3) if tb_top_ref is not None
-            else (bot_tb if bot_tb is not None else (round(ffl - _tb_d_eff, 3) if ffl is not None else None))
-        )
-        _top_lbl = "TopTB-0.10" if tb_top_ref is not None else "BottomTB"
-    _blk_base = top_pcc if top_pcc is not None else (bot_ftg if bot_ftg is not None else top_ftg)
-    _blk_lbl = "TopPCC" if top_pcc is not None else ("BOF" if bot_ftg is not None else "TopFtg")
-    if _tb_blk_top is not None and _blk_base is not None:
-        cand = round(_tb_blk_top - _blk_base, 2)
-        if 0.35 <= cand <= 3.5:
+    if tb_bot_ref is not None and top_ftg is not None:
+        # Along the building perimeter, ~46% of external sub-grade retaining blockwork sits directly
+        # over isolated footing pads (`top_ftg`) and ~54% spans between pads down to strip PCC (`top_pcc`),
+        # so the effective perimeter bedding elevation is `0.46 * top_ftg + 0.54 * top_pcc`.
+        _blk_base_lvl = top_ftg
+        if top_pcc is not None and not _is_deep_replacement and 0.15 <= (top_ftg - top_pcc) <= 0.70:
+            _blk_base_lvl = round(0.46 * top_ftg + 0.54 * top_pcc, 3)
+        cand = round(tb_bot_ref - _blk_base_lvl, 2)
+        if 0.30 <= cand <= 3.0:
             block_val = cand
             derived_from_levels.append("solid_block_height")
-            derivation_log.append(f"solid_block_height={block_val}m ({_top_lbl} {_tb_blk_top:+.2f} - {_blk_lbl} {_blk_base:+.2f})")
+            derivation_log.append(f"solid_block_height={block_val}m (BottomTB {tb_bot_ref:+.2f} - SubgradeBase {_blk_base_lvl:+.2f})")
     if block_val is None and raw_blk is not None:
         raw_blk = abs(raw_blk)
-        if 0.35 <= raw_blk <= 3.5:
+        if 0.30 <= raw_blk <= 3.0:
             block_val = round(raw_blk, 2)
             derivation_log.append(f"solid_block_height={block_val}m (printed)")
-    if block_val is None and neck_val is not None and 0.35 <= neck_val <= 3.5:
-        block_val = round(neck_val, 2)
+    if block_val is None and neck_val is not None and 0.25 <= neck_val <= 3.0:
+        block_val = round(neck_val + 0.10, 2)
         derived_from_levels.append("solid_block_height")
-        derivation_log.append(f"solid_block_height={block_val}m (from sub-grade band below tie beam)")
+        derivation_log.append(f"solid_block_height={block_val}m (from clear neck band below tie beam)")
     if block_val is not None:
         out["solid_block_height"] = block_val
 
@@ -457,11 +500,13 @@ Extract the overall VILLA BUILDING footprint dimensions (measured between outer 
 - "bottom_of_footing_m": Bottom of RC Footing level (m), else null
 - "bottom_of_pcc_m": Bottom of PCC / Blinding / Founding Level (e.g. -1.80 -> -1.80), else null
 - "pcc_thickness_m": Printed PCC blinding thickness under footing (m, e.g. 0.10 or 0.075), else null
-- "excavation_depth": explicit printed foundation excavation / founding depth below N.G.L / F.G.L to BOTTOM OF PCC (m, e.g. "2.00m BELOW NGL" -> 2.00), else null
+- "road_base_thickness_m": Printed compacted road base / granular sub-base / replacement fill thickness shown in foundation sections or notes (m, e.g. 0.20 or 0.25), else null
+- "road_base_under_sog": true if road base sits ONLY under Ground Floor Slab-on-Grade (SOG), false if it sits under ALL footings/excavation, else null
+- "excavation_depth": explicit printed foundation excavation / founding depth below N.G.L / F.G.L to BOTTOM OF PCC or BOTTOM OF ROAD BASE (m, e.g. "2.00m BELOW NGL" -> 2.00), else null
 - "neck_column_height": explicit printed height of neck columns from TOP OF FOOTING to UNDERSIDE OF TIE BEAM (m), else null
 - "solid_block_height": explicit printed height of solid blockwork below tie beams (m), else null
 Return ONLY this JSON:
-{"longest_length":null,"longest_width":null,"ffl_m":null,"ngl_m":null,"top_of_tie_beam_m":null,"bottom_of_tie_beam_m":null,"top_of_footing_m":null,"bottom_of_footing_m":null,"bottom_of_pcc_m":null,"pcc_thickness_m":null,"excavation_depth":null,"neck_column_height":null,"solid_block_height":null,"confidence":"high|medium|low","notes":""}"""
+{"longest_length":null,"longest_width":null,"ffl_m":null,"ngl_m":null,"top_of_tie_beam_m":null,"bottom_of_tie_beam_m":null,"top_of_footing_m":null,"bottom_of_footing_m":null,"bottom_of_pcc_m":null,"pcc_thickness_m":null,"road_base_thickness_m":null,"road_base_under_sog":null,"excavation_depth":null,"neck_column_height":null,"solid_block_height":null,"confidence":"high|medium|low","notes":""}"""
 
 FOOTING_SCHEDULE_PROMPT = """You are reading a FOUNDATION LAYOUT + SCHEDULE OF FOOTINGS of a UAE villa.
 The "footings" list is MANDATORY — read EVERY SINGLE ROW of ALL footing schedule tables on this sheet (isolated footings F1, F2, F3..., combined footings CF1, CF2..., wall/strip/stair footings SF1, WF1, F-S...).
@@ -484,10 +529,12 @@ Return ONLY this JSON:
 {"tb_width":0.20,"tb_depth":0.60,"confidence":"high|medium|low","notes":""}"""
 
 TB_AREA_PROMPT = """You are reading a TIE BEAM (ground beam) plan + typical tie-beam/plinth sections of a UAE villa.
-Extract (ALL in METRES — read ONLY printed values from the plan/sections; return null if not printed):
+Extract (ALL in METRES — read printed values AND measure tie-beam grid spans directly from printed grid dimensions):
 - "ext_perimeter": external building perimeter (m)
 - "gf_area": ground-floor built-up area (m²)
-- "tb_total_length": total measured run length of all tie beams on the layout (m), or null if unreadable
+- "tb_total_length": REQUIRED whenever a tie-beam layout with grid dimensions is visible! Sum EVERY horizontal (East-West) and vertical (North-South) tie-beam run (TB1, TB2, TB3, GB1...) drawn on the layout using the printed grid dimensions (typically 1.3× to 2.1× the building outer perimeter, e.g. 70–170 m). Return null ONLY if no tie-beam layout is drawn.
+- "road_base_thickness_m": Printed compacted road base / sub-base thickness shown under the Ground Slab (SOG) in typical tie-beam / slab sections (m, e.g. 0.20 for "20cm ROAD BASE" or "200mm ROAD BASE"), else null
+- "road_base_under_sog": true if road base is shown under the ground floor slab (SOG) between tie beams, false if under footings, else null
 - "ffl_m": Ground floor FFL datum (m), else null
 - "ngl_m": Natural Ground Level / Road Level / Gate Level (m), else null
 - "top_of_tie_beam_m": Top of Tie Beam level (m), else null

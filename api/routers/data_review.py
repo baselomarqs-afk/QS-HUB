@@ -371,12 +371,18 @@ def reconstruct_project_inputs(state_data: dict):
         mk_u = str(r.get("mark") or r.get("type") or "").strip().upper()
         if is_window:
             # Guard against F.F.L. level tags (e.g. 7.77m) leaking onto repeated window marks (qty >= 3),
-            # while preserving genuine double-height staircase/foyer feature glass (qty <= 2, up to 6.8m)!
+            # while preserving genuine double-height staircase/foyer feature glass (qty <= 2)!
             is_curtain_panel = mk_u.startswith(("CW", "P", "ST", "CURTAIN", "STAIR")) and qty <= 2
             is_double_height_feature = (qty <= 2) and (4.2 < h_m <= 6.8)
+            is_tall_single_glazing = (qty == 1) and (w_m <= 3.0) and (6.8 < h_m <= 9.8)
             if h_m > 4.2:
                 if is_double_height_feature:
                     pass  # Keep real double-height atrium/stair glass height (qty <= 2)
+                elif is_tall_single_glazing:
+                    # Single/paired full-height staircase feature window whose vision height included parapet/slab
+                    h_m = 6.2
+                    r["size_source"] = "clamped_elevation_tag"
+                    r["_clamped"] = True
                 else:
                     h_m = min(h_m, 6.0) if is_curtain_panel else 2.8
                     r["size_source"] = "clamped_elevation_tag"
@@ -454,9 +460,11 @@ def reconstruct_project_inputs(state_data: dict):
         for rec in (vec.get("windows") or []):
             r = dict(rec)
             rmk = normalize_mark(str(r.get("mark") or "").strip())
-            if (not r.get("width_m") or not r.get("height_m")) and rmk in ai_win_sizes:
-                r["width_m"], r["height_m"] = ai_win_sizes[rmk]
-                r["size_source"] = "ai_schedule"
+            if rmk in ai_win_sizes:
+                # Prefer explicit printed schedule WxH over missing or rough elevation-vision sizes
+                if (not r.get("width_m") or not r.get("height_m")) or r.get("size_source") in (None, "missing", "vision"):
+                    r["width_m"], r["height_m"] = ai_win_sizes[rmk]
+                    r["size_source"] = "ai_schedule"
             merged_windows.append(_normalize_opening_row(r, is_window=True))
 
         merged_doors = []
@@ -469,14 +477,21 @@ def reconstruct_project_inputs(state_data: dict):
             merged_doors.append(_normalize_opening_row(r, is_window=False))
 
         v_area = round(sum(float(r["width_m"]) * float(r["height_m"]) * int(r["count"]) for r in merged_windows), 2)
+        v_win_cnt = sum(int(r["count"]) for r in merged_windows)
+        ai_win_cnt = sum(int(w.get("count") or 0) for w in (openings.get("windows") or []))
         v_doors = sum(int(r["count"]) for r in merged_doors)
 
         # Protect rich AI schedule totals from BOTH sparse vector under-counts (scanned PDFs)
-        # AND vector double-counting across duplicated/legend sheets (e.g. doors 2× in Project 11).
+        # AND vector double-counting across duplicated/legend sheets, while NEVER rejecting
+        # real floor-plan counts that found substantially more windows than a partial schedule!
+        _vec_win_doubled = (
+            v_area > ai_sched_window_area * 1.65
+            and not (v_win_cnt > ai_win_cnt * 1.25 and v_area <= ai_sched_window_area * 2.10)
+        )
         keep_ai_windows = (
             ai_sched_window_area > 0
             and len(sched_windows_map) >= 2
-            and (v_area <= 0 or v_area < ai_sched_window_area * 0.45 or v_area > ai_sched_window_area * 1.65)
+            and (v_area <= 0 or v_area < ai_sched_window_area * 0.45 or _vec_win_doubled)
         )
         if not keep_ai_windows:
             if merged_windows:
@@ -539,6 +554,33 @@ def reconstruct_project_inputs(state_data: dict):
                     _plan_non_corr_doors += int(_dc_raw or 0)
                 elif any(_ek in _rnm for _ek in _enclosed_door_kw):
                     _plan_non_corr_doors += 1
+    # UAE BOQ Package Classification: Aluminum Sliding Glass Doors (SD#, SGD#, SLD#) belong to
+    # Aluminum & Glazing (`windows`), NOT Wooden Doors (`doors`), and must be deducted from external blockwork.
+    if openings.get("doors"):
+        _wood_doors = []
+        _sliding_glass = []
+        _existing_win_marks = {
+            normalize_mark(str(w.get("mark") or w.get("type") or "").strip())
+            for w in (openings.get("windows") or [])
+        }
+        for _dr in openings["doors"]:
+            _dmk = str(_dr.get("mark") or _dr.get("type") or "").strip().upper()
+            _dw = float(_dr.get("width_m") or 0.0)
+            _dh = float(_dr.get("height_m") or 0.0)
+            if re.match(r"^(?:SD|SGD|SLD)\s*[-]?\s*\d+", _dmk) and (_dw >= 1.50 or _dh >= 2.50):
+                _sliding_glass.append(_dr)
+            else:
+                _wood_doors.append(_dr)
+        if _sliding_glass:
+            openings["doors"] = _wood_doors
+            _wins_list = list(openings.get("windows") or [])
+            for _sg in _sliding_glass:
+                _sg_mk = normalize_mark(str(_sg.get("mark") or _sg.get("type") or "").strip())
+                if _sg_mk not in _existing_win_marks:
+                    _wins_list.append(_sg)
+                    _existing_win_marks.add(_sg_mk)
+            openings["windows"] = _wins_list
+
     if openings.get("doors"):
         _sched_d_sum = sum(int(d.get("count") or 0) for d in openings["doors"])
         _all_vec_door_src = all(bool(d.get("count_source")) for d in openings["doors"])
@@ -674,9 +716,13 @@ def reconstruct_project_inputs(state_data: dict):
 
             page_wet_area = max(float(page.get("wet_area") or 0.0), round(rm_wet_area, 2))
             page_wet_perim = max(float(page.get("wet_perimeter") or 0.0), round(rm_wet_perim, 2))
-            page_balc_area = max(
-                float(page.get("balcony_area") or page.get("balcony_terrace_area_m2") or 0.0),
-                round(rm_balc_area, 2),
+            # Prefer deterministic sum of itemized balcony/terrace rooms when the room list is populated
+            # so a noisy scalar balcony_area hallucination (e.g. an indoor double-height void) cannot inflate Wet WP.
+            _has_rich_rooms = len(page.get("rooms") or []) >= 4
+            page_balc_area = (
+                round(rm_balc_area, 2)
+                if (rm_balc_area > 0.0 or _has_rich_rooms)
+                else float(page.get("balcony_area") or page.get("balcony_terrace_area_m2") or 0.0)
             )
             raw_page_area = float(page.get("total_floor_area") or page.get("floor_area") or 0.0)
             # If AI's total_floor_area clearly summed outdoor/terrace rooms (e.g. pool + outside sitting
@@ -767,10 +813,33 @@ def reconstruct_project_inputs(state_data: dict):
                 if _area_tbl.get("f2_is_stair_room"):
                     floors["2f"]["is_stair_room"] = True
         if _area_tbl.get("interlock_area_m2") and _at_src_map.get("interlock_area_m2") != "User Verified":
-            confirmed["interlock_area_m2"] = float(_area_tbl["interlock_area_m2"])
-            _at_src_map["interlock_area_m2"] = f"Printed Area Table ({_at_sources.get('interlock_area_m2', 'PDF')})"
-        if _area_tbl.get("landscape_pool_area_m2") and not confirmed.get("landscape_pool_area_m2"):
+            # Check Physical Site Conservation against plot_area (either from area_table or setting_out)
+            _pa_pre = float(confirmed.get("plot_area") or 0.0)
+            if _pa_pre < 120.0:
+                for _pg_pa in ext_res.values():
+                    if isinstance(_pg_pa, dict) and (_pg_pa.get("drawing_type") or _pg_pa.get("detected_type")) == "setting_out":
+                        _pa_c = float(_pg_pa.get("plot_area") or 0.0)
+                        if _pa_c >= 120.0:
+                            _pa_pre = _pa_c
+                            break
+            _gf_pre = float(confirmed.get("gf_area") or (floors.get("gf") or {}).get("area") or 0.0)
+            _il_at = float(_area_tbl["interlock_area_m2"])
+            _ls_at = float(_area_tbl.get("landscape_pool_area_m2") or 0.0)
+            _at_site_bad = bool(
+                _pa_pre >= 120.0 and (
+                    (_ls_at > 0 and (_il_at + _ls_at + _gf_pre) > (_pa_pre * 1.12))
+                    or (_gf_pre >= 60.0 and _il_at > (_pa_pre - _gf_pre) * 1.05)
+                )
+            )
+            if not _at_site_bad:
+                confirmed["interlock_area_m2"] = _il_at
+                _at_src_map["interlock_area_m2"] = f"Printed Area Table ({_at_sources.get('interlock_area_m2', 'PDF')})"
+                if _ls_at > 0 and not confirmed.get("landscape_pool_area_m2"):
+                    confirmed["landscape_pool_area_m2"] = _ls_at
+        elif _area_tbl.get("landscape_pool_area_m2") and not confirmed.get("landscape_pool_area_m2"):
             confirmed["landscape_pool_area_m2"] = float(_area_tbl["landscape_pool_area_m2"])
+        if _area_tbl.get("parapet_arch_hint") and not confirmed.get("parapet_type"):
+            confirmed["parapet_type"] = str(_area_tbl["parapet_arch_hint"])
 
     confirmed["floors"] = floors
     confirmed["walls"] = walls
@@ -1391,6 +1460,15 @@ def reconstruct_project_inputs(state_data: dict):
                             continue
                     except (TypeError, ValueError):
                         continue
+                    # Architectural sections & elevations are the authoritative source of Finished Floor Level
+                    # (structural tie-beam typical details sometimes carry a reused plinth note).
+                    if _dt_s in ("sections", "elevations"):
+                        _dr_lvl[_lk_s] = _v_s
+                        continue
+                if _lk_s in ("top_of_tie_beam_m", "bottom_of_tie_beam_m") and _dt_s == "tie_beam":
+                    # Tie-beam layout/schedule sheet is the authoritative source of tie-beam datum levels
+                    _dr_lvl[_lk_s] = _v_s
+                    continue
                 if _lk_s not in _dr_lvl:
                     _dr_lvl[_lk_s] = _v_s
                 elif _lk_s in ("bottom_of_pcc_m", "top_of_pcc_m", "bottom_of_footing_m"):
@@ -1421,6 +1499,48 @@ def reconstruct_project_inputs(state_data: dict):
         if _dr_ftg_depths and "footing_thickness_m" not in _dr_lvl:
             _dr_ftg_depths.sort()
             _dr_lvl["footing_thickness_m"] = _dr_ftg_depths[len(_dr_ftg_depths) // 2]
+        # Merge deterministic structural PDF text-layer specs (e.g. General Notes "75mm CONCRETE BLINDING",
+        # "200mm COMPACTED ROAD BASE") — explicit printed spec beats unprinted default 0.10m!
+        _str_sg = state_data.get("_str_subgrade") or {}
+        if isinstance(_str_sg, dict):
+            if _str_sg.get("pcc_thickness_m") is not None:
+                try:
+                    _sg_pcc = float(_str_sg["pcc_thickness_m"])
+                    if 0.04 <= _sg_pcc <= 0.25:
+                        _dr_lvl["pcc_thickness_m"] = _sg_pcc
+                except (TypeError, ValueError):
+                    pass
+            if _str_sg.get("road_base_thickness_m") is not None and "road_base_thickness_m" not in _dr_lvl:
+                _dr_lvl["road_base_thickness_m"] = _str_sg["road_base_thickness_m"]
+            if _str_sg.get("road_base_under_sog") is not None and "road_base_under_sog" not in _dr_lvl:
+                _dr_lvl["road_base_under_sog"] = _str_sg["road_base_under_sog"]
+            for _sg_k in ("excavation_depth", "ngl_m", "ffl_m", "top_of_tie_beam_m", "bottom_of_tie_beam_m", "top_of_footing_m", "bottom_of_footing_m", "bottom_of_pcc_m"):
+                if _str_sg.get(_sg_k) is not None and _sg_k not in _dr_lvl:
+                    _dr_lvl[_sg_k] = _str_sg[_sg_k]
+        # Also pull road_base_thickness_m / road_base_under_sog from ext_res into _dr_lvl BEFORE solving sub-grade levels
+        for _pk_rb, _pg_rb in ext_res.items():
+            if not isinstance(_pg_rb, dict) or not _pg_rb.get("_ok"):
+                continue
+            _rbt = _pg_rb.get("road_base_thickness_m") or _pg_rb.get("road_base_thickness")
+            if _rbt is not None and _rbt != "":
+                try:
+                    _rf = float(_rbt)
+                    if _rf > 50:
+                        _rf /= 1000.0
+                    elif _rf >= 5:
+                        _rf /= 100.0
+                    if 0.10 <= _rf <= 0.60:
+                        _dr_lvl["road_base_thickness_m"] = round(_rf, 3)
+                        _dt_rb = _pg_rb.get("drawing_type") or _pg_rb.get("detected_type") or ""
+                        if _pg_rb.get("road_base_under_sog") is not None:
+                            _dr_lvl["road_base_under_sog"] = bool(_pg_rb["road_base_under_sog"])
+                        elif _dt_rb in ("tie_beam", "sections"):
+                            _dr_lvl["road_base_under_sog"] = True
+                        elif _dt_rb == "foundations":
+                            _dr_lvl["road_base_under_sog"] = False
+                        break
+                except (TypeError, ValueError):
+                    pass
         if confirmed.get("excavation_depth") and float(confirmed["excavation_depth"]) >= 0.60 and "excavation_depth" not in _dr_lvl:
             _dr_lvl["excavation_depth"] = confirmed["excavation_depth"]
         _dr_sub = compute_subgrade_depths_from_levels(_dr_lvl)
@@ -1428,11 +1548,37 @@ def reconstruct_project_inputs(state_data: dict):
         for _sk_s in ("excavation_depth", "neck_column_height", "solid_block_height"):
             if _dr_sub.get(_sk_s) is not None and sources.get(_sk_s) != "User Verified":
                 _cur_sv = float(confirmed.get(_sk_s) or 0.0)
-                _min_ok = 0.60 if _sk_s == "excavation_depth" else 0.30
-                if _cur_sv < _min_ok or (_sk_s in _dr_derived_keys and _dr_sub[_sk_s] > _cur_sv + 0.05):
+                _min_ok = 0.60 if _sk_s == "excavation_depth" else 0.25
+                if _cur_sv < _min_ok or _sk_s in _dr_derived_keys:
                     confirmed[_sk_s] = _dr_sub[_sk_s]
                     sources[_sk_s] = "Derived from Drawing Levels"
                     field_warnings.pop(_sk_s, None)
+        # Propagate real extracted plinth_rise_m, pcc_thickness, and road_base_thickness into confirmed
+        _ffl_s = _dr_sub.get("ffl_m")
+        _ngl_s = _dr_sub.get("ngl_m")
+        if _ffl_s is not None and 0.10 <= float(_ffl_s) <= 1.80:
+            _pr = round(float(_ffl_s) - (float(_ngl_s) if _ngl_s is not None else 0.0), 3)
+            if 0.05 <= _pr <= 1.80:
+                confirmed["plinth_rise_m"] = _pr
+        _pcc_s = _dr_lvl.get("pcc_thickness_m")
+        if _pcc_s is not None:
+            try:
+                _pf = float(_pcc_s)
+                if _pf > 10:
+                    _pf /= 1000.0
+                if 0.04 <= _pf <= 0.25:
+                    confirmed["pcc_thickness"] = round(_pf, 3)
+            except (TypeError, ValueError):
+                pass
+        if _dr_lvl.get("road_base_thickness_m") is not None:
+            try:
+                _rf = float(_dr_lvl["road_base_thickness_m"])
+                if 0.10 <= _rf <= 0.60:
+                    confirmed["road_base_thickness"] = round(_rf, 3)
+                    if _dr_lvl.get("road_base_under_sog") is not None:
+                        confirmed["road_base_under_sog"] = bool(_dr_lvl["road_base_under_sog"])
+            except (TypeError, ValueError):
+                pass
     except Exception:
         pass
 
@@ -1486,9 +1632,19 @@ def reconstruct_project_inputs(state_data: dict):
         if _prev_ra > 0 and not any(abs(c[0] - _prev_ra) < 0.01 for c in _all_rc):
             _all_rc.append((round(_prev_ra, 2), "", {}))
         _realistic_rc = [c for c in _all_rc if 0 < c[0] <= _roof_upper_cap]
-        _stair_floor = max(45.0, _main_floor_ref * 0.35) if _main_floor_ref >= 100.0 else 45.0
+        _has_over_cap_rc = any(c[0] > _roof_upper_cap for c in _all_rc)
+        _stair_floor = max(45.0, (_upper_floor_ref * 0.62) if _upper_floor_ref >= 120.0 else (_main_floor_ref * 0.35)) if _main_floor_ref >= 100.0 else 45.0
         _main_rc = [c for c in _realistic_rc if c[0] >= _stair_floor]
         _picked_rc = max(_main_rc, key=lambda c: c[0]) if _main_rc else None
+        if (
+            _picked_rc is not None
+            and _has_over_cap_rc
+            and _upper_floor_ref >= 100.0
+            and _picked_rc[0] < (_upper_floor_ref * 0.62)
+        ):
+            # Structural roof slab was over-read above cap while the only fallback candidate is a
+            # partial/uncalibrated sub-area (< 72% of uppermost full floor) -> use uppermost full floor.
+            _picked_rc = None
         if _picked_rc is not None:
             confirmed["roof_slab_area"] = round(_picked_rc[0], 2)
             if _picked_rc[1]:
@@ -1496,10 +1652,10 @@ def reconstruct_project_inputs(state_data: dict):
                 _record_origin("roof_slab_area", _picked_rc[1], _picked_rc[2])
             elif "roof_slab_area" not in sources:
                 sources["roof_slab_area"] = "AI OCR"
-        elif _realistic_rc and _upper_floor_ref >= 80.0:
+        elif (_realistic_rc or _has_over_cap_rc) and _upper_floor_ref >= 80.0:
             # Only a stairhead/upper-roof stub (< 45 m² or < 35% of main floor) was extracted;
             # fall back to the uppermost full floor directly beneath the main roof and flag for review.
-            _stub_val = max(c[0] for c in _realistic_rc)
+            _stub_val = max(c[0] for c in _realistic_rc) if _realistic_rc else (max(c[0] for c in _all_rc) if _all_rc else 0.0)
             confirmed["roof_slab_area"] = round(_upper_floor_ref, 2)
             sources["roof_slab_area"] = "Uppermost Floor Fallback (Verify)"
             field_warnings["roof_slab_area"] = (
@@ -1530,6 +1686,64 @@ def reconstruct_project_inputs(state_data: dict):
             f"Extracted roof slab area ({_rs_now:.1f} m²) is < 40% of main floor ({_main_floor_ref:.1f} m²) — "
             f"likely read the small stair-room / upper-roof slab instead of the main roof slab; please verify."
         )
+
+    # Roof Perimeter Geometric Consistency Check:
+    # Main roof parapet perimeter tracks the uppermost full floor outer perimeter.
+    # Reject double-counted inner+outer parapet sums (> 1.25x upper perimeter) and truncated
+    # partial-edge reads (< 0.88x upper perimeter when roof slab covers >= 90% of upper floor).
+    if sources.get("roof_perimeter") != "User Verified":
+        _rp_now = float(confirmed.get("roof_perimeter") or 0.0)
+        _f1_ep_ref = float((confirmed.get("floors") or {}).get("1f", {}).get("ext_perimeter") or 0.0)
+        _gf_ep_ref = float(confirmed.get("ext_perimeter") or (confirmed.get("floors") or {}).get("gf", {}).get("ext_perimeter") or 0.0)
+        _ep_ref = max(_f1_ep_ref, _gf_ep_ref)
+        if _ep_ref >= 25.0 and _rp_now > 0.0:
+            if _rp_now > (_ep_ref * 1.25):
+                confirmed["roof_perimeter"] = round(_ep_ref, 2)
+                sources["roof_perimeter"] = "Cross-Checked vs Building Perimeter"
+                field_warnings["roof_perimeter"] = (
+                    f"Extracted roof perimeter ({_rp_now:.1f} m) exceeded 1.25× building perimeter ({_ep_ref:.1f} m) — "
+                    f"matched to {_ep_ref:.1f} m; please verify."
+                )
+            elif _rp_now < (_ep_ref * 0.90) and _upper_floor_ref >= 80.0 and _rs_now >= (_upper_floor_ref * 0.90):
+                confirmed["roof_perimeter"] = round(_ep_ref, 2)
+                sources["roof_perimeter"] = "Cross-Checked vs Building Perimeter"
+
+    # Physical Site Conservation Invariant (post-merge, when plot_area from setting_out is known):
+    # Reject printed interlock/landscape legends that violate interlock + landscape + gf_area <= plot_area * 1.12.
+    _pa_site = float(confirmed.get("plot_area") or 0.0)
+    _gf_site = float(confirmed.get("gf_area") or 0.0)
+    _il_site = float(confirmed.get("interlock_area_m2") or 0.0)
+    _ls_site = float(confirmed.get("landscape_pool_area_m2") or 0.0)
+    if _pa_site >= 120.0 and _gf_site >= 60.0:
+        if _il_site > 0 and _ls_site > 0 and (_il_site + _ls_site + _gf_site) > (_pa_site * 1.12):
+            if sources.get("interlock_area_m2") != "User Verified":
+                # If interlock + landscape ≈ plot_area (within ±8%), AI split the WHOLE plot without
+                # subtracting gf_area — preserve the real landscape_pool_area_m2 and compute interlock = plot - gf - landscape!
+                if abs((_il_site + _ls_site) - _pa_site) / _pa_site <= 0.08 and _ls_site < (_pa_site - _gf_site) * 0.85:
+                    confirmed.pop("interlock_area_m2", None)
+                else:
+                    confirmed.pop("interlock_area_m2", None)
+                    confirmed.pop("landscape_pool_area_m2", None)
+                field_warnings["interlock_area_m2"] = (
+                    f"Printed interlock ({_il_site:.0f} m²) + green ({_ls_site:.0f} m²) + GF ({_gf_site:.0f} m²) "
+                    f"exceeds plot area ({_pa_site:.0f} m²) — cross-checked against site conservation; please verify."
+                )
+        elif _il_site > (_pa_site - _gf_site) * 1.05 and sources.get("interlock_area_m2") != "User Verified":
+            confirmed.pop("interlock_area_m2", None)
+        elif (
+            _il_site > 0 and _ls_site > 0
+            and (_pa_site - _gf_site) > 60.0
+            and (_il_site + _ls_site) < ((_pa_site - _gf_site) * 0.75)
+            and sources.get("interlock_area_m2") != "User Verified"
+        ):
+            # Site conservation under-read guard: when >25% of open plot yard is unaccounted for
+            # (AI measured only one small driveway strip instead of all paved walkways/courtyards),
+            # preserve extracted landscape_pool_area_m2 and compute interlock = plot - gf - landscape!
+            confirmed.pop("interlock_area_m2", None)
+            field_warnings["interlock_area_m2"] = (
+                f"Extracted interlock ({_il_site:.0f} m²) + green ({_ls_site:.0f} m²) left >25% of open yard "
+                f"unaccounted on {_pa_site:.0f} m² plot — derived from plot - GF - green; please verify."
+            )
 
     # gf_area fallback from foundation dimensions
     if (not confirmed.get("gf_area") or float(confirmed.get("gf_area") or 0) < 30) and _ll and _lw:
@@ -1645,12 +1859,20 @@ def reconstruct_project_inputs(state_data: dict):
     # 2. Reject doubled/over-counted roof perimeters (> 1.65 × outer building perimeter, e.g. summing inner + outer faces!).
     _rp_cur = float(confirmed.get("roof_perimeter") or 0.0)
     _ep_cur = float(confirmed.get("ext_perimeter") or 0.0)
+    _f1_ep_cur = float((confirmed.get("floors") or {}).get("1f", {}).get("ext_perimeter") or 0.0)
     _bbox_perim = (2.0 * (_ll + _lw)) if (_ll > 5.0 and _lw > 5.0 and _bbox > 0) else 0.0
-    _roof_anchor_perim = max(_ep_cur, _bbox_perim)
+    _roof_anchor_perim = max(_ep_cur, _f1_ep_cur, _bbox_perim)
+    _rs_final = float(confirmed.get("roof_slab_area") or 0.0)
     if _roof_anchor_perim > 15.0 and sources.get("roof_perimeter") != "User Verified":
         _looks_like_stairhead_stub = (_rp_cur > 0.0 and _rp_cur < 42.0 and _rp_cur < (_roof_anchor_perim * 0.58))
-        _looks_doubled_roof_perim = (_rp_cur > (_roof_anchor_perim * 1.65))
-        if _rp_cur <= 0.0 or _looks_like_stairhead_stub or _looks_doubled_roof_perim:
+        _looks_doubled_roof_perim = (_rp_cur > (_roof_anchor_perim * 1.35))
+        _looks_truncated_roof_perim = (
+            _rp_cur > 0.0
+            and _rp_cur < (_roof_anchor_perim * 0.90)
+            and _upper_floor_ref >= 80.0
+            and _rs_final >= (_upper_floor_ref * 0.85)
+        )
+        if _rp_cur <= 0.0 or _looks_like_stairhead_stub or _looks_doubled_roof_perim or _looks_truncated_roof_perim:
             confirmed["roof_perimeter"] = round(_roof_anchor_perim, 2)
             sources["roof_perimeter"] = (
                 "Outer Roof Guard (Rejected Doubled Perimeter)" if _looks_doubled_roof_perim

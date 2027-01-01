@@ -294,10 +294,20 @@ class KeyManager:
                 self._model_succeeded_keys.setdefault(model, set()).add("_any_")
 
     def mark_model_overloaded(self, model: str, cooldown_seconds: int = 180):
-        """Immediately cool down an overloaded (503) model for 180s across ALL concurrent workers
-        on the 1st 503 and arm single-flight probing so parallel threads never stampede it on recovery."""
+        """Cool down an overloaded (503) model across concurrent workers and arm single-flight probing.
+        For the primary 20-key model (`STRONG_MODELS[0]`), require 2 consecutive 503s and use a shorter
+        45s cooldown so a single transient blip never forces fallback to weaker/older models."""
         with self._lock:
-            self._model_cooldown_until[model] = time.time() + cooldown_seconds
+            is_primary = bool(STRONG_MODELS and model == STRONG_MODELS[0])
+            if is_primary:
+                streak = self._model_503_streak.get(model, 0) + 1
+                if streak < 2:
+                    self._model_503_streak[model] = streak
+                    return
+                eff_cd = min(cooldown_seconds, 45)
+            else:
+                eff_cd = cooldown_seconds
+            self._model_cooldown_until[model] = time.time() + eff_cd
             self._model_503_streak[model] = 0
             self._model_had_503.add(model)
             self._model_probe_until.pop(model, None)

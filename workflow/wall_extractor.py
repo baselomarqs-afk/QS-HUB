@@ -19,9 +19,11 @@ STEP 2 — EXHAUSTIVE TWO-SWEEP TAKEOFF (COUNT EVERY INTERNAL WALL ONCE — NEVE
 2. TWIN / MIRRORED VILLAS: If the plan shows two symmetrical/mirrored units side-by-side, list ALL internal walls across BOTH units (counting the shared party wall once).
 3. SWEEP A (`horizontal_walls`): Scan systematically from TOP to BOTTOM of the floor plan and list EVERY horizontal (East-West) internal partition wall segment between adjacent spaces.
 4. SWEEP B (`vertical_walls`): Scan systematically from LEFT to RIGHT of the floor plan and list EVERY vertical (North-South) internal partition wall segment between adjacent spaces.
-5. COMPLETENESS CHECK: A real UAE villa floor of 120–280 m² typically has 12–20 horizontal internal wall segments AND 12–20 vertical internal wall segments (~24–40 segments total, ~50–100 m per floor). Do NOT stop after listing only the large rooms — you MUST include EVERY bathroom, toilet, WC, washroom, dressing room, closet/wardrobe, corridor/passage, staircase/lift shaft, pantry, store, maid room, and laundry wall!
-6. Each entry MUST include `"between": "Space A / Space B"`, `"length_m"` (metres from printed dimensions), and `"thickness_cm"` (`20` or `10`).
-7. Set `int_walls_20cm_m` = EXACT sum of `length_m` of all 20cm segments across `horizontal_walls` + `vertical_walls`, and `int_walls_10cm_m` = EXACT sum of all 10cm (or 15cm) segments.
+5. STRICT ANTI-OVERLAP RULE: NEVER list BOTH a full continuous corridor spine wall AND individual room-by-room sub-segments along that exact same wall line! Break each long corridor wall cleanly into non-overlapping room-to-room segments OR list it once as a single continuous segment — NEVER both!
+6. COMPLETENESS CHECK: A real UAE villa floor of 120–280 m² typically has 10–18 horizontal internal wall segments AND 10–18 vertical internal wall segments (~20–35 segments total, ~45–80 m per floor). Do NOT stop after listing only the large rooms — you MUST include EVERY bathroom, toilet, WC, washroom, dressing room, closet/wardrobe, corridor/passage, staircase/lift shaft, pantry, store, maid room, and laundry wall!
+7. Each entry MUST include `"between": "Space A / Space B"`, `"length_m"` (metres from printed dimensions), and `"thickness_cm"` (`20` or `10`).
+8. Set `int_walls_20cm_m` = EXACT sum of `length_m` of all 20cm segments across `horizontal_walls` + `vertical_walls`, and `int_walls_10cm_m` = EXACT sum of all 10cm (or 15cm) segments.
+9. Set `"wall_thickness_printed": true` ONLY if actual wall thickness numbers (`10`, `15`, `20`, `100mm`, `200mm`) are explicitly printed ON the partition walls (normal room dimensions like `4.20 × 3.80` do NOT mean wall thickness is printed!).
 
 Return ONLY this JSON (no markdown):
 {
@@ -67,7 +69,7 @@ def sum_wall_segments(wall_data: dict) -> dict:
         )
         _MAIN_CORE_RE = re.compile(
             r"\b(?:STAIR\w*|LIFT|ELEVATOR|EXTERIOR|FACADE|PARTY|"
-            r"MAJLIS|LIVING|DINING|HALL|FOYER|CORRIDOR|PASSAGE|LOBBY)\b",
+            r"MAJLIS|LIVING|DINING|FOYER)\b",
             re.IGNORECASE,
         )
     if not isinstance(wall_data, dict):
@@ -107,13 +109,18 @@ def sum_wall_segments(wall_data: dict) -> dict:
                 _raw_10_pre += _l0
             else:
                 _raw_20_pre += _l0
-        _respect_mostly_20 = (_ws_mode == "mostly_20cm" and _raw_10_pre >= 4.0)
+        _tot_pre = _raw_10_pre + _raw_20_pre
+        _respect_mostly_20 = (
+            _ws_mode == "mostly_20cm"
+            and _tot_pre > 0.0
+            and (_raw_10_pre / _tot_pre) >= 0.16
+        )
         # Structural Core 20cm Wall Invariant: a UAE villa floor can NEVER have 0% 20cm walls
         # (or >70% 10cm without explicit printed wall thicknesses) — stair/lift shafts, majlis,
         # living, dining, foyer, and long main spans (>= 4.2m) are 200mm hollow blockwork!
         _enforce_core_20 = (
-            (_raw_10_pre + _raw_20_pre) > 0.0
-            and (_raw_20_pre <= 0.5 or (not _thk_printed and (_raw_10_pre / (_raw_10_pre + _raw_20_pre)) > 0.70))
+            _tot_pre > 0.0
+            and (_raw_20_pre <= 0.5 or (not _thk_printed and (_raw_10_pre / _tot_pre) > 0.70))
         )
         for s in segs:
             if not isinstance(s, dict):
@@ -142,16 +149,21 @@ def sum_wall_segments(wall_data: dict) -> dict:
             any_core = bool(_MAIN_CORE_RE.search(between))
             if _enforce_core_20:
                 # Reclaim structural core / main-space / long-span walls back to 20cm when AI stamped 10cm everywhere
-                if any_core or (not any_thin) or L >= 4.2:
+                if any_core or (not any_thin) or L >= 3.65:
                     is_10cm = False
                 else:
                     is_10cm = True
+            elif (not _thk_printed) and (not both_thin) and L >= 3.65:
+                # BS 5628 / UAE Municipality masonry slenderness law: an unprinted 100mm hollow block
+                # partition at typical UAE floor height (3.8-4.6m) cannot span >= 3.65m unsupported
+                # between main rooms/corridors — those long spans are 200mm (20cm) blockwork.
+                is_10cm = False
             elif _respect_mostly_20:
                 is_10cm = (thk < 17.5) or (both_thin and not any_core)
             elif _ws_mode == "mostly_20cm":
-                is_10cm = (thk < 17.5) or (both_thin and not any_core) or (any_thin and not any_core and L <= 2.8)
+                is_10cm = (thk < 17.5) or (both_thin and not any_core) or (any_thin and not any_core and L <= 2.90)
             else:
-                is_10cm = (thk < 17.5) or (both_thin and not any_core) or (any_thin and not any_core and L <= 3.6)
+                is_10cm = (thk < 17.5) or (both_thin and not any_core) or (any_thin and not any_core and L <= 3.60)
             eff_thk = 10 if is_10cm else 20
             if is_10cm:
                 sum_10 += L

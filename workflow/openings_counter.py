@@ -36,7 +36,7 @@ _ALL_PREFIX_ALT = "|".join(sorted(_DOOR_PREFIXES + _WIN_PREFIXES, key=len, rever
 # bounded so it NEVER matches inside English words (AND4, BED, NEW, REV, WWW, CAD, etc.)
 # or decimal numbers (1.50).
 _MARK_RE = re.compile(
-    rf"(?<![A-Z0-9.])({_ALL_PREFIX_ALT})[\-\s]?0*([1-9]\d?)(?![A-Z0-9.])",
+    rf"(?<![A-Z0-9.])({_ALL_PREFIX_ALT})[\- \t]?0*([1-9]\d?)(?![A-Z0-9.])",
     re.IGNORECASE,
 )
 
@@ -314,8 +314,9 @@ _VISION_SIZE_PROMPT = (
     "Read EVERY labelled window, glazed panel, and door item and return ONLY JSON (no markdown): "
     '{"items":[{"mark":"W1","width_m":1.50,"height_m":2.40},{"mark":"W2","width_m":2.20,"height_m":2.60},{"mark":"D2","width_m":1.00,"height_m":2.20}]}. '
     "Normalize labels: 'WINDOW - 01' -> 'W1', 'PANEL - 01' -> 'P1', 'MAIN DOOR - 01' -> 'MD1', 'DOOR - 02' -> 'D2'. "
-    "Read the exact printed width and single-window height in METRES (divide by 1000 if printed in mm). "
-    "WARNING: Typical residential villa window heights are 0.80m to 3.20m — do NOT read floor elevation level markers (like +7.77 or +9.56 F.F.L.) as a window height! "
+    "Read the exact printed width and single-window NET OPENING HEIGHT in METRES (divide by 1000 if printed in mm). "
+    "WARNING: Typical residential villa window heights are 0.60m to 3.50m (up to 6.5m ONLY for a single staircase feature window) — "
+    "do NOT read floor elevation level markers (like +7.77 or +9.56 F.F.L.) AND do NOT report lintel/top height (`sill + height`, e.g. 3.00m for a 0.6x1.2m bathroom window with 1.8m sill) as window height! "
     "Skip any item whose dimensions you cannot read clearly."
 )
 
@@ -364,7 +365,7 @@ def _normalize_vision_mark(raw_mark: str) -> str | None:
 def read_sizes_via_vision(doc, schedule_pages, max_seconds: float = 35.0) -> dict:
     """{mark -> (w_m, h_m)} read VISUALLY off the schedule sheet image (strictly time-bounded)."""
     try:
-        from utils.key_manager import get_key_manager, is_zero_quota_error
+        from utils.key_manager import get_key_manager, is_zero_quota_error, is_invalid_api_key_error
         from google import genai
         from google.genai import types
         import json as _json
@@ -414,6 +415,11 @@ def read_sizes_via_vision(doc, schedule_pages, max_seconds: float = 35.0) -> dic
             except Exception as e:
                 err = str(e)
                 low = err.lower()
+                if is_invalid_api_key_error(err):
+                    if hasattr(mgr, "mark_key_invalid"):
+                        mgr.mark_key_invalid(api_key)
+                    zero_skips += 1
+                    continue
                 if "404" in low or "no longer available" in low:
                     if hasattr(mgr, "mark_model_unavailable"):
                         mgr.mark_model_unavailable(model, key=api_key)
@@ -437,6 +443,126 @@ def read_sizes_via_vision(doc, schedule_pages, max_seconds: float = 35.0) -> dic
                 break
         del png
     return out
+
+
+_VISION_COUNT_PROMPT = (
+    "This image is ONE ARCHITECTURAL FLOOR PLAN of a UAE residential villa whose opening tags "
+    "are drawn as vector/CAD strokes (non-selectable text). "
+    "Scan the ENTIRE floor plan systematically from top-left to bottom-right (checking BOTH left and right wings "
+    "if symmetric!) and COUNT EVERY SINGLE door tag (D1, D2, D3, D4, D5, MD, MD1, SD, SD1, GD) and "
+    "window/glazing tag (W1..W15, SW1..SW5, CW1..CW5, P1..P10) visibly labelled on this floor plan.\n"
+    "RULES:\n"
+    "- Count ONLY tags placed at actual door/window openings on the floor plan (NOT legend/title-block text).\n"
+    "- Count EVERY occurrence of every door mark including ALL bathroom/toilet doors (e.g. D3, D4), "
+    "kitchen doors, maid doors, bedroom doors, and main/sliding doors!\n"
+    "- Count EVERY occurrence of every window & sliding-glass-door mark around the entire outer perimeter.\n"
+    "- Normalize floor prefixes like 'GF-D1' or 'FF-W2' to 'D1', 'W2'; 'D-01' -> 'D1'; 'W-02' -> 'W2'.\n"
+    "Return ONLY valid JSON (no markdown):\n"
+    '{"counts":{"D1":3,"D2":4,"D3":2,"D4":3,"W1":2,"W2":4,"SW1":1}}'
+)
+
+
+def count_marks_via_vision(doc, page_indices: list[int], max_seconds: float = 95.0) -> tuple[dict, dict]:
+    """Visually count door & window tags on floor-plan pages whose CAD text was vectorized (< 4 vector tokens)."""
+    if not page_indices:
+        return {}, {}
+    try:
+        from utils.key_manager import get_key_manager, is_zero_quota_error, is_invalid_api_key_error
+        from google import genai
+        from google.genai import types
+        import json as _json
+        import time as _time
+    except Exception:
+        return {}, {}
+
+    mgr = get_key_manager()
+    totals: dict[str, int] = defaultdict(int)
+    per_page: dict[str, list[int]] = defaultdict(list)
+    t_deadline = _time.monotonic() + max_seconds
+
+    for idx in page_indices:
+        if _time.monotonic() >= t_deadline:
+            break
+        png = _page_png_bytes(doc, idx, zoom=2.4, max_side=2000)
+        mime = "image/jpeg" if png[:2] == b"\xff\xd8" else "image/png"
+        zero_skips = 0
+        attempts = 0
+        while attempts < 8 and zero_skips < 30 and _time.monotonic() < t_deadline:
+            try:
+                api_key, model = mgr.get_key_and_model(tier="strong")
+            except TypeError:
+                api_key, model = mgr.get_key_and_model()
+            if not api_key or api_key == "NO_API_KEY_FOUND":
+                api_key, model = mgr.get_key_and_model()
+            if not api_key or api_key == "NO_API_KEY_FOUND":
+                break
+            try:
+                client = genai.Client(api_key=api_key, http_options={"timeout": 35.0})
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=[
+                        types.Part.from_bytes(data=png, mime_type=mime),
+                        types.Part.from_text(text=_VISION_COUNT_PROMPT),
+                    ],
+                )
+                txt = re.sub(r"```json|```", "", resp.text or "").strip()
+                m_json = re.search(r"\{.*\}", txt, re.DOTALL)
+                data = _json.loads(m_json.group(0) if m_json else txt)
+                raw_cnts = data.get("counts") if isinstance(data, dict) else {}
+                if isinstance(raw_cnts, dict):
+                    page_c: dict[str, int] = defaultdict(int)
+                    for raw_k, raw_v in raw_cnts.items():
+                        try:
+                            c_int = int(raw_v)
+                        except (TypeError, ValueError):
+                            continue
+                        if c_int <= 0 or c_int > 40:
+                            continue
+                        # Strip optional floor prefix (GF-D1 -> D1, FF-W2 -> W2)
+                        clean_k = re.sub(r"^(?:GF|FF|1F|2F|RF|ROOF)[\-\s_]+", "", str(raw_k).strip().upper())
+                        nk = _normalize_vision_mark(clean_k)
+                        if not nk and re.fullmatch(r"(?:MD|SD|GD|SW|CW|DW)\d*", clean_k):
+                            nk = clean_k if re.search(r"\d", clean_k) else (clean_k + "1")
+                        if nk:
+                            page_c[nk] += c_int
+                    for k, v in page_c.items():
+                        totals[k] += v
+                        per_page[k].append(v)
+                if hasattr(mgr, "mark_success"):
+                    try:
+                        mgr.mark_success(model, key=api_key)
+                    except TypeError:
+                        mgr.mark_success(model)
+                break
+            except Exception as e:
+                err = str(e)
+                low = err.lower()
+                if is_invalid_api_key_error(err):
+                    if hasattr(mgr, "mark_key_invalid"):
+                        mgr.mark_key_invalid(api_key)
+                    zero_skips += 1
+                    continue
+                if "404" in low or "no longer available" in low:
+                    if hasattr(mgr, "mark_model_unavailable"):
+                        mgr.mark_model_unavailable(model, key=api_key)
+                    zero_skips += 1
+                    continue
+                if is_zero_quota_error(err):
+                    if hasattr(mgr, "mark_zero_quota"):
+                        mgr.mark_zero_quota(api_key, model)
+                    zero_skips += 1
+                    continue
+                attempts += 1
+                if any(k in low for k in ("429", "503", "unavailable", "resource_exhausted", "overloaded")):
+                    try:
+                        mgr.mark_rate_limited(api_key, model)
+                    except Exception:
+                        pass
+                    _time.sleep(0.4)
+                    continue
+                break
+        del png
+    return dict(totals), dict(per_page)
 
 
 def extract_openings(
@@ -472,6 +598,31 @@ def extract_openings(
 
     allowed_panels = _scheduled_panel_marks(doc, roles["schedule_pages"])
     counts, per_page_counts = count_marks_by_page(doc, count_pages, allowed_panels=allowed_panels)
+
+    # Detect floor plans with 0 vector text tokens (exploded SHX AutoCAD strokes, e.g. GF vectorized
+    # while 1F has TrueType text, or all plans vectorized!). Run vision mark counting on those exact
+    # 0-token main floor plans (excluding open roof plans) so no floor's doors/windows are dropped.
+    zero_token_pages = []
+    for idx in count_pages:
+        t_pg = _page_text(doc[idx])
+        pg_hits = sum(1 for _ in _MARK_RE.finditer(t_pg))
+        if pg_hits < 4:
+            up_pg = t_pg.upper()
+            # Skip open roof-only plans when other main floor plans exist
+            if len(count_pages) >= 2 and "ROOF" in up_pg and "GROUND" not in up_pg and "FIRST" not in up_pg and "SECOND" not in up_pg:
+                continue
+            zero_token_pages.append(idx)
+
+    used_vision_count = False
+    if use_vision and zero_token_pages:
+        vcnts, vper = count_marks_via_vision(doc, zero_token_pages)
+        if vcnts:
+            used_vision_count = True
+            for k, v in vcnts.items():
+                counts[k] = counts.get(k, 0) + v
+            for k, plist in vper.items():
+                per_page_counts.setdefault(k, []).extend(plist)
+
     if not counts:
         doc.close()
         return None
@@ -523,7 +674,7 @@ def extract_openings(
             "door_count": door_total,
         },
         "_ok": True,
-        "_source": "vector_text",
+        "_source": "vector_plus_vision" if used_vision_count else "vector_text",
         "_pages": roles,
     }
 

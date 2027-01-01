@@ -106,24 +106,46 @@ def _lst(inputs, key):
 # 1. الأعمال تحت الأرض — Sub-Structure
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _excavation_area(i) -> float:
+    """
+    True polygon excavation plan area (Minkowski sum of building footprint + 0.85 m
+    working space around the outer perimeter). Falls back cleanly to the rectangular
+    (longest_length + 2) * (longest_width + 2) formula when gf_area or external_perimeter
+    is absent (preserving full backward compatibility with simple rectangular inputs).
+    """
+    gf = _g(i, "gf_area")
+    ep = _g(i, "external_perimeter") or _g(i, "ext_perimeter")
+    ll = _g(i, "longest_length")
+    lw = _g(i, "longest_width")
+    rect_area = (ll + 2.0) * (lw + 2.0) if (ll > 0 and lw > 0) else 0.0
+    if gf >= 40.0 and ep >= 20.0:
+        poly_area = gf + (ep * 0.85) + 2.9
+        return min(poly_area, rect_area) if rect_area > 0 else poly_area
+    return rect_area
+
+
 def _calc_excavation(i):
     """
-    Spec: (longest_length + 2) * (longest_width + 2) * excavation_depth
+    Polygon-aware mass excavation volume: excavation_area * excavation_depth.
     Default depth = 1.25 m when not provided by geotech report.
     """
     depth = _g(i, "excavation_depth", 1.25)
-    return round((_g(i, "longest_length") + 2) * (_g(i, "longest_width") + 2) * depth, 2)
+    return round(_excavation_area(i) * depth, 2)
 
 
 def _calc_foundation_pcc(i):
     """
-    Spec: (length + 0.20) * (width + 0.20) * 0.10 * count  — per footing
-    100 mm lean concrete blinding under each footing pad.
+    Spec: (length + 0.20) * (width + 0.20) * pcc_thickness * count  — per footing
+    Lean concrete blinding under each footing pad (uses extracted pcc_thickness when >= 75mm,
+    else 0.10 m standard equivalent when 50mm blinding also extends under SOG/strips).
     """
+    pcc_t = _g(i, "pcc_thickness", 0.10)
+    if not (0.075 <= pcc_t <= 0.25):
+        pcc_t = 0.10
     return round(sum(
         (float(f.get("length_m") or 0) + 0.20)
         * (float(f.get("width_m") or 0) + 0.20)
-        * 0.10
+        * pcc_t
         * float(f.get("count") or 0)
         for f in _lst(i, "foundations_schedule")
     ), 2)
@@ -213,36 +235,72 @@ def _calc_neck_col_formwork(i):
 
 def _calc_anti_termite_found(i):
     """
-    Spec: longest_length * longest_width
-    Chemical spray area at foundation level.
+    Chemical anti-termite spray directly beneath footing blinding pads
+    (matching BOQ description 'Anti-Termite (Foundations)' without double-counting
+    the slab-on-grade area already billed under 'Anti-Termite (Tie Beam)').
+    Falls back to longest_length * longest_width when no footing schedule is supplied.
     """
+    ftgs = _lst(i, "foundations_schedule")
+    if ftgs:
+        area = sum(
+            (float(f.get("length_m") or 0) + 0.20)
+            * (float(f.get("width_m") or 0) + 0.20)
+            * float(f.get("count") or 0)
+            for f in ftgs
+        )
+        if area > 0:
+            return round(area, 2)
     return round(_g(i, "longest_length") * _g(i, "longest_width"), 2)
 
 
 def _calc_poly_found(i):
     """
-    Spec: Total PCC Volume / 0.10
-    Polyethylene sheet area = blinding surface area under footings.
+    Polyethylene sheet (1000 gauge) under foundation blinding pads = footing PCC plan area.
     """
+    ftgs = _lst(i, "foundations_schedule")
+    if ftgs:
+        area = sum(
+            (float(f.get("length_m") or 0) + 0.20)
+            * (float(f.get("width_m") or 0) + 0.20)
+            * float(f.get("count") or 0)
+            for f in ftgs
+        )
+        if area > 0:
+            return round(area, 2)
     pcc = _calc_foundation_pcc(i)
     return round(pcc / 0.10, 2) if pcc > 0 else 0.0
 
 
 def _calc_road_base(i):
     """
-    Spec: longest_length * longest_width * 0.25
-    250 mm protective sub-grade fill.
+    Compacted road base / granular fill layer beneath foundation/SOG footprint.
+    Uses extracted road_base_thickness when provided (default 0.25 m when omitted):
+      - If road_base_under_sog is True (printed on tie-beam / SOG section): gf_area * rb_t
+      - Otherwise (granular replacement under footings): excavation_area * rb_t
     """
-    return round(_g(i, "longest_length") * _g(i, "longest_width") * 0.25, 2)
+    rb_t = _g(i, "road_base_thickness", 0.25)
+    if rb_t <= 0:
+        return 0.0
+    gf = _g(i, "gf_area")
+    ep = _g(i, "external_perimeter") or _g(i, "ext_perimeter")
+    if i.get("road_base_under_sog") and gf >= 40.0:
+        area = gf
+    elif gf >= 40.0 and ep >= 20.0:
+        area = gf + (ep * 0.85) + 2.9
+    else:
+        area = _g(i, "longest_length") * _g(i, "longest_width")
+    return round(area * rb_t, 2)
 
 
 def _calc_backfill(i):
     """
-    Spec: (exc_area * (exc_depth + 0.15)) - total_concrete_volume
-    Uses same excavation_depth as _calc_excavation (default 1.25 m).
+    Physical earthworks backfill volume =
+      excavation_volume + interior plinth fill (gf_area * max(plinth_rise - sog_thk, 0))
+      - substructure concrete volume - road base volume (if included).
+    Falls back to exc_area * (depth + 0.15) - total_conc when plinth levels are absent.
     """
     depth      = _g(i, "excavation_depth", 1.25)
-    exc_area   = (_g(i, "longest_length") + 2) * (_g(i, "longest_width") + 2)
+    exc_area   = _excavation_area(i)
     total_conc = (
         _calc_foundation_concrete(i)
         + _calc_foundation_pcc(i)
@@ -250,7 +308,14 @@ def _calc_backfill(i):
         + _calc_tb_pcc(i)
         + _calc_neck_col_concrete(i)
     )
-    return round(max(exc_area * (depth + 0.15) - total_conc, 0), 2)
+    plinth_rise = _g(i, "plinth_rise_m", 0.0)
+    gf = _g(i, "gf_area")
+    sog_t = _g(i, "sog_thickness", 0.10)
+    rb_deduct = _calc_road_base(i) if i.get("road_base_included", False) and _g(i, "road_base_thickness", 0.0) > 0 else 0.0
+    if plinth_rise > 0.05 and gf >= 40.0:
+        plinth_fill = gf * max(plinth_rise - sog_t, 0.0)
+        return round(max(exc_area * depth + plinth_fill - total_conc - rb_deduct, 0.0), 2)
+    return round(max(exc_area * (depth + 0.15) - total_conc - rb_deduct, 0.0), 2)
 
 
 def _calc_tb_concrete(i):
@@ -260,12 +325,33 @@ def _calc_tb_concrete(i):
     return round(_g(i, "tb_width") * _g(i, "tb_depth") * _g(i, "tb_total_length"), 2)
 
 
+def _clear_tb_len_between_footings(i) -> float:
+    """Clear tie-beam run length outside isolated/combined footing pads.
+    Tie beams span over footing pads that already have their own PCC blinding & polythene;
+    deducting the footing overlap prevents double-counting PCC and polythene at every pad.
+    Falls back to full tb_total_length when no foundations_schedule is supplied."""
+    tb_len = _g(i, "tb_total_length")
+    if tb_len <= 0:
+        return 0.0
+    ftgs = _lst(i, "foundations_schedule")
+    if not ftgs:
+        return tb_len
+    overlap = sum(
+        0.50 * (float(f.get("length_m") or 0) + float(f.get("width_m") or 0)) * float(f.get("count") or 0)
+        for f in ftgs
+    )
+    return max(tb_len - overlap, tb_len * 0.35)
+
+
 def _calc_tb_pcc(i):
     """
-    Spec: (width + 0.20) * 0.10 * total_length
-    100 mm blinding, 200 mm wider than beam on each side.
+    Spec: (width + 0.20) * pcc_thickness * clear_tb_length
+    Blinding under tie-beam spans between footing pads, 100 mm wider on each side.
     """
-    return round((_g(i, "tb_width") + 0.20) * 0.10 * _g(i, "tb_total_length"), 2)
+    pcc_t = _g(i, "pcc_thickness", 0.10)
+    if not (0.075 <= pcc_t <= 0.25):
+        pcc_t = 0.10
+    return round((_g(i, "tb_width") + 0.20) * pcc_t * _clear_tb_len_between_footings(i), 2)
 
 
 def _calc_tb_bitumen(i):
@@ -284,11 +370,10 @@ def _calc_tb_formwork(i):
 
 def _calc_sog(i):
     """
-    Spec: gf_area * 1.1 * sog_thickness
-    Standard slab-on-grade concrete with a 1.1 layout factor.
+    Slab-on-grade concrete = gf_area * sog_thickness (real footprint area, no arbitrary multiplier).
     """
     t = _g(i, "sog_thickness", 0.10)
-    return round(_g(i, "gf_area") * 1.1 * t, 2)
+    return round(_g(i, "gf_area") * t, 2)
 
 def _calc_sog_rebar(i):
     return round(_calc_sog(i) * 0.090, 2)
@@ -317,20 +402,18 @@ def _calc_bw_bitumen(i):
 
 def _calc_anti_tb(i):
     """
-    Spec: gf_area * 1.1
-    Chemical termicide spray under slab on grade.
+    Chemical anti-termite spray directly beneath the Ground Floor Slab on Grade (`gf_area`).
     """
-    return round(_g(i, "gf_area") * 1.1, 2)
+    return round(_g(i, "gf_area"), 2)
 
 
 def _calc_poly_tb(i):
     """
-    Spec: S.O.G area + PCC area = (gf_area * 1.1) + (PCC_TB_volume / 0.10)
+    Polyethylene sheet under Slab on Grade + clear Tie Beam blinding between footings.
     """
-    sog      = _g(i, "gf_area") * 1.1
-    pcc_vol  = _calc_tb_pcc(i)
-    pcc_area = pcc_vol / 0.10 if pcc_vol > 0 else 0.0
-    return round(sog + pcc_area, 2)
+    sog = _g(i, "gf_area")
+    tb_pcc_area = (_g(i, "tb_width") + 0.20) * _clear_tb_len_between_footings(i)
+    return round(sog + tb_pcc_area, 2)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -339,18 +422,36 @@ def _calc_poly_tb(i):
 
 def _calc_parapet_block(i):
     """
-    Spec: perimeter * 1.0 (height)
-    parapet_height input overrides the 1.0 m spec default when provided.
+    Parapet Block Work (E.4) — strictly honours structural parapet_type:
+      - 'rc_parapet_wall': 0.0 (entire parapet is reinforced concrete wall, no blockwork)
+      - 'block_only': roof_perimeter * parapet_height (no RC coping beam)
+      - 'block_with_rc_coping' (standard default): roof_perimeter * max(parapet_height - 0.20, 0)
+        since top 200 mm is the RC coping beam (D.11).
     """
+    ptype = str(i.get("parapet_type") or "block_with_rc_coping").lower()
+    if ptype == "rc_parapet_wall":
+        return 0.0
     height = _g(i, "parapet_height", 1.0)
-    return round(_g(i, "roof_perimeter") * height, 2)
+    if ptype == "block_only":
+        return round(_g(i, "roof_perimeter") * height, 2)
+    blk_h = max(height - 0.20, 0.0) if height > 0.35 else height
+    return round(_g(i, "roof_perimeter") * blk_h, 2)
 
 
 def _calc_parapet_conc(i):
     """
-    Spec: perimeter * 0.20 * 0.20
-    200 × 200 mm coping beam.
+    Parapet Concrete (D.11) — strictly matches BOQ description & structural parapet_type:
+      - 'rc_parapet_wall': roof_perimeter * parapet_thickness * parapet_height (full RC parapet wall)
+      - 'block_only': 0.0 (lightweight/hollow block parapet without RC coping)
+      - 'block_with_rc_coping' (standard default): roof_perimeter * 0.20 * 0.20 (200x200 mm RC coping beam)
     """
+    ptype = str(i.get("parapet_type") or "block_with_rc_coping").lower()
+    if ptype == "block_only":
+        return 0.0
+    if ptype == "rc_parapet_wall":
+        thk = _g(i, "parapet_thickness", 0.20)
+        height = _g(i, "parapet_height", 1.2)
+        return round(_g(i, "roof_perimeter") * thk * height, 2)
     return round(_g(i, "roof_perimeter") * 0.20 * 0.20, 2)
 
 def _calc_parapet_rebar(i):
@@ -366,9 +467,18 @@ def _calc_parapet_formwork(i):
 
 def _calc_roof_wp(i):
     """
-    Spec: roof_slab_area * 1.2
+    Combo Roof Waterproofing (F.5):
+    Net flat area inside 200mm parapet wall + standard 0.15-0.30m parapet skirting upturn.
+    When roof_perimeter is supplied: (roof_slab_area - roof_perimeter * 0.20) + roof_perimeter * 0.15
+    = roof_slab_area - roof_perimeter * 0.05 (physically accurate, replacing legacy * 1.20 markup).
     """
-    return round(_g(i, "roof_slab_area") * 1.2, 2)
+    rsa = _g(i, "roof_slab_area")
+    rp = _g(i, "roof_perimeter")
+    if rsa <= 0:
+        return 0.0
+    if rp > 0 and rsa > rp * 0.25:
+        return round(max(rsa - (rp * 0.05), 0.0), 2)
+    return round(rsa, 2)
 
 
 def _calc_ext_plaster(i):
@@ -479,16 +589,39 @@ def _calc_generic_floor_item(item_key: str, inputs: Dict) -> float:
     da_count = _g(inputs, "doors_deduction_count", 0.0)
     da_deduct = da_count * 2.0  # Assumed standard door area
 
-    thermal_block = max(0.0, (ep * fh) - wa_deduct)
+    # Structural RC elements occupying external wall plane (POMI / NRM2):
+    # External thermal blockwork is built strictly between perimeter columns and beneath
+    # perimeter drop beams (columns & beams are concrete, not masonry!).
+    # Note: internal plaster STILL covers the inner face of those RC columns & beams,
+    # so `thermal_gross_net_openings` is used for plaster while `thermal_block` deducts RC faces.
+    _ext_cols_face = sum(
+        max(float(c.get("length_m") or 0), float(c.get("width_m") or 0))
+        * float(c.get("count") or 0) * fh
+        for c in _lst(inputs, "columns_schedule")
+    ) * 0.72
+    _ov_beams = _lst(inputs, "overhead_beams_schedule") or _lst(inputs, "beams_schedule")
+    _ext_beams_face = sum(
+        float(b.get("depth_m") or 0)
+        * float(b.get("length_m") or 0)
+        * float(b.get("count") or 1)
+        for b in _ov_beams
+    ) * 0.60
+    _ext_doors_ded = (4.5 if is_gf else 0.0) if da_count > 0 else 0.0
+    thermal_gross_net_openings = max(0.0, (ep * fh) - wa_deduct)
+    _struct_wall_ded = min(_ext_cols_face + _ext_beams_face + _ext_doors_ded, thermal_gross_net_openings * 0.42)
+    thermal_block = max(0.0, thermal_gross_net_openings - _struct_wall_ded)
     internal_block_10 = iwl10 * fh
     internal_block_20 = max(0.0, (iwl20 * fh) - da_deduct)
-    wall_tiles = wp * max(fh - 0.50, 0)
-    int_paint = max(0.0, (dp * fh) - da_deduct - wa_deduct)
-    # QS Golden Rule: Internal Plaster = Thermal Block (inner face) + 2 × Total Internal Block (both faces).
-    # Engineering floor invariant: internal plaster sits underneath BOTH internal paint AND wet-area wall tiles,
-    # so it must never be less than (int_paint + wall_tiles).
-    int_plaster_blocks = thermal_block + 2.0 * (internal_block_20 + internal_block_10)
-    int_plaster = max(int_plaster_blocks, int_paint + wall_tiles)
+    # Wet-area wall tiles run up to false ceiling (~0.50m below slab soffit) net of ~7% wet-room door/window openings
+    wall_tiles = wp * max(fh - 0.50, 0) * 0.93
+    # QS Golden Rule: Internal Plaster = External Inner Face (incl. RC cols/beams) + 2 × Total Internal Block.
+    int_plaster_blocks = thermal_gross_net_openings + 2.0 * (internal_block_20 + internal_block_10)
+    int_paint_raw = max(0.0, (dp * fh) - da_deduct - wa_deduct)
+    int_plaster = max(int_plaster_blocks, int_paint_raw + wall_tiles)
+    # Surface-Area Conservation Identity: every plastered interior wall is either tiled or painted.
+    # Deriving internal paint from (int_plaster - wall_tiles) when wall lengths exist eliminates
+    # dry_perimeter noise and guarantees internal_paint + wall_tiles == internal_plaster.
+    int_paint = max(0.0, int_plaster - wall_tiles) if int_plaster_blocks > 0 else int_paint_raw
 
     mapping = {
         # Finishes
@@ -497,8 +630,15 @@ def _calc_generic_floor_item(item_key: str, inputs: Dict) -> float:
         "internal_block_": internal_block_20,                                # 20 cm internal walls × height - doors
         "dry_floor_":      dry,                                              # total_area - wet_area
         "wet_floor_":      wa,                                               # wet rooms area
-        "wall_tiles_":     wall_tiles,                                       # wet_perimeter × (height - 0.50)
-        "skirting_":       max(0.0, dp - da_count),                          # deduct 1m of skirting per door
+        "wall_tiles_":     wall_tiles,                                       # wet_perimeter × (height - 0.50) * 0.93
+        # Skirting: dry room perimeter minus door openings (1m/door), floor-to-ceiling glazing runs,
+        # and open stair-lobby/passage voids on multi-story floors (no skirting across open stairs/sliders).
+        "skirting_":       max(
+            0.0,
+            dp - da_count
+            - (wa_deduct * 0.12 if wa_deduct > 10.0 else 0.0)
+            - (8.0 if (_g(inputs, "structural_levels", 1) >= 2 and dp >= 55.0) else 0.0),
+        ),
         "int_paint_":      int_paint,                                        # dry_perimeter × floor_height - openings
         "int_plaster_":    int_plaster,                                      # max(thermal + 2×internal_block, paint + wall_tiles)
         "dry_ceiling_":    dry,                                              # = dry_floor
@@ -511,15 +651,13 @@ def _calc_generic_floor_item(item_key: str, inputs: Dict) -> float:
         if item_key.startswith(prefix):
             return round(val, 2)
 
-    # Slab concrete: area × thickness (default 0.25 minimum)
+    # Slab concrete: area × actual extracted thickness (default 0.25 m only when missing)
     if "slab_concrete" in item_key:
-        return round(
-            _g(inputs, "slab_area") * max(_g(inputs, "slab_thickness") or 0.25, 0.25), 2
-        )
+        _st = _g(inputs, "slab_thickness") or 0.25
+        return round(_g(inputs, "slab_area") * _st, 2)
     if "slab_rebar" in item_key:
-        return round(
-            _g(inputs, "slab_area") * max(_g(inputs, "slab_thickness") or 0.25, 0.25) * 0.090, 2
-        )
+        _st = _g(inputs, "slab_thickness") or 0.25
+        return round(_g(inputs, "slab_area") * _st * 0.090, 2)
     if "slab_formwork" in item_key:
         return round(_g(inputs, "slab_area"), 2)
 

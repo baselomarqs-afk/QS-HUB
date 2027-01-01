@@ -125,10 +125,10 @@ def test_deterministic_subgrade_depths_from_levels_and_no_silent_defaults():
         "bottom_of_pcc_m": -2.05,
     })
     assert res["excavation_depth"] == 2.05
-    # UAE POMI/NRM2: neck column spans TopFtg (-1.45) to TopTB (+0.45) = 1.90m;
-    # solid retaining blockwork spans TopPCC (-1.95) to underside of ground slab (TopTB - 0.10 = +0.35) = 2.30m
-    assert res["neck_column_height"] == 1.90
-    assert res["solid_block_height"] == 2.30
+    # Clear structural neck column height: BottomTB (-0.15) - TopFtg (-1.45) = 1.30m (no TB junction double-count)
+    # Sub-grade solid blockwork sits from BottomTB (-0.15) to effective perimeter bedding 0.46*TopFtg + 0.54*TopPCC (-1.72) = 1.57m
+    assert res["neck_column_height"] == 1.30
+    assert res["solid_block_height"] == 1.57
 
     # 2. Missing levels -> returns empty dict (NO silent 1.25 / 1.0 fabrication!)
     assert compute_subgrade_depths_from_levels({}) == {}
@@ -378,9 +378,10 @@ def test_503_fast_cooldown_and_local_daily_cap_sets_permanent_true():
     m0 = STRONG_MODELS[0]
     m1 = STRONG_MODELS[1]
 
-    # 1st 503 immediately cools down m0 for 180s -> routes straight to m1
+    # 2 consecutive 503s cool down primary m0 (45s) -> routes straight to m1
     km.mark_model_overloaded(m0)
-    assert km._model_cooldown_until.get(m0, 0) > time.time() + 150
+    km.mark_model_overloaded(m0)
+    assert km._model_cooldown_until.get(m0, 0) > time.time() + 30
     _k, next_m = km.get_key_and_model(tier="strong")
     assert next_m == m1
 
@@ -418,10 +419,10 @@ def test_sections_classification_beats_generic_level_markers_and_subgrade_tb_dep
         "bottom_of_pcc_m": -1.95,
     })
     assert sub["bottom_of_tie_beam_m"] == -0.15
-    assert sub["neck_column_height"] == 1.80
-    assert sub["solid_block_height"] == 2.20
+    assert sub["neck_column_height"] == 1.20
+    assert sub["solid_block_height"] == 1.47
     assert sub["excavation_depth"] == 1.95
-    assert "neck_column_height=1.8m" in sub["_subgrade_derivation_log"]
+    assert "neck_column_height=1.2m" in sub["_subgrade_derivation_log"]
 
 
 def test_beam_tb_exclusion_hidden_beam_exclusion_and_drop_depth_no_double_counting():
@@ -612,15 +613,15 @@ def test_subgrade_pdf_regex_neck_formula_and_printed_1m_preservation():
     assert rx["pcc_thickness_m"] == 0.10
     assert rx["parapet_height_m"] == 1.20
 
-    # Derive neck_column_height from real printed excavation_depth - pcc - footing (up to TopTB/FFL):
-    # e.g. 2.10m excavation - 0.10m PCC - 0.50m footing = 1.50m!
+    # Derive clear neck_column_height below tie-beam soffit:
+    # e.g. 2.10m excavation - 0.10m PCC - 0.50m footing - 0.60m TB = 0.90m!
     sub = compute_subgrade_depths_from_levels({
         "excavation_depth": 2.10,
         "pcc_thickness_m": 0.10,
         "footing_thickness_m": 0.50,
         "tb_depth": 0.60,
     })
-    assert sub["neck_column_height"] == 1.50
+    assert sub["neck_column_height"] == 0.90
     assert "exc 2.10" in sub["_subgrade_derivation_log"]
 
     # Printed 1.00 m neck_column_height MUST NOT be overwritten when explicitly printed!
@@ -704,7 +705,8 @@ def test_503_single_flight_probe_classify_lite_sections_and_no_easyocr():
 
     # Single-flight probe after 503 cooldown expires on a secondary model
     sec_m = STRONG_MODELS[2]  # gemini-3.8-flash
-    # Cool down primary models so strong tier falls back to secondary
+    # Cool down primary models so strong tier falls back to secondary (primary needs 2 hits)
+    km.mark_model_overloaded(STRONG_MODELS[0])
     km.mark_model_overloaded(STRONG_MODELS[0])
     km.mark_model_overloaded(STRONG_MODELS[1])
     km.mark_model_overloaded(sec_m, cooldown_seconds=0)
@@ -934,14 +936,14 @@ def test_roof_slab_plot_cap_gf_underread_half_bbox_subgrade_and_gf_compound_wall
     assert st3["confirmed_auto_data"]["gf_area"] == round(15.0 * 14.67 * 0.70, 2)
     assert "gf_area" in st3["confirmed_auto_data"]["field_warnings"]
 
-    # (d) Sub-grade deterministic derivation with exc=1.25m, ftg=0.50m, tb=0.60m (without explicit pcc note)
+    # (d) Sub-grade deterministic derivation with exc=1.60m, ftg=0.50m, tb=0.60m (without explicit pcc note)
     sub_no_ffl = compute_subgrade_depths_from_levels({
-        "excavation_depth": 1.25,
+        "excavation_depth": 1.60,
         "footing_thickness_m": 0.50,
         "tb_depth": 0.60,
     })
-    assert sub_no_ffl["neck_column_height"] == 0.65
-    assert sub_no_ffl["solid_block_height"] == 0.65
+    assert sub_no_ffl["neck_column_height"] == 0.40
+    assert sub_no_ffl["solid_block_height"] == 0.50
 
     sub_with_ffl = compute_subgrade_depths_from_levels({
         "excavation_depth": 1.30,
@@ -949,8 +951,8 @@ def test_roof_slab_plot_cap_gf_underread_half_bbox_subgrade_and_gf_compound_wall
         "footing_thickness_m": 0.50,
         "tb_depth": 0.60,
     })
-    assert sub_with_ffl["neck_column_height"] == 1.15
-    assert sub_with_ffl["solid_block_height"] == 1.55
+    assert sub_with_ffl["neck_column_height"] == 0.60
+    assert sub_with_ffl["solid_block_height"] == 0.87
 
     # (f) Columnar window schedule text parses with zero Vision calls
     col_sz = parse_window_sizes_from_text("MARK   WIDTH   HEIGHT\nW1     1500    2100\nW-02   1.80    1.50")
@@ -982,8 +984,9 @@ def test_8_root_causes_walls_plumbing_subgrade_compound_2f_stack_1f_and_classifi
         "tb_depth": 0.60,
     })
     assert sub["excavation_depth"] == 1.60
-    assert sub["neck_column_height"] == 1.60
-    assert sub["solid_block_height"] == 1.60
+    # Clear neck height below TB soffit: 1.60 + max(0.60 - 0.10, 0) - 0.10 - 0.50 - 0.60 = 0.90m
+    assert sub["neck_column_height"] == 0.90
+    assert sub["solid_block_height"] == 1.00
 
     # #2A Walls 10cm plumbing: pre-existing walls.gf with internal_10cm_m=0 MUST sync real 10cm & residual
     st_w = {
@@ -1120,7 +1123,7 @@ def test_followup_subgrade_tof_lossless_10cm_compound_roof_perim_1f_and_neck_tb(
     from workflow.structural_extractors import compute_subgrade_depths_from_levels
 
     # 1. T.O.F = -0.90, NGL = 0.00, ftg_thk = 0.50, pcc = 0.10 -> exc = 0.90 + 0.50 + 0.10 = 1.50m
-    #    FFL = +0.60, tb_depth = 0.60, TopFtg = -0.90 -> neck = (0.60 - 0.60) - (-0.90) = 0.90m
+    #    FFL = +0.60 -> TopTB = +0.50, BottomTB = -0.10, TopFtg = -0.90 -> clear neck = -0.10 - (-0.90) = 0.80m
     sub = compute_subgrade_depths_from_levels({
         "ngl_m": 0.00,
         "ffl_m": 0.60,
@@ -1130,7 +1133,7 @@ def test_followup_subgrade_tof_lossless_10cm_compound_roof_perim_1f_and_neck_tb(
         "tb_depth": 0.60,
     })
     assert sub["excavation_depth"] == 1.50
-    assert sub["neck_column_height"] == 1.35
+    assert sub["neck_column_height"] == 0.80
     assert "TOF" in sub["_subgrade_derivation_log"]
 
     # 2, 3, 4, 5. Lossless 10cm merge across multi-page GF + surplus distribution + compound cap + roof_perim cap + 1F < 50% -> slab_1st
@@ -1206,14 +1209,15 @@ def test_followup_subgrade_tof_lossless_10cm_compound_roof_perim_1f_and_neck_tb(
     assert cad["compound_length"] == 100.0
     assert "compound_length" in cad["field_warnings"]
 
-    # Bridge also enforces 1F < 50% -> slab_1st area (slab_area=205.0; floor_area deducts wall footprint when walls exist)
+    # Bridge also enforces 1F < 50% -> slab_1st area (slab_area=205.0; net tileable floor_area deducts stair void)
     _, floors_b, _ = build_inputs({
         "structural_levels": 2,
         "gf_area": 240.0,
         "floors": {"gf": {"area": 240.0}, "1f": {"area": 90.0}},
         "schedules": {"slab_1st": {"slab_area": 205.0, "slab_thickness": 0.25}},
     })
-    assert floors_b["1f"]["floor_area"] == 205.0
+    assert floors_b["1f"]["slab_area"] == 205.0
+    assert 185.0 <= floors_b["1f"]["floor_area"] <= 195.0
     assert floors_b["1f"]["slab_area"] == 205.0
 
     # 6. Title-block neck_columns disambiguation beats generic column_layout
@@ -1387,7 +1391,8 @@ def test_wave7_pomi_clear_height_subgrade_roof_and_door_preservation():
     from engine.project_boq_bridge import build_inputs
     from workflow.structural_extractors import compute_subgrade_depths_from_levels
 
-    # 1a. Normal isolated footing: exc=1.25, TopTB=+0.60, ftg=0.40, pcc=0.10 -> top_pcc=-1.15, top_ftg=-0.75
+    # 1a. Normal isolated footing: exc=1.25, TopTB=+0.60, BottomTB=0.0, ftg=0.40, pcc=0.10 -> top_pcc=-1.15, top_ftg=-0.75
+    #     Clear neck below TB soffit: 0.0 - (-0.75) = 0.75m; solid block to 0.46*(-0.75)+0.54*(-1.15)=-0.966 -> 0.97m
     sub_norm = compute_subgrade_depths_from_levels({
         "ngl_m": 0.0,
         "top_of_tie_beam_m": 0.60,
@@ -1395,12 +1400,13 @@ def test_wave7_pomi_clear_height_subgrade_roof_and_door_preservation():
         "tb_depth": 0.60,
         "excavation_depth": 1.25,
         "footing_thickness_m": 0.40,
-        "neck_column_height": 0.60,  # sub-TB fragment must NOT override full TopTB - TopFtg!
+        "neck_column_height": 0.60,
     })
-    assert sub_norm["neck_column_height"] == 1.35
-    assert sub_norm["solid_block_height"] == 1.65
+    assert sub_norm["neck_column_height"] == 0.75
+    assert sub_norm["solid_block_height"] == 0.97
 
-    # 1b. Deep soil replacement (bot_ftg=-1.0 vs top_pcc=-2.4 -> gap > 0.60m) preserves BottomTB - TopPCC
+    # 1b. Deep soil replacement (bot_ftg=-1.0 vs top_pcc=-2.4 -> gap > 0.60m):
+    #     FFL=+0.45 -> TopTB=+0.35, BottomTB=-0.25; top_ftg=-0.65 -> clear neck = -0.25 - (-0.65) = 0.40m
     sub_rep = compute_subgrade_depths_from_levels({
         "ngl_m": 0.0,
         "ffl_m": 0.45,
@@ -1410,8 +1416,8 @@ def test_wave7_pomi_clear_height_subgrade_roof_and_door_preservation():
         "footing_thickness_m": 0.35,
         "tb_depth": 0.60,
     })
-    assert sub_rep["neck_column_height"] == 0.95
-    assert sub_rep["solid_block_height"] == 2.25
+    assert sub_rep["neck_column_height"] == 0.40
+    assert sub_rep["solid_block_height"] == 0.40
 
     # 2a. Cantilevered roof slab (312.5 m² on 203 m² GF inside 754 m² plot) is preserved (1.54x <= 1.65x)
     st_cant = {
@@ -1630,6 +1636,89 @@ def test_wave8_to_12_accuracy_and_reliability_invariants():
     assert sum(f["count"] for f in base["foundations_schedule"]) <= 20
     # Bay-Grid tie-beam length raised above under-read 40m
     assert base["tb_total_length"] >= 68.0 * 1.45
+
+
+def test_pomi_rectified_equations_road_base_parapet_sliding_doors_and_slenderness():
+    """Verify Wave 1-6 general UAE villa POMI/NRM2 engineering rules:
+    1. Polygon-aware Minkowski excavation area & road_base_under_sog vs under_footings.
+    2. Parapet type strict BOQ compliance (block_only, rc_parapet_wall, block_with_rc_coping).
+    3. Concrete blinding regex ('75mm CONCRETE BLINDING') & road_base under footings excavation depth.
+    4. Sliding glass doors (SD1) routed to glazing/windows (excluded from wood doors).
+    5. BS 5628 wall slenderness (>= 3.65m unprinted partition -> 20cm) & site conservation interlock guard.
+    6. Tie-beam over-read upper cap (> 2.18 * ext_perimeter)."""
+    from engine.item_calculator import calculate_item
+    from engine.project_boq_bridge import build_inputs
+    from workflow.structural_extractors import (
+        extract_subgrade_from_pdf_text,
+        compute_subgrade_depths_from_levels,
+    )
+    from workflow.wall_extractor import sum_wall_segments
+    from api.routers.data_review import reconstruct_project_inputs
+
+    # 1. Road base under SOG vs under footings
+    assert abs(calculate_item("road_base", {"gf_area": 220.0, "ext_perimeter": 78.0, "road_base_thickness": 0.20, "road_base_under_sog": True}) - 44.0) < 0.1
+    assert calculate_item("road_base", {"gf_area": 170.0, "ext_perimeter": 56.0, "road_base_thickness": 0.25, "road_base_under_sog": False}) > 50.0
+
+    # 2. Parapet type strict compliance
+    assert calculate_item("parapet_concrete", {"roof_perimeter": 60.0, "parapet_type": "block_only", "parapet_height": 1.2}) == 0.0
+    assert calculate_item("parapet_block_work", {"roof_perimeter": 60.0, "parapet_type": "block_only", "parapet_height": 1.2}) == 72.0
+    assert calculate_item("parapet_concrete", {"roof_perimeter": 60.0, "parapet_type": "block_with_rc_coping", "parapet_height": 1.2}) == 2.4
+    assert calculate_item("parapet_block_work", {"roof_perimeter": 60.0, "parapet_type": "block_with_rc_coping", "parapet_height": 1.2}) == 60.0
+    assert calculate_item("parapet_concrete", {"roof_perimeter": 60.0, "parapet_type": "rc_parapet_wall", "parapet_height": 1.2, "parapet_thickness": 0.20}) == 14.4
+    assert calculate_item("parapet_block_work", {"roof_perimeter": 60.0, "parapet_type": "rc_parapet_wall", "parapet_height": 1.2}) == 0.0
+
+    # 3. 75mm CONCRETE BLINDING regex & road_base under footings excavation depth
+    rx = extract_subgrade_from_pdf_text("2. 75mm CONCRETE BLINDING GRADE C10/20 IS TO BE PLACED UNDER FOOTINGS")
+    assert rx["pcc_thickness_m"] == 0.075
+    sub_rb = compute_subgrade_depths_from_levels({
+        "ngl_m": 0.0, "ffl_m": 0.70, "top_of_tie_beam_m": 0.60, "bottom_of_tie_beam_m": 0.0,
+        "bottom_of_pcc_m": -1.0, "road_base_thickness_m": 0.25, "road_base_under_sog": False,
+        "footing_thickness_m": 0.40, "tb_depth": 0.60,
+    })
+    assert sub_rb["excavation_depth"] == 1.25  # 1.00m to PCC + 0.25m road base below PCC!
+
+    # 4 & 5. Sliding glass door SD1 -> windows + Site conservation interlock guard
+    st = {
+        "extraction_results": {
+            "arch_p1_site": {"_ok": True, "drawing_type": "setting_out", "plot_area": 760.0, "interlock_area_m2": 65.0, "landscape_pool_area_m2": 380.0},
+            "arch_p2_gf": {"_ok": True, "drawing_type": "ground_floor_plan", "total_floor_area": 120.0, "ext_perimeter": 48.0},
+            "arch_p3_sched": {
+                "_ok": True, "drawing_type": "schedules",
+                "doors": [
+                    {"mark": "D1", "width_m": 1.0, "height_m": 2.2, "count": 10},
+                    {"mark": "SD1", "width_m": 2.0, "height_m": 3.0, "count": 1},
+                ],
+                "windows": [{"mark": "W1", "width_m": 2.0, "height_m": 2.0, "count": 5}],
+            },
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(st)
+    cad = st["confirmed_auto_data"]
+    assert cad["openings"]["totals"]["door_count"] == 10  # SD1 excluded from wood doors
+    assert cad["openings"]["totals"]["window_area"] == 26.0  # 20.0 + 6.0 (SD1)
+    assert "interlock_area_m2" not in cad  # partial 65 m² dropped so bridge uses plot - gf - landscape!
+
+    # 5b. BS 5628 slenderness rule: unprinted 4.9m partition reclaimed to 20cm; short 2.0m bath divider stays 10cm
+    wres = sum_wall_segments({
+        "wall_system": "balanced", "wall_thickness_printed": False,
+        "segments": [
+            {"between": "Bedroom / Bath-Dress", "length_m": 4.9, "thickness_cm": 10},
+            {"between": "Bath / Dress", "length_m": 2.0, "thickness_cm": 10},
+            {"between": "Bedroom / Living", "length_m": 5.0, "thickness_cm": 20},
+        ],
+    })
+    assert wres["int_walls_20cm_m"] == 9.9
+    assert wres["int_walls_10cm_m"] == 2.0
+
+    # 6. Tie-beam over-read upper cap (> 2.18 * ext_perimeter)
+    base, _, _ = build_inputs({
+        "longest_length": 15.0, "longest_width": 14.0, "gf_area": 200.0,
+        "ext_perimeter": 60.0, "tb_total_length": 175.0,
+        "floors": {"gf": {"area": 200.0, "ext_perimeter": 60.0}},
+    })
+    assert base["tb_total_length"] <= 60.0 * 2.05
+
 
 
 

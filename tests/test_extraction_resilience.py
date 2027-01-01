@@ -10,20 +10,25 @@ import pytest
 
 
 def test_key_manager_503_circuit_breaker_skips_overloaded_model():
-    """After 1st 503 on one model, KeyManager immediately cools it down and routes to the next healthy model."""
+    """Primary model tolerates 1 transient 503 then cools down on 2nd 503; secondary models cool down immediately."""
     from utils.key_manager import KeyManager, ROTATION_MODELS
 
     km = KeyManager([f"fake-key-{i}" for i in range(20)])
     first_model = ROTATION_MODELS[0]
     second_model = ROTATION_MODELS[1]
 
-    # Trigger 1st 503 on first_model -> immediate 180s overload cooldown
+    # 1st 503 on primary model keeps it available (avoids unnecessary fallback on transient blip);
+    # 2nd consecutive 503 triggers cooldown and routes immediately to second_model
     k1, m1 = km.get_key_and_model()
     assert m1 == first_model
     km.mark_rate_limited(k1, m1)
     km.mark_model_overloaded(m1, cooldown_seconds=180)
+    k1b, m1b = km.get_key_and_model()
+    assert m1b == first_model
+    km.mark_rate_limited(k1b, m1b)
+    km.mark_model_overloaded(m1b, cooldown_seconds=180)
 
-    # 2nd call must IMMEDIATELY skip first_model (NOT burn remaining 19 keys on 503!)
+    # Next call must IMMEDIATELY skip first_model (NOT burn remaining 18 keys on 503!)
     _k2, m2 = km.get_key_and_model()
     assert m2 == second_model
 
@@ -1385,8 +1390,8 @@ def test_retest6_p0_broken_gf_area_never_caps_valid_slabs_columns_and_merges_foo
         "openings": cad8["openings"],
     })
     assert res8["slab_concrete_roof"] >= 40.0   # 173 * 0.25 = 43.25 m³ (NOT crushed to 9.9 m³!)
-    assert res8["roof_waterproofing"] >= 180.0  # 173 * 1.2 = 207.6 m² (NOT crushed to 47.5 m²!)
-    assert res8["slab_on_grade"] >= 14.0        # NOT crushed to 3.63 m³!
+    assert res8["roof_waterproofing"] >= 165.0  # 173 - rp*0.05 ≈ 170.5 m² (NOT crushed to 47.5 m²!)
+    assert res8["slab_on_grade"] >= 13.0        # 136 * 0.10 = 13.6 m³ (NOT crushed to 3.63 m³!)
     assert (res8["col_gf_to_1st"] + res8["col_1st_to_2nd"]) >= 19.0  # Clear height 3.75m -> 19.68 m³ (NOT crushed to 6.58 m³!)
 
     # Case B: Train 9 failure mode — 14.8 x 14.15 bbox vs 132.14 under-read GF, 2 foundation sheets, 25 vector doors + AD1

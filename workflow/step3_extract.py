@@ -75,32 +75,35 @@ row. Do NOT return an empty footings list.
 Extract (ALL dimensions in METRES):
 - "longest_length": building footprint overall longest length (m)
 - "longest_width":  building footprint overall width (m)
-- "excavation_depth": foundation excavation / founding depth below Natural Ground Level (N.G.L / F.G.L / Gate Level) to BOTTOM OF PCC / BLINDING in METRES ONLY if explicitly printed on a footing section, note, or schedule (e.g. "FOUNDING LEVEL -1.80", "EXCAVATION DEPTH 2.00m", "2000mm BELOW NGL" -> 2.00), else null
+- "excavation_depth": TOTAL foundation excavation depth below Natural Ground Level (N.G.L / E.G.L / Road Level) in METRES — MUST INCLUDE any compacted granular fill / road base / soil replacement layer below the footing PCC! (e.g. if footing rests at -1.00m on top of 0.25m compacted granular fill / road base, total excavation_depth = 1.25m; if soil report says "excavate 1.25m below EGL and place 250mm granular fill", excavation_depth = 1.25 and road_base_thickness_m = 0.25). Return null ONLY if no depth/level is printed anywhere on the sheet.
+- "road_base_thickness_m": compacted road base / granular fill / sub-base thickness below footings or SOG in METRES ONLY if explicitly printed on a footing section or geotechnical note (e.g. "20cm ROAD BASE" -> 0.20, "250mm GRANULAR FILL" -> 0.25), else null
 - "neck_column_height": vertical height of neck columns from TOP OF FOOTING to UNDERSIDE OF TIE BEAM in METRES ONLY if printed on a section/detail, else null
 - "solid_block_height": vertical height of solid blockwork below tie beams in METRES ONLY if printed on a section/detail, else null
 - "footings": one object per footing TYPE (F1, F2, CF1 …):
     {"mark":"F1","width":<m>,"length":<m>,"depth":<m>,"count":<how many>}
-  CRITICAL COUNTING RULE: Count ONLY the footing boxes drawn on the LAYOUT PLAN — NEVER include the label row inside the Schedule of Footings table in "count" (if a mark like F5 or F8 appears ONCE on the plan and ONCE in the schedule table, count MUST be 1, NOT 2!).
+  CRITICAL COUNTING RULE: Count ONLY the footing boxes drawn on the LAYOUT PLAN — NEVER include the label row inside the Schedule of Footings table in "count" (if a mark like F5 or F8 appears ONCE on the plan and ONCE in the schedule table, count MUST be 1, NOT 2!). Verify that total footing pads + columns sharing combined footings matches the column count!
+  COMBINED / L-SHAPED FOOTING RULE: For large combined or L-shaped footings (CF1, CF2, RF1) supporting 2+ columns, read ALL leg dimensions drawn on the plan and report equivalent width × length equal to the TRUE TOTAL plan area of the combined footing (e.g. an L-shaped footing of 10.4 m² -> width 2.6, length 4.0) — NEVER report just one narrow leg!
 Return ONLY this JSON:
-{"longest_length":null,"longest_width":null,"excavation_depth":null,"neck_column_height":null,"solid_block_height":null,
+{"longest_length":null,"longest_width":null,"excavation_depth":null,"road_base_thickness_m":null,"neck_column_height":null,"solid_block_height":null,
  "footings":[{"mark":"F1","width":1.5,"length":1.5,"depth":0.5,"count":4}],
  "confidence":"high|medium|low","notes":""}"""
 
-TIE_BEAM_PROMPT = """You are reading a TIE BEAM (ground beam) plan + schedule of a UAE villa.
+TIE_BEAM_PROMPT = """You are reading a TIE BEAM (ground beam) plan + schedule + ground-slab section of a UAE villa.
 Extract (ALL in METRES):
-- "tb_width": typical tie-beam width
-- "tb_depth": typical tie-beam depth
-- "tb_total_length": total run length of all tie beams (m)
+- "tb_width": typical tie-beam width (m, e.g. 0.20 or 0.25)
+- "tb_depth": typical tie-beam depth (m, e.g. 0.60)
+- "tb_total_length": TOTAL run length (m) of ALL drawn tie beams (perimeter + interior grid tie beams) summed using the printed structural grid dimensions — DO NOT return null if grid dimensions are readable!
+- "road_base_thickness_m": compacted road base / sub-base thickness shown directly beneath the Ground Slab / SOG in a section or note (e.g. "20 CM THICK COMPACTED ROAD BASE" -> 0.20, "250mm ROAD BASE" -> 0.25), else null
 - "ext_perimeter": external building perimeter (m)
 - "gf_area": ground-floor built-up area (m²)
 Return ONLY this JSON:
-{"tb_width":0.30,"tb_depth":0.60,"tb_total_length":null,"ext_perimeter":null,"gf_area":null,
+{"tb_width":0.20,"tb_depth":0.60,"tb_total_length":null,"road_base_thickness_m":null,"ext_perimeter":null,"gf_area":null,
  "confidence":"high|medium|low","notes":""}"""
 
 SLAB_PROMPT = """You are reading a SUSPENDED SLAB / BEAM framing plan + schedule of one UAE villa floor.
 STRICT RULES:
 - EXCLUDE ground/tie/plinth beams (TB1, TB2, GB1, PB1) — ONLY extract suspended slab beams (B1, DB1, RB1, SB1, CB1, HB1, FB1).
-- CRITICAL SPAN-SUMMING RULE: For EACH beam mark, SUM ALL OCCURRENCES / SPANS of that beam mark across the entire slab framing plan using the printed grid bay dimensions (NEVER return a single 3m bay as the total length of a beam mark that repeats across multiple bays!).
+- CRITICAL SPAN-SUMMING RULE: For EACH beam mark, trace the ACTUAL grid segments where THAT specific beam mark (e.g. B1, B2, B3, CB1) is labelled on the framing plan and SUM ONLY those labelled bays using the printed grid dimensions (NEVER return a single 3m bay for a multi-bay mark, and NEVER blindly multiply every beam mark by the full building width!).
 - Do NOT double-count the same beam mark between the plan and embedded schedule.
 - Set "is_hidden": true ONLY for flat/hidden/concealed beams (HB, FB, RFB, HFB) whose depth equals the slab thickness — NEVER mark dropped Cantilever/Concrete Beams (CB) as hidden unless depth <= slab thickness.
 Extract (ALL in METRES):
@@ -134,6 +137,7 @@ IMPORTANT RULES:
 - Extract EVERY SINGLE ROW of the window, glazing, curtain wall, louver, and door schedule tables on this sheet (W1..W30, WIN-1.., SW1.., CW1.., V1.., P1.., D1..D30, MD1.., SD1..). DO NOT truncate or stop after the first few rows!
 - Dimensions (width, height) come FROM THE SCHEDULE TABLE — read them precisely, including merged "SIZE (W x H)" or "DIMENSIONS (W × H)" columns!
 - CHECK UNITS CAREFULLY (mm, cm, or m) and ALWAYS convert to MILLIMETRES in the output: e.g. 1.50 m -> 1500, 150 cm -> 1500, 1500 mm -> 1500.
+- CRITICAL WINDOW HEIGHT RULE: Read the NET OPENING HEIGHT (`height_mm`) of each window — NEVER report the LINTEL / TOP LEVEL (`sill + height`, e.g. 3000mm for a bathroom window with 1800mm sill and 1200mm height -> `height_mm` is `1200`, NOT `3000`!).
 - READ THE QUANTITY / TOTAL COLUMN (QTY / NO. / COUNT / NOS / TOTAL) for EACH mark — this is the
   authoritative TOTAL number of that door/window TYPE in the whole villa. If a schedule splits counts
   by floor (e.g. GF + 1F + Roof), SUM them into "count". NEVER default the count to 1 when a quantity
@@ -188,8 +192,10 @@ Extract (ALL in METRES / SQUARE METRES — read ONLY explicit printed plot bound
   * EXCLUDE sides explicitly labelled "EXISTING BOUNDARY WALL" / "NEIGHBOR WALL" and exclude open driveway/gate gaps when only specific sides have a new compound wall — do NOT blindly copy the full plot perimeter 2*(L+W) when only partial sides have a compound wall.
   * Return null ONLY if no compound/boundary wall is shown or dimensioned anywhere on the sheet.
 - "has_existing_neighbor_walls": true ONLY if the site plan explicitly writes "EXISTING BOUNDARY WALL" / "EXISTING WALL" / "EXISTING COMPOUND WALL" on a side (NOTE: generic parcel labels like "NEIGHBOR PLOT 12345" or "ADJACENT PLOT" do NOT mean an existing wall is built — set false for those!), else false
-- "interlock_area_m2": Explicit printed paved/interlock/hardscape area (m²) ONLY if directly labelled in the site-plan area table or hatched paving zone with printed dimensions, else null
-- "landscape_pool_area_m2": Explicit printed garden/landscape/softscape/swimming-pool unpaved area (m²) ONLY if directly labelled on the site plan, else null
+- "interlock_area_m2": REQUIRED whenever a site layout is drawn inside the plot boundary! Total NET area (m²) of ONLY the INTERLOCK PAVING / HARDSCAPE zones drawn inside the plot (driveway, car parking bay, paved walkways around villa — NEVER include the villa GF footprint, planted/green/garden strips, swimming pool, raised stone/granite entrance platforms, or unpaved setbacks).
+  * First check if an explicit interlock area is printed AND physically valid (gf_area + interlock + landscape <= plot_area).
+  * Otherwise, COMPUTE it geometrically from the drawn site plan using the printed plot dimensions, villa setbacks, and hatched interlock zones (DO NOT leave null when hatched paving or open setback areas are visible!).
+- "landscape_pool_area_m2": REQUIRED whenever green/planted/garden strips, swimming pool, raised entrance platforms, or unpaved sand/setback areas are visible inside the plot boundary! Compute the total area (m²) of ALL non-interlock open site zones from the printed setback widths/lengths so that (villa_gf_area + interlock_area_m2 + landscape_pool_area_m2 ≈ plot_area). Return 0 ONLY if 100% of the open plot around the villa is solid interlock paving.
 
 Return ONLY this JSON (no extra text):
 {"plot_length_m":null, "plot_width_m":null, "gate_opening_width_m":null, "plot_area":null, "compound_length":null, "has_existing_neighbor_walls":false, "interlock_area_m2":null, "landscape_pool_area_m2":null,
@@ -197,8 +203,8 @@ Return ONLY this JSON (no extra text):
 
 FLOORPLAN_TYPES = {"ground_floor_plan", "first_floor_plan", "second_floor_plan"}
 FLOOR_PLAN_PROMPT = """You are reading an ARCHITECTURAL FLOOR PLAN of a UAE villa floor.
-CRITICAL: You MUST extract EVERY SINGLE ROOM shown on the plan. 
-CRITICAL: DO NOT SKIP ANY BATHROOMS, TOILETS, POWDER ROOMS, OR KITCHENS. They are absolutely required for wet area calculations. If you skip them, the quantities will be 0.
+CRITICAL: You MUST extract EVERY SINGLE ROOM shown on the plan — scan BOTH the left side AND right side of the plan completely (on symmetric or twin-wing villas, count BOTH wings' kitchens, bathrooms, WCs, living rooms, and balconies — NEVER stop after one side!).
+CRITICAL: DO NOT SKIP ANY BATHROOMS, TOILETS, POWDER ROOMS, EN-SUITE BATHS, WASH AREAS, LAUNDRY ROOMS, PANTRIES, KITCHENS, OR BALCONIES/TERRACES. List EVERY SINGLE ONE ONCE (NEVER list the same physical bathroom twice under two names such as "Master Bath" and "Bath (Master Suite)") with its exact printed L x W dimensions — missing or duplicating even 1-2 bathrooms breaks waterproofing and tiling quantities!
 Villa plans rarely write the room AREA, but they DO show each room's name and its DIMENSIONS (e.g. "5.00 x 4.00").
 READ THE DIMENSIONS from the dimension lines or text — do not guess.
 

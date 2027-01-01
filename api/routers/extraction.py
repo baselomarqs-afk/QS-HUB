@@ -784,6 +784,7 @@ def execute_project_extraction(project_id: int, user_id: int, progress_cb=None, 
             _str_pdf_paths.append(os.path.join(project_cache, "str_0.pdf"))
         if _str_pdf_paths:
             _gen_sub = extract_subgrade_from_all_structural_pages(_str_pdf_paths)
+            state_data["_str_subgrade"] = dict(_gen_sub)
             for _lk, _lv in _gen_sub.items():
                 if _lv is not None and _lk not in _combined_levels:
                     _combined_levels[_lk] = _lv

@@ -160,13 +160,20 @@ def measure_page(pdf_path: str, page_index: int,
     results: dict[str, dict] = {}
     for mark, occs in marks.items():
         total, matched = 0.0, 0
+        used_seg_ids: set[int] = set()
         for cx, cy in occs:
-            best = 0.0
-            for mx, my, L in segs:
+            best_idx = -1
+            best_len = 0.0
+            for s_idx, (mx, my, L) in enumerate(segs):
+                if s_idx in used_seg_ids:
+                    continue
                 if abs(mx - cx) <= _RADIUS_PT and abs(my - cy) <= _RADIUS_PT:
-                    best = max(best, L)
-            if best > 0:
-                total += best
+                    if L > best_len:
+                        best_len = L
+                        best_idx = s_idx
+            if best_idx >= 0 and best_len > 0:
+                used_seg_ids.add(best_idx)
+                total += best_len
                 matched += 1
         n = len(occs)
         results[mark] = {

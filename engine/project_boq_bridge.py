@@ -709,9 +709,16 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         "compound_length":   project.get("compound_length") or 0.0,
         "total_villa_height": project.get("total_villa_height") or 0.0,
         "parapet_height":    project.get("parapet_height") if project.get("parapet_height") is not None else 0.0,
+        "parapet_type":      project.get("parapet_type") or "block_with_rc_coping",
+        "parapet_thickness": safe_float(project.get("parapet_thickness")) or 0.20,
         "excavation_depth":  safe_float(project.get("excavation_depth")) if project.get("excavation_depth") is not None else 0.0,
         "neck_column_height": safe_float(project.get("neck_column_height")) if project.get("neck_column_height") is not None else 0.0,
         "solid_block_height": safe_float(project.get("solid_block_height")) if project.get("solid_block_height") is not None else 0.0,
+        "pcc_thickness":     safe_float(project.get("pcc_thickness")) or 0.10,
+        "road_base_thickness": safe_float(project.get("road_base_thickness")) if project.get("road_base_thickness") is not None else 0.25,
+        "road_base_under_sog": bool(project.get("road_base_under_sog", False)),
+        "road_base_included": bool(project.get("road_base_included", True)),
+        "plinth_rise_m":     safe_float(project.get("plinth_rise_m")) or 0.0,
         "staircase_volume_per_level": project.get("staircase_volume_per_level") or 5.2,
         "sog_thickness":     safe_float(project.get("sog_thickness")) or 0.10,
         "structural_levels": structural_levels,
@@ -751,7 +758,8 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
     _bbox_area = (_LL * _LW) if (_LL > 0 and _LW > 0) else 0.0
     _plot_cap = safe_float(base.get("plot_area"))
     _gf_exceeds_plot = bool(_plot_cap > 0 and gf_area > _plot_cap)
-    _gf_area_suspect = bool(_gf_exceeds_plot or (_bbox_area > 0 and gf_area > _bbox_area * 1.15))
+    # Physical geometry invariant: a floor polygon CANNOT exceed its own outer bounding box L * W!
+    _gf_area_suspect = bool(_gf_exceeds_plot or (_bbox_area > 0 and gf_area > _bbox_area * 1.02))
     # Collect valid extracted slab/floor areas (>= 100 m², and <= plot_area when plot_area > 0)
     # so an invalid/under-read gf_area (< 100 m²) NEVER crushes valid structural slabs, and an
     # over-read area NEVER inflates gf_area above plot_area!
@@ -793,6 +801,8 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         )
         gf_area = _healed_gf
         base["gf_area"] = gf_area
+        if isinstance((project.get("floors") or {}).get("gf"), dict):
+            project["floors"]["gf"]["area"] = gf_area
     elif gf_area >= 100.0 and _LL > 0 and _LW > 0 and _bbox_area > max(gf_area * 2.2, 650.0):
         # Only shrink truly over-read plot/site-plan bounding boxes (> 2.2x gf_area AND > 650 m²);
         # NEVER shrink a valid villa structural bbox (e.g. 14.8 x 14.15 = 209 m² vs 132 m² gf_area)!
@@ -863,10 +873,10 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
     _tb_ll = base["longest_length"] or 0.0
     _tb_lw = base["longest_width"] or 0.0
     if _ep > 0 and _tb_ll >= 6.0 and _tb_lw >= 6.0:
-        _int_grid_x = max(1, int(round(_tb_ll / 4.8)) - 1)
-        _int_grid_y = max(1, int(round(_tb_lw / 4.8)) - 1)
+        _int_grid_x = max(1, int(round(_tb_ll / 5.0)) - 1)
+        _int_grid_y = max(1, int(round(_tb_lw / 5.0)) - 1)
         _grid_tb_est = round(
-            min(max(_ep + (_int_grid_x * _tb_lw) + (_int_grid_y * _tb_ll), _ep * 1.45), _ep * 2.35),
+            min(max(_ep + (_int_grid_x * _tb_lw) + (_int_grid_y * _tb_ll), _ep * 1.45), _ep * 2.00),
             2,
         )
     else:
@@ -878,6 +888,12 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                 f"~{round(_ep)} m perimeter) - raised to {_grid_tb_est} m via bay-grid geometry; confirm in review."
             )
             base["tb_total_length"] = _grid_tb_est
+    elif _ep > 0 and base["tb_total_length"] > (_ep * 2.18):
+        estimates.append(
+            f"Tie-beam length looked over-read ({round(base['tb_total_length'])} m vs a "
+            f"~{round(_ep)} m perimeter) - capped to {_grid_tb_est} m via bay-grid geometry; confirm in review."
+        )
+        base["tb_total_length"] = _grid_tb_est
 
     if nc_estimated and base["foundations_schedule"]:
         estimates.append("neck columns (typical 0.30×0.40 m section × footing count)")
@@ -975,9 +991,8 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                     f"(on a ~{round(_footprint)} m2 building) - set to {area} m2; please confirm or correct."
                 )
 
-        # Suspended slabs (1F/2F/roof): thickness READ FROM THE DRAWING, with a
-        # 0.25 m (25 cm) minimum per the QS spec. (Slab-on-grade is 10 cm, handled
-        # separately by _calc_sog.)
+        # Suspended slabs (1F/2F/roof): use ACTUAL extracted slab thickness from the drawing
+        # (default 0.25 m ONLY when missing — never clamp a real 200mm or 220mm slab up to 250mm!).
         slab_thk  = 0.25
         actual_slab_thk = 0.22
         beams     = []
@@ -994,20 +1009,20 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                                        .get("slab_thickness_mm"))
                 if thickness_mm:
                     actual_slab_thk = float(thickness_mm) / 1000
-                    slab_thk = actual_slab_thk
+                    if 0.12 <= actual_slab_thk <= 0.45:
+                        slab_thk = actual_slab_thk
                     break
-            slab_thk = max(slab_thk, 0.25)   # enforce 25 cm minimum for slab concrete spec
-            # Pass actual drawn slab thickness (clamped 0.14..0.24m) to beam drop-depth subtraction
-            # so 200-240mm slabs deduct their real drawn depth from drop beams without over-deducting!
-            _beam_deduct_thk = min(max(actual_slab_thk, 0.14), 0.24)
+            # Pass actual drawn slab thickness (clamped 0.14..0.28m) to beam drop-depth subtraction
+            # so 200-280mm slabs deduct their real drawn depth from drop beams accurately!
+            _beam_deduct_thk = min(max(actual_slab_thk, 0.14), 0.28)
             beams, beam_est = _slab_beams(project, slab_key, area, slab_thk_m=_beam_deduct_thk)
             if beam_est and beams:
                 estimates.append(f"{slab_key} some beam lengths not measured — "
                                  f"fell back to count × typical bay (confirm in review)")
 
-            # Sanity-bound beam lengths: UAE villa slab drop-beam grids run ~1.0-1.75x external perimeter per floor
+            # Sanity-bound beam lengths: UAE solid-slab villa drop-beam grids run ~0.95-1.38x external perimeter per floor
             _beam_perim_ref = max(ext_perim, safe_float(base.get("ext_perimeter")))
-            _grid_cap = _beam_perim_ref * 1.80
+            _grid_cap = _beam_perim_ref * 1.38
             _beam_sum = sum(safe_float(b.get("length_m")) * max(1, safe_int(b.get("count") or 1)) for b in beams)
             if _grid_cap > 0 and _beam_sum > _grid_cap:
                 _sc = _grid_cap / _beam_sum
@@ -1090,10 +1105,16 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         _gross_fa_fk = (_raw_floor_area if fk == "roof" else (area if _in_proj_floors else 0.0))
         _net_fa_fk = _gross_fa_fk
         if fk in ("gf", "1f", "2f") and _gross_fa_fk >= 80.0 and not f.get("is_stair_room"):
+            # POMI/NRM2 Net Tileable Indoor Floor Area: deduct structural & masonry wall footprint,
+            # outdoor balcony/terrace area (billed separately from indoor dry flooring), and
+            # staircase footprint/void (~14 m²/floor on multi-story villas, billed as marble steps).
             _wall_fp_fk = (_ep_fk * 0.20) + (_w20_fk * 0.20) + (_w10_fk * 0.12)
-            _wall_ded_fk = min(_wall_fp_fk, _gross_fa_fk * 0.12)
-            if _wall_ded_fk > 0.0:
-                _net_fa_fk = round(max(_gross_fa_fk - _wall_ded_fk, float(f.get("wet_area") or 0.0)), 2)
+            _wall_ded_fk = min(_wall_fp_fk, _gross_fa_fk * 0.15)
+            _balc_ded_fk = safe_float(f.get("balcony_area")) if fk != "gf" else 0.0
+            _stair_ded_fk = round(min(max(_gross_fa_fk * 0.075, 9.0), 16.0), 2) if (structural_levels >= 2 and _gross_fa_fk >= 100.0) else 0.0
+            _tot_ded_fk = _wall_ded_fk + _balc_ded_fk + _stair_ded_fk
+            if _tot_ded_fk > 0.0:
+                _net_fa_fk = round(max(_gross_fa_fk - _tot_ded_fk, float(f.get("wet_area") or 0.0)), 2)
 
         # Clear Structural Floor Height (POMI / NRM2):
         # Per-floor columns, blockwork, internal plaster, and paint run from top of floor slab to
@@ -1180,6 +1201,16 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                 )
             if (floors[fk]["int_walls_length"] or 0.0) > _cap:
                 floors[fk]["int_walls_length"] = round(_cap, 2)
+
+    # Wire overhead slab drop-beams onto the floor below whose blockwork sits beneath them:
+    # 1F slab drop-beams sit on top of GF walls; 2F/Roof slab drop-beams sit on top of 1F walls!
+    if "gf" in floors and "1f" in floors:
+        floors["gf"]["overhead_beams_schedule"] = floors["1f"].get("beams_schedule") or []
+    if "1f" in floors:
+        _ov_1f = (floors.get("2f") or {}).get("beams_schedule") or (floors.get("roof") or {}).get("beams_schedule") or []
+        floors["1f"]["overhead_beams_schedule"] = _ov_1f
+    if "2f" in floors and "roof" in floors:
+        floors["2f"]["overhead_beams_schedule"] = floors["roof"].get("beams_schedule") or []
 
     # Keep base["roof_slab_area"] synchronized with floors["roof"]["slab_area"] so
     # Roof Slab Concrete, Roof Formwork, and Roof Waterproofing always use the exact same roof area.
