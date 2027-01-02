@@ -400,6 +400,7 @@ def extract_subgrade_from_all_structural_pages(str_pdf_paths: List[str]) -> Dict
 
     main_found: Dict[str, Any] = {}
     bw_fallback: Dict[str, Any] = {}
+    roof_ssl_cands: set = set()
 
     for pdf_path in str_pdf_paths or []:
         if not pdf_path or not os.path.exists(pdf_path):
@@ -416,6 +417,14 @@ def extract_subgrade_from_all_structural_pages(str_pdf_paths: List[str]) -> Dict
                         r"TYPICAL\s+IN\s+BOUNDARY\s+WALL|COMPOUND\s*WALL\s+(?:STRUCTURAL|LAYOUT))\b",
                         up,
                     ))
+                    if not is_bw_sheet and "ROOF" in up and any(t in up for t in ("SLAB", "LAYOUT", "BEAM", "PARAPET", "S.S.L", "T.O.S")):
+                        for m_lvl in re.finditer(r"\+\s*(\d{1,2}\.\d{2,3})\b", txt):
+                            try:
+                                _lv = float(m_lvl.group(1))
+                                if 5.0 <= _lv <= 20.0:
+                                    roof_ssl_cands.add(round(_lv, 3))
+                            except ValueError:
+                                pass
                     target = bw_fallback if is_bw_sheet else main_found
                     rx = extract_subgrade_from_pdf_text(txt)
                     for k, v in rx.items():
@@ -452,6 +461,8 @@ def extract_subgrade_from_all_structural_pages(str_pdf_paths: List[str]) -> Dict
     for k, v in bw_fallback.items():
         if k not in merged and k != "excavation_depth":
             merged[k] = v
+    if roof_ssl_cands:
+        merged["roof_ssl_candidates_m"] = sorted(roof_ssl_cands)
     return merged
 
 

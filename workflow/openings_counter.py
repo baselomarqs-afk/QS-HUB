@@ -362,7 +362,7 @@ def _normalize_vision_mark(raw_mark: str) -> str | None:
     return None
 
 
-def read_sizes_via_vision(doc, schedule_pages, max_seconds: float = 35.0) -> dict:
+def read_sizes_via_vision(doc, schedule_pages, max_seconds: float = 65.0) -> dict:
     """{mark -> (w_m, h_m)} read VISUALLY off the schedule sheet image (strictly time-bounded)."""
     try:
         from utils.key_manager import get_key_manager, is_zero_quota_error, is_invalid_api_key_error
@@ -379,16 +379,21 @@ def read_sizes_via_vision(doc, schedule_pages, max_seconds: float = 35.0) -> dic
     for idx in schedule_pages:
         if _time.monotonic() >= t_deadline:
             break
-        png = _page_png_bytes(doc, idx)
+        png = _page_png_bytes(doc, idx, zoom=2.4, max_side=1800)
         mime = "image/jpeg" if png[:2] == b"\xff\xd8" else "image/png"
         zero_skips = 0
         attempts = 0
-        while attempts < 6 and zero_skips < 18 and _time.monotonic() < t_deadline:
-            api_key, model = mgr.get_key_and_model()
+        while attempts < 6 and zero_skips < 24 and _time.monotonic() < t_deadline:
+            try:
+                api_key, model = mgr.get_key_and_model(tier="strong")
+            except TypeError:
+                api_key, model = mgr.get_key_and_model()
+            if not api_key or api_key == "NO_API_KEY_FOUND":
+                api_key, model = mgr.get_key_and_model()
             if not api_key or api_key == "NO_API_KEY_FOUND":
                 return out
             try:
-                client = genai.Client(api_key=api_key, http_options={"timeout": 25.0})
+                client = genai.Client(api_key=api_key, http_options={"timeout": 40.0})
                 resp = client.models.generate_content(
                     model=model,
                     contents=[
@@ -455,8 +460,9 @@ _VISION_COUNT_PROMPT = (
     "- Count ONLY tags placed at actual door/window openings on the floor plan (NOT legend/title-block text).\n"
     "- Count EVERY occurrence of every door mark including ALL bathroom/toilet doors (e.g. D3, D4), "
     "kitchen doors, maid doors, bedroom doors, and main/sliding doors!\n"
-    "- Count EVERY occurrence of every window & sliding-glass-door mark around the entire outer perimeter.\n"
-    "- Normalize floor prefixes like 'GF-D1' or 'FF-W2' to 'D1', 'W2'; 'D-01' -> 'D1'; 'W-02' -> 'W2'.\n"
+    "- Count EVERY occurrence of every window & sliding-glass-door mark around the entire outer perimeter — walk ONCE clockwise (North -> East -> South -> West) and NEVER double-count the same physical window opening (especially on symmetric twin-wing villas!).\n"
+    "- NEVER count a sliding glass door (SW1, SW2) twice as both SW1 AND SD1 — use the exact printed tag (SW1 stays SW1, NOT SD1).\n"
+    "- Normalize floor prefixes like 'GF-D1', 'FF-W2', or '1F-W5' to 'D1', 'W2', 'W5' — NEVER merge the floor number '1' into the mark number (e.g. '1F W2' is 'W2', NEVER 'W12'!).\n"
     "Return ONLY valid JSON (no markdown):\n"
     '{"counts":{"D1":3,"D2":4,"D3":2,"D4":3,"W1":2,"W2":4,"SW1":1}}'
 )

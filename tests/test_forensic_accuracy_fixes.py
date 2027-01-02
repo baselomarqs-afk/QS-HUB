@@ -128,7 +128,7 @@ def test_deterministic_subgrade_depths_from_levels_and_no_silent_defaults():
     # Clear structural neck column height: BottomTB (-0.15) - TopFtg (-1.45) = 1.30m (no TB junction double-count)
     # Sub-grade solid blockwork sits from BottomTB (-0.15) to effective perimeter bedding 0.46*TopFtg + 0.54*TopPCC (-1.72) = 1.57m
     assert res["neck_column_height"] == 1.30
-    assert res["solid_block_height"] == 1.57
+    assert res["solid_block_height"] == 1.53
 
     # 2. Missing levels -> returns empty dict (NO silent 1.25 / 1.0 fabrication!)
     assert compute_subgrade_depths_from_levels({}) == {}
@@ -420,7 +420,7 @@ def test_sections_classification_beats_generic_level_markers_and_subgrade_tb_dep
     })
     assert sub["bottom_of_tie_beam_m"] == -0.15
     assert sub["neck_column_height"] == 1.20
-    assert sub["solid_block_height"] == 1.47
+    assert sub["solid_block_height"] == 1.43
     assert sub["excavation_depth"] == 1.95
     assert "neck_column_height=1.2m" in sub["_subgrade_derivation_log"]
 
@@ -952,7 +952,7 @@ def test_roof_slab_plot_cap_gf_underread_half_bbox_subgrade_and_gf_compound_wall
         "tb_depth": 0.60,
     })
     assert sub_with_ffl["neck_column_height"] == 0.60
-    assert sub_with_ffl["solid_block_height"] == 0.87
+    assert sub_with_ffl["solid_block_height"] == 0.83
 
     # (f) Columnar window schedule text parses with zero Vision calls
     col_sz = parse_window_sizes_from_text("MARK   WIDTH   HEIGHT\nW1     1500    2100\nW-02   1.80    1.50")
@@ -1403,7 +1403,7 @@ def test_wave7_pomi_clear_height_subgrade_roof_and_door_preservation():
         "neck_column_height": 0.60,
     })
     assert sub_norm["neck_column_height"] == 0.75
-    assert sub_norm["solid_block_height"] == 0.97
+    assert sub_norm["solid_block_height"] == 0.93
 
     # 1b. Deep soil replacement (bot_ftg=-1.0 vs top_pcc=-2.4 -> gap > 0.60m):
     #     FFL=+0.45 -> TopTB=+0.35, BottomTB=-0.25; top_ftg=-0.65 -> clear neck = -0.25 - (-0.65) = 0.40m
@@ -1718,6 +1718,105 @@ def test_pomi_rectified_equations_road_base_parapet_sliding_doors_and_slendernes
         "floors": {"gf": {"area": 200.0, "ext_perimeter": 60.0}},
     })
     assert base["tb_total_length"] <= 60.0 * 2.05
+
+
+def test_wave7c_parapet_ssl_buildup_rc_section_height_consistency_and_arch_perimeter():
+    """Wave 7B/7C general UAE villa engineering rules:
+    1. Roof SSL vs Roof FFL screed/WP buildup lifts parapet blockwork to structural SSL height.
+    2. Localized cantilevered RC parapet section (parapet_rc_wall_section_area_m2) adds real concrete
+       while full-perimeter misreads are rejected.
+    3. Upper vertical consistency guard reconciles stale top-of-parapet elevation typos when no
+       roof stair-room exists.
+    4. Agreeing GF/1F architectural plans scale proportionally to official gf_area rather than
+       adopting wider spread-footing bounding-box overhang.
+    5. Bare 'SD' sliding glass door marks route to windows and survive vector opening merge.
+    6. Explicit false_ceiling_height_m caps wet-area wall tiling height."""
+    from api.routers.data_review import reconstruct_project_inputs
+    from engine.item_calculator import calculate_item
+    from engine.project_boq_bridge import compute_all_quantities
+
+    # 1 & 2. Parapet concrete with cantilevered RC section + SSL buildup on parapet blockwork
+    p_inp = {
+        "roof_perimeter": 62.53,
+        "parapet_height": 1.20,
+        "roof_screed_buildup_m": 0.20,
+        "parapet_rc_wall_length_m": 5.40,
+        "parapet_rc_wall_height_m": 1.40,
+        "parapet_rc_wall_section_area_m2": 0.385,
+        "parapet_curb_length_m": 16.50,
+    }
+    # RC: 5.4*0.385=2.079 + coping: (62.53-5.4)*0.04=2.285 + curbs: 16.5*0.04=0.66 => 5.02 m³
+    assert abs(calculate_item("parapet_concrete", p_inp) - 5.02) < 0.05
+    # Block: (62.53-5.4) * (1.20 + 0.20 - 0.20) = 57.13 * 1.20 = 68.56 m²
+    assert abs(calculate_item("parapet_block_work", p_inp) - 68.56) < 0.05
+
+    # 3 & 4 & 5 & 6. Full reconstruct_project_inputs end-to-end check
+    st = {
+        "extraction_results": {
+            "str_fnd": {"_ok": True, "drawing_type": "foundations", "longest_length": 16.94, "longest_width": 16.20},
+            "str_roof": {
+                "_ok": True, "drawing_type": "roof_slab", "slab_area": 209.42, "roof_perimeter": 57.9,
+                "parapet_rc_wall_length_m": 56.0,  # bogus full-perimeter copy -> must be rejected!
+                "parapet_rc_wall_height_m": 1.40,
+                "roof_ssl_candidates_m": [8.35],
+            },
+            "arch_gf": {
+                "_ok": True, "drawing_type": "ground_floor_plan",
+                "overall_length_m": 14.80, "overall_width_m": 14.15, "ext_perimeter": 57.9,
+                "total_floor_area": 233.44, "wet_area": 30.0, "wet_perimeter": 40.0,
+                "dry_perimeter": 120.0,
+                "rooms": [
+                    {"name": "Living", "length_m": 10.0, "width_m": 5.0, "area_m2": 50.0, "is_wet": False},
+                    {"name": "Front Porch", "length_m": 4.0, "width_m": 3.0, "area_m2": 12.0, "is_wet": False},
+                ],
+            },
+            "arch_1f": {
+                "_ok": True, "drawing_type": "first_floor_plan",
+                "overall_length_m": 14.15, "overall_width_m": 14.80, "ext_perimeter": 57.9,
+                "total_floor_area": 244.27, "wet_area": 20.0, "wet_perimeter": 30.0,
+            },
+            "arch_sec": {
+                "_ok": True, "drawing_type": "sections",
+                "ngl_level": 0.0, "ffl_level": 0.35, "gf_height_m": 4.05, "f1_height_m": 4.15,
+                "roof_ffl_m": 8.55, "parapet_height_m": 1.20, "total_villa_height_m": 10.85,
+                "false_ceiling_height_m": 3.00,
+            },
+            "arch_sched": {
+                "_ok": True, "drawing_type": "schedules",
+                "doors": [
+                    {"mark": "D1", "width_m": 1.0, "height_m": 2.2, "count": 10},
+                    {"mark": "SD", "width_m": 4.0, "height_m": 2.4, "count": 2},
+                ],
+                "windows": [{"mark": "W1", "width_m": 1.5, "height_m": 2.0, "count": 4}],
+            },
+        },
+        "_vector_openings": {
+            "doors": [{"mark": "D1", "width_m": 1.0, "height_m": 2.2, "count": 10}],
+            "windows": [{"mark": "W1", "width_m": 1.5, "height_m": 2.0, "count": 4}],
+        },
+        "confirmed_auto_data": {},
+    }
+    reconstruct_project_inputs(st)
+    cad = st["confirmed_auto_data"]
+    # Upper vertical consistency guard: 10.85 -> 8.55 + 1.20 = 9.75
+    assert cad["total_villa_height"] == 9.75
+    # Roof screed buildup: 8.55 - 8.35 = 0.20m
+    assert cad["roof_screed_buildup_m"] == 0.20
+    # Full-perimeter RC parapet misread (56.0 >= 0.85 * 57.9) rejected
+    assert not cad.get("parapet_rc_wall_length_m")
+    # Arch-agreed area-scaled perimeter (~61.13m) beats wider foundation-spread bbox (66.28m)
+    assert 60.5 <= cad["ext_perimeter"] <= 62.0
+    assert 62.0 <= cad["floors"]["1f"]["ext_perimeter"] <= 63.2
+    # Bare 'SD' sliding glass door preserved as window across vector openings merge (12.0 + 19.2 = 31.2 m²)
+    assert cad["openings"]["totals"]["door_count"] == 10
+    assert abs(cad["openings"]["totals"]["window_area"] - 31.2) < 0.05
+    # False ceiling height propagated & caps wall tiles (3.0 - 0.20 = 2.80m instead of 4.05 - 0.50 = 3.55m)
+    assert cad["false_ceiling_height_m"] == 3.0
+    wt_capped = calculate_item("wall_tiles_gf", {"wet_perimeter": 40.0, "floor_height": 4.05, "false_ceiling_height_m": 3.0})
+    assert abs(wt_capped - round(40.0 * 2.80 * 0.93, 2)) < 0.05
+    # Outdoor Front Porch (14m) deducted from GF dry_perimeter (120 - 14 = 106m)
+    assert abs(cad["floors"]["gf"]["dry_perimeter"] - 106.0) < 0.1
+
 
 
 

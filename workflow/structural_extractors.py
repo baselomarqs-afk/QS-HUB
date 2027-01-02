@@ -426,12 +426,12 @@ def compute_subgrade_depths_from_levels(data: dict) -> dict:
         or data.get("solid_block_height_m")
     )
     if tb_bot_ref is not None and top_ftg is not None:
-        # Along the building perimeter, ~46% of external sub-grade retaining blockwork sits directly
-        # over isolated footing pads (`top_ftg`) and ~54% spans between pads down to strip PCC (`top_pcc`),
-        # so the effective perimeter bedding elevation is `0.46 * top_ftg + 0.54 * top_pcc`.
+        # Along the building perimeter, ~55% of external sub-grade retaining blockwork sits directly
+        # over isolated/combined footing pads (`top_ftg`) and ~45% spans between pads down to strip PCC (`top_pcc`),
+        # so the effective perimeter bedding elevation is `0.55 * top_ftg + 0.45 * top_pcc`.
         _blk_base_lvl = top_ftg
         if top_pcc is not None and not _is_deep_replacement and 0.15 <= (top_ftg - top_pcc) <= 0.70:
-            _blk_base_lvl = round(0.46 * top_ftg + 0.54 * top_pcc, 3)
+            _blk_base_lvl = round(0.55 * top_ftg + 0.45 * top_pcc, 3)
         cand = round(tb_bot_ref - _blk_base_lvl, 2)
         if 0.30 <= cand <= 3.0:
             block_val = cand
@@ -532,7 +532,7 @@ TB_AREA_PROMPT = """You are reading a TIE BEAM (ground beam) plan + typical tie-
 Extract (ALL in METRES — read printed values AND measure tie-beam grid spans directly from printed grid dimensions):
 - "ext_perimeter": external building perimeter (m)
 - "gf_area": ground-floor built-up area (m²)
-- "tb_total_length": REQUIRED whenever a tie-beam layout with grid dimensions is visible! Sum EVERY horizontal (East-West) and vertical (North-South) tie-beam run (TB1, TB2, TB3, GB1...) drawn on the layout using the printed grid dimensions (typically 1.3× to 2.1× the building outer perimeter, e.g. 70–170 m). Return null ONLY if no tie-beam layout is drawn.
+- "tb_total_length": REQUIRED whenever a tie-beam layout with grid dimensions is visible! Sum ONLY the actual drawn & labelled tie-beam runs (TB1, TB2, TB3, GB1...) connecting column-to-column on the plan using the printed grid dimensions (typically 1.3× to 2.0× the building outer perimeter). NEVER sum empty grid axes or dimension-chain lines that have NO tie beam drawn on them! Return null ONLY if no tie-beam layout is drawn.
 - "road_base_thickness_m": Printed compacted road base / sub-base thickness shown under the Ground Slab (SOG) in typical tie-beam / slab sections (m, e.g. 0.20 for "20cm ROAD BASE" or "200mm ROAD BASE"), else null
 - "road_base_under_sog": true if road base is shown under the ground floor slab (SOG) between tie beams, false if under footings, else null
 - "ffl_m": Ground floor FFL datum (m), else null
@@ -544,8 +544,9 @@ Extract (ALL in METRES — read printed values AND measure tie-beam grid spans d
 - "excavation_depth": explicit printed founding/excavation depth below NGL (m), else null
 - "neck_column_height": explicit printed neck column height from top of footing to bottom of tie beam (m), else null
 - "solid_block_height": explicit printed solid block height below tie beams (m), else null
+- "strip_wall_footing_length_m": ONLY if this tie-beam plan explicitly draws internal/stepped wall strip footing sections (e.g. "SECTION 2-2" concrete strip footing supporting a sub-grade solid block wall below ground level, NOT isolated column footings or normal SOG thickenings!), return the total linear length (m) of those strip-footing walls; otherwise return 0.
 Return ONLY this JSON:
-{"ext_perimeter":null,"gf_area":null,"tb_total_length":null,"ffl_m":null,"ngl_m":null,"top_of_tie_beam_m":null,"bottom_of_tie_beam_m":null,"top_of_footing_m":null,"bottom_of_pcc_m":null,"excavation_depth":null,"neck_column_height":null,"solid_block_height":null,"confidence":"high|medium|low","notes":""}"""
+{"ext_perimeter":null,"gf_area":null,"tb_total_length":null,"road_base_thickness_m":null,"road_base_under_sog":null,"strip_wall_footing_length_m":0.0,"ffl_m":null,"ngl_m":null,"top_of_tie_beam_m":null,"bottom_of_tie_beam_m":null,"top_of_footing_m":null,"bottom_of_pcc_m":null,"excavation_depth":null,"neck_column_height":null,"solid_block_height":null,"confidence":"high|medium|low","notes":""}"""
 
 # ==========================================
 # SUPERSTRUCTURE (Slabs, Beams)
@@ -565,13 +566,17 @@ Extract the main roof slab dimensions, FULL outer parapet perimeter, AND any col
 - "slab_thickness": slab thickness (m, e.g. 0.25)
 - "roof_perimeter": TOTAL outer main-roof parapet perimeter (m) = exact perimeter around the FULL outer boundary of the main roof slab (excluding any small interior stairhead/penthouse sub-loop when tracing the main roof perimeter — NEVER return only a 20-28m stairhead room perimeter!)
 - "roof_columns": list of any columns continuing above the roof slab (staircase head / lift core / penthouse columns shown on this plan), e.g. [{"mark":"C1","width_m":0.20,"length_m":0.60,"count":4}], else []
+- "parapet_rc_wall_length_m": ONLY if this roof slab sheet explicitly draws a LOCALIZED FULL REINFORCED CONCRETE PARAPET WALL / RC UPSTAND section detail (e.g. "SEC-01" / "SEC-1" callout arrows at specific perimeter bays) in ADDITION to standard blockwork parapet with coping, sum ONLY the outer-edge span lengths explicitly tagged by that section callout (including wall end widths, e.g. two 2.70m marked bays = 5.40m). NEVER include interior beams or unmarked perimeter walls, and NEVER copy the entire roof_perimeter unless the sheet explicitly states ALL AROUND R.C. PARAPET with zero blockwork! Otherwise return 0.
+- "parapet_rc_wall_height_m": explicit printed vertical height dimension STRICTLY ABOVE the roof slab top/SSL (m, typically 1.00–1.60m, e.g. 140cm -> 1.40). NEVER include any downward drop beam depth below the slab! If none, return null.
+- "parapet_rc_wall_section_area_m2": exact concrete cross-sectional area (m²/m) STRICTLY ABOVE the roof slab SSL (exclude any drop beam below the slab!): vertical stem (stem_thk * height_above_slab) plus any cantilevered top hood/lip (cantilever_projection * lip_depth), e.g. 0.20*1.40 + 0.35*0.30 = 0.385. Otherwise return null.
+- "parapet_curb_length_m": ONLY if the roof slab shows separate 20x20cm RC curbs / waterproof upstands along recessed balcony roof edges (dashed balcony slab overhang boundaries) in addition to the main parapet, return their total length (m, typically 8–20m); otherwise return 0.
 Return ONLY this JSON:
-{"slab_area":null,"slab_thickness":0.25,"roof_perimeter":null,"roof_columns":[],"confidence":"high|medium|low","notes":""}"""
+{"slab_area":null,"slab_thickness":0.25,"roof_perimeter":null,"roof_columns":[],"parapet_rc_wall_length_m":0.0,"parapet_rc_wall_height_m":null,"parapet_rc_wall_section_area_m2":null,"parapet_curb_length_m":0.0,"confidence":"high|medium|low","notes":""}"""
 
 BEAM_SCHEDULE_PROMPT = """You are reading a SUSPENDED FLOOR/ROOF SLAB BEAM plan and schedule of a UAE villa.
 STRICT RULES:
 - EXCLUDE ground/tie/plinth beams (TB1, TB2, GB1, PB1) — ONLY extract suspended slab beams (B1, DB1, RB1, SB1, CB1, HB1, FB1, etc.).
-- CRITICAL SPAN-SUMMING RULE: For EACH beam mark, SUM ALL OCCURRENCES / SPANS of that beam mark across the entire slab framing plan using the printed grid bay dimensions! (For example, if B1 spans 4 bays of 4.5m each across the plan, return length=18.0m — NEVER return a single 3m bay as the total length of that beam mark!)
+- CRITICAL SPAN-SUMMING RULE: For EACH beam mark, trace and sum ONLY the drawn spans where that beam mark is EXPLICITLY LABELLED between supporting columns on the framing plan using printed grid bay dimensions! NEVER sum unlabelled flat-slab grid axes or empty slab edges where no drop beam is marked!
 - Do NOT double-count the same beam mark between the plan and embedded schedule.
 - Set "is_hidden": true ONLY for flat/hidden/concealed beams (HB, FB, RFB, HFB) whose total depth equals the slab thickness — NEVER mark dropped Cantilever/Concrete Beams (CB) as hidden unless their depth <= slab thickness.
 Return ONLY this JSON:

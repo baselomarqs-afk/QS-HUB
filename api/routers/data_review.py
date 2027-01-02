@@ -476,6 +476,20 @@ def reconstruct_project_inputs(state_data: dict):
                 r["size_source"] = "ai_schedule"
             merged_doors.append(_normalize_opening_row(r, is_window=False))
 
+        # Preserve any AI-schedule Aluminum Sliding Glass Doors (bare SD, SD1, SGD, SLD) that vector
+        # regex counting missed (since numbered plan regexes skip unnumbered marks like bare "SD")!
+        _vec_door_marks = {normalize_mark(str(r.get("mark") or "").strip()) for r in merged_doors}
+        _vec_win_marks = {normalize_mark(str(r.get("mark") or "").strip()) for r in merged_windows}
+        for _ad_sg in (openings.get("doors") or []):
+            _ad_mk = str(_ad_sg.get("mark") or _ad_sg.get("type") or "").strip().upper()
+            _ad_nm = normalize_mark(_ad_mk)
+            if re.match(r"^(?:SD|SGD|SLD)(?:\s*[-]?\s*\d+)?$", _ad_mk):
+                if _ad_nm not in _vec_door_marks and _ad_nm not in _vec_win_marks:
+                    _sg_copy = _normalize_opening_row(dict(_ad_sg), is_window=True)
+                    if float(_sg_copy.get("width_m") or 0) >= 1.50 or float(_sg_copy.get("height_m") or 0) >= 2.50:
+                        merged_windows.append(_sg_copy)
+                        _vec_win_marks.add(_ad_nm)
+
         v_area = round(sum(float(r["width_m"]) * float(r["height_m"]) * int(r["count"]) for r in merged_windows), 2)
         v_win_cnt = sum(int(r["count"]) for r in merged_windows)
         ai_win_cnt = sum(int(w.get("count") or 0) for w in (openings.get("windows") or []))
@@ -567,7 +581,7 @@ def reconstruct_project_inputs(state_data: dict):
             _dmk = str(_dr.get("mark") or _dr.get("type") or "").strip().upper()
             _dw = float(_dr.get("width_m") or 0.0)
             _dh = float(_dr.get("height_m") or 0.0)
-            if re.match(r"^(?:SD|SGD|SLD)\s*[-]?\s*\d+", _dmk) and (_dw >= 1.50 or _dh >= 2.50):
+            if re.match(r"^(?:SD|SGD|SLD)(?:\s*[-]?\s*\d+)?$", _dmk) and (_dw >= 1.50 or _dh >= 2.50):
                 _sliding_glass.append(_dr)
             else:
                 _wood_doors.append(_dr)
@@ -687,9 +701,11 @@ def reconstruct_project_inputs(state_data: dict):
             # never inflate enclosed indoor floor area!
             rm_wet_area = 0.0
             rm_wet_perim = 0.0
+            rm_non_skirt_perim = 0.0
             rm_balc_area = 0.0
             rm_outdoor_area = 0.0
             rm_indoor_area = 0.0
+            _NON_SKIRT_RE = re.compile(r"\b(?:porch|spiral\s*stair|ramp|veranda|verandah|open\s+to\s+below|void)\b", re.IGNORECASE)
             for rm in (page.get("rooms") or []):
                 if not isinstance(rm, dict):
                     continue
@@ -713,9 +729,13 @@ def reconstruct_project_inputs(state_data: dict):
                         rm_wet_perim += 4.0 * (ra ** 0.5)
                 else:
                     rm_indoor_area += ra
+                    if _NON_SKIRT_RE.search(rname) and rl > 0 and rw > 0:
+                        rm_non_skirt_perim += 2.0 * (rl + rw)
 
             page_wet_area = max(float(page.get("wet_area") or 0.0), round(rm_wet_area, 2))
             page_wet_perim = max(float(page.get("wet_perimeter") or 0.0), round(rm_wet_perim, 2))
+            _raw_dp = float(page.get("dry_perimeter") or 0.0)
+            page_dry_perim = round(max(_raw_dp - rm_non_skirt_perim, 0.0), 2) if _raw_dp > 0.0 else 0.0
             # Prefer deterministic sum of itemized balcony/terrace rooms when the room list is populated
             # so a noisy scalar balcony_area hallucination (e.g. an indoor double-height void) cannot inflate Wet WP.
             _has_rich_rooms = len(page.get("rooms") or []) >= 4
@@ -743,7 +763,7 @@ def reconstruct_project_inputs(state_data: dict):
                     "ext_perimeter": page.get("ext_perimeter") or 0.0,
                     "wet_area": page_wet_area,
                     "wet_perimeter": page_wet_perim,
-                    "dry_perimeter": page.get("dry_perimeter") or 0.0,
+                    "dry_perimeter": page_dry_perim,
                     "balcony_area": page_balc_area,
                     "height": page.get("floor_height") or page.get("floor_height_m") or 4.0,
                     "rooms_area_sum": round(rm_indoor_area, 2),
@@ -999,6 +1019,34 @@ def reconstruct_project_inputs(state_data: dict):
             _cand_ra = float(page.get("slab_area") or page.get("total_floor_area") or 0.0)
             if _cand_ra > 0:
                 _roof_area_cands.append((round(_cand_ra, 2), page_key, page))
+            # Propagate explicit localized partial RC parapet wall / balcony curb lengths from roof_slab
+            # (reject bogus full-perimeter copy unless parapet_type is explicitly rc_parapet_wall!)
+            _rc_pl = float(page.get("parapet_rc_wall_length_m") or 0.0)
+            _rp_chk_rc = float(page.get("roof_perimeter") or confirmed.get("roof_perimeter") or 0.0)
+            _rc_is_full_perim_misread = (_rp_chk_rc > 20.0 and _rc_pl >= _rp_chk_rc * 0.85 and confirmed.get("parapet_type") != "rc_parapet_wall")
+            if _rc_pl > 0.0 and not _rc_is_full_perim_misread and _rc_pl > float(confirmed.get("parapet_rc_wall_length_m") or 0.0):
+                confirmed["parapet_rc_wall_length_m"] = round(_rc_pl, 2)
+                _rc_ph = float(page.get("parapet_rc_wall_height_m") or 0.0)
+                if 0.6 <= _rc_ph <= 1.80:
+                    confirmed["parapet_rc_wall_height_m"] = round(_rc_ph, 2)
+                _rc_sa = float(page.get("parapet_rc_wall_section_area_m2") or 0.0)
+                _rc_h_ref = float(confirmed.get("parapet_rc_wall_height_m") or confirmed.get("parapet_height") or 1.4)
+                if 0.15 <= _rc_sa <= min(0.75, _rc_h_ref * 0.42):
+                    confirmed["parapet_rc_wall_section_area_m2"] = round(_rc_sa, 3)
+            _pc_l = float(page.get("parapet_curb_length_m") or 0.0)
+            if _pc_l > 0.0 and _pc_l > float(confirmed.get("parapet_curb_length_m") or 0.0):
+                confirmed["parapet_curb_length_m"] = round(_pc_l, 2)
+        elif dtype == "tie_beam":
+            _tb_ep = float(page.get("ext_perimeter") or 0.0)
+            if 25.0 <= _tb_ep <= 200.0:
+                confirmed["tb_sheet_ext_perimeter"] = round(_tb_ep, 2)
+            _swf_l = float(page.get("strip_wall_footing_length_m") or 0.0)
+            if 0.0 < _swf_l <= 80.0:
+                confirmed["strip_wall_footing_length_m"] = round(_swf_l, 2)
+        elif dtype in ("sections", "elevations"):
+            _fch = float(page.get("false_ceiling_height_m") or 0.0)
+            if 2.20 <= _fch <= 3.80 and not confirmed.get("false_ceiling_height_m"):
+                confirmed["false_ceiling_height_m"] = round(_fch, 2)
         elif dtype == "setting_out":
             _so_pl = float(page.get("plot_length_m") or page.get("plot_length") or 0.0)
             _so_pw = float(page.get("plot_width_m") or page.get("plot_width") or 0.0)
@@ -1497,8 +1545,7 @@ def reconstruct_project_inputs(state_data: dict):
                 except (TypeError, ValueError):
                     pass
         if _dr_ftg_depths and "footing_thickness_m" not in _dr_lvl:
-            _dr_ftg_depths.sort()
-            _dr_lvl["footing_thickness_m"] = _dr_ftg_depths[len(_dr_ftg_depths) // 2]
+            _dr_lvl["footing_thickness_m"] = round(sum(_dr_ftg_depths) / len(_dr_ftg_depths), 3)
         # Merge deterministic structural PDF text-layer specs (e.g. General Notes "75mm CONCRETE BLINDING",
         # "200mm COMPACTED ROAD BASE") — explicit printed spec beats unprinted default 0.10m!
         _str_sg = state_data.get("_str_subgrade") or {}
@@ -1782,9 +1829,12 @@ def reconstruct_project_inputs(state_data: dict):
     ]
     _arch_gf_ep = _raw_gf_ep_vals[0] if _raw_gf_ep_vals else 0.0
     _arch_1f_ep = _raw_1f_ep_vals[0] if _raw_1f_ep_vals else 0.0
-    _arch_ep_agreed = (
+    _arch_plans_agree_ep = (
         _arch_gf_ep >= 25.0 and _arch_1f_ep >= 25.0
         and abs(_arch_gf_ep - _arch_1f_ep) <= max(_arch_gf_ep, _arch_1f_ep) * 0.05
+    )
+    _arch_ep_agreed = (
+        _arch_plans_agree_ep
         and (_gf_chk_p <= 0.0 or ((_arch_gf_ep / 4.0) ** 2) >= _gf_chk_p * 0.98)
     )
     if (
@@ -1802,6 +1852,32 @@ def reconstruct_project_inputs(state_data: dict):
             # preserve the agreeing architectural ext_perimeter (do NOT overwrite it with 2*(LL+LW)
             # and do NOT shrink longest_length/width which drive foundation excavation footprint!).
             pass
+        elif _arch_plans_agree_ep and _gf_chk_p >= 90.0 and _min_ortho_perim > _cur_ep_chk * 1.08:
+            # GF & 1F architectural plans agree on the main grid perimeter, while official gf_area
+            # is modestly larger than the main grid box (e.g. small facade projections) AND LL x LW
+            # comes from the wider spread-footing footprint. Scale the agreeing architectural perimeter
+            # proportionally by sqrt(gf_area / arch_box_area) instead of adopting footing overhang!
+            _arch_box_a = 0.0
+            for _pg in ext_res.values():
+                if isinstance(_pg, dict) and _pg.get("_ok") and (_pg.get("detected_type") or _pg.get("drawing_type")) == "ground_floor_plan":
+                    _ol = float(_pg.get("overall_length_m") or 0.0)
+                    _ow = float(_pg.get("overall_width_m") or 0.0)
+                    if _ol >= 6.0 and _ow >= 6.0:
+                        _arch_box_a = _ol * _ow
+                        break
+            if _arch_box_a <= 0.0:
+                _arch_box_a = (_arch_gf_ep / 4.0) ** 2
+            _scaled_ep = round(min(_min_ortho_perim, _arch_gf_ep * math.sqrt(_gf_chk_p / _arch_box_a)), 2)
+            if _scaled_ep > _cur_ep_chk:
+                confirmed["ext_perimeter"] = _scaled_ep
+                if "gf" in confirmed.get("floors", {}):
+                    confirmed["floors"]["gf"]["ext_perimeter"] = _scaled_ep
+                sources["ext_perimeter"] = "Architectural Perimeter (Area-Scaled)"
+            _f1_chk = (confirmed.get("floors") or {}).get("1f")
+            if isinstance(_f1_chk, dict) and not _f1_chk.get("is_stair_room"):
+                _f1_a_p = float(_f1_chk.get("area") or 0.0)
+                if _f1_a_p >= 90.0:
+                    _f1_chk["ext_perimeter"] = round(min(_min_ortho_perim * 1.05, _arch_1f_ep * math.sqrt(_f1_a_p / _arch_box_a)), 2)
         elif 0 < _cur_ep_chk < _min_ortho_perim * 0.96:
             confirmed["ext_perimeter"] = _min_ortho_perim
             if "gf" in confirmed.get("floors", {}):
@@ -1910,6 +1986,67 @@ def reconstruct_project_inputs(state_data: dict):
             sources["total_villa_height"] = (
                 "Floor-Sum Guard (Fixed Single-Floor Read)" if _vh_too_low else "Math Fallback (Sum of Floors)"
             )
+    elif _cur_vh > 0.0 and sources.get("total_villa_height") != "User Verified":
+        # Upper vertical consistency guard: when NO upper roof/stair-room/penthouse floor exists
+        # above the main roof, continuous facade height to main parapet top must be consistent with
+        # (roof_ffl - ngl + parapet_height) or (plinth_rise + sum(floor_heights) + parapet_height).
+        # Prevents stale CAD top-of-parapet typos or localized architectural feature peaks from
+        # inflating external plaster across the entire perimeter.
+        _has_roof_struct = (
+            float((_fl_dict.get("roof") or {}).get("area") or 0.0) > 12.0
+            or bool(confirmed.get("columns_roof"))
+            or any(
+                bool((_fl_dict.get(k) or {}).get("is_stair_room"))
+                for k in ("1f", "2f", "roof")
+            )
+        )
+        if not _has_roof_struct:
+            _exp_roof_ffl = 0.0
+            _exp_ngl = 0.0
+            for _pg in ext_res.values():
+                if not isinstance(_pg, dict) or not _pg.get("_ok"):
+                    continue
+                if (_pg.get("detected_type") or _pg.get("drawing_type")) in ("sections", "elevations"):
+                    _rffl = float(_pg.get("roof_ffl_m") or 0.0)
+                    if 5.0 <= _rffl <= 20.0 and _exp_roof_ffl <= 0.0:
+                        _exp_roof_ffl = _rffl
+                        _exp_ngl = float(_pg.get("ngl_level") or _pg.get("ngl_m") or 0.0)
+            _par_h_chk = float(confirmed.get("parapet_height") or 0.0)
+            if _exp_roof_ffl > 0.0 and 0.5 <= _par_h_chk <= 2.2:
+                _expected_top = (_exp_roof_ffl - _exp_ngl) + _par_h_chk
+                if _cur_vh > (_expected_top + 0.55):
+                    confirmed["total_villa_height"] = round(_expected_top, 2)
+                    sources["total_villa_height"] = "Vertical Consistency Guard (Roof FFL + Parapet)"
+                    field_warnings["total_villa_height"] = (
+                        f"Extracted total height ({_cur_vh:.2f} m) exceeded Roof FFL + Parapet "
+                        f"({_expected_top:.2f} m) with no roof stair-room — reconciled to {_expected_top:.2f} m."
+                    )
+
+    # Roof screed/waterproofing buildup (Roof FFL - Structural Roof SSL):
+    # Parapet blockwork sits directly on the structural roof slab (SSL), while architectural
+    # sections print parapet height above finished roof level (FFL). When both printed levels
+    # exist and differ by 50–300 mm, propagate the exact buildup so parapet blockwork covers SSL->coping.
+    _str_sg_meta = state_data.get("_str_subgrade") or {}
+    _roof_ssl_cands = list(_str_sg_meta.get("roof_ssl_candidates_m") or [])
+    _roof_ffl_ref = 0.0
+    for _pg in ext_res.values():
+        if not isinstance(_pg, dict) or not _pg.get("_ok"):
+            continue
+        _dt = _pg.get("detected_type") or _pg.get("drawing_type")
+        if _dt in ("sections", "elevations") and _roof_ffl_ref <= 0.0:
+            _rf = float(_pg.get("roof_ffl_m") or 0.0)
+            if 5.0 <= _rf <= 20.0:
+                _roof_ffl_ref = _rf
+        elif _dt == "roof_slab" and _pg.get("roof_ssl_candidates_m"):
+            _roof_ssl_cands.extend(_pg["roof_ssl_candidates_m"])
+    if _roof_ffl_ref > 0.0 and _roof_ssl_cands:
+        _valid_buildups = [
+            round(_roof_ffl_ref - float(_ssl), 3)
+            for _ssl in _roof_ssl_cands
+            if 0.05 <= (_roof_ffl_ref - float(_ssl)) <= 0.30
+        ]
+        if _valid_buildups:
+            confirmed["roof_screed_buildup_m"] = min(_valid_buildups)
 
     # Physical guard for Total Window Area vs Gross Facade Area:
     # A residential villa's glazing cannot exceed 55% of its total gross external facade;

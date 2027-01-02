@@ -385,11 +385,17 @@ def _calc_sog_formwork(i):
 
 def _calc_solid_bw(i):
     """
-    Spec: external_perimeter * 0.9 * height (defaults to 1.0 m average)
-    Solid block under tie beams along external perimeter.
+    Spec: sub-grade solid blockwork beneath external tie beams (using tie-beam perimeter when
+    explicitly drawn, else building external_perimeter) plus any explicit internal strip-footing
+    retaining walls drawn on the tie-beam plan (e.g. Section 2-2 strip footings).
     """
     height = _g(i, "solid_block_height", 1.0)
-    return round(_g(i, "external_perimeter") * 0.9 * height, 2)
+    ep = _g(i, "external_perimeter")
+    tb_ep = _g(i, "tb_sheet_ext_perimeter", 0.0)
+    perim = tb_ep if (tb_ep >= 25.0 and ep > 0 and 0.84 * ep <= tb_ep <= ep) else ep
+    strip_l = max(_g(i, "strip_wall_footing_length_m", 0.0), 0.0)
+    strip_area = strip_l * (height + 0.50) if strip_l > 0 else 0.0
+    return round((perim * height) + strip_area, 2)
 
 
 def _calc_bw_bitumen(i):
@@ -425,17 +431,30 @@ def _calc_parapet_block(i):
     Parapet Block Work (E.4) — strictly honours structural parapet_type:
       - 'rc_parapet_wall': 0.0 (entire parapet is reinforced concrete wall, no blockwork)
       - 'block_only': roof_perimeter * parapet_height (no RC coping beam)
-      - 'block_with_rc_coping' (standard default): roof_perimeter * max(parapet_height - 0.20, 0)
-        since top 200 mm is the RC coping beam (D.11).
+      - 'block_with_rc_coping' (standard default): net block perimeter * max(eff_height - 0.20, 0)
+        since top 200 mm is the RC coping beam (D.11); deducts any partial full-RC parapet wall run.
+        When structural roof drawings print parapet height from Structural Slab Level (SSL)
+        via `parapet_rc_wall_height_m` (0.10–0.35 m taller than architectural FFL parapet height
+        due to roof insulation/screed buildup), use that structural SSL height for blockwork.
     """
     ptype = str(i.get("parapet_type") or "block_with_rc_coping").lower()
     if ptype == "rc_parapet_wall":
         return 0.0
+    rp = _g(i, "roof_perimeter")
     height = _g(i, "parapet_height", 1.0)
+    rc_h = _g(i, "parapet_rc_wall_height_m", 0.0)
+    buildup = _g(i, "roof_screed_buildup_m", 0.0)
+    eff_h = height
+    if height > 0.35 and (height + 0.05) <= rc_h <= (height + 0.35):
+        eff_h = rc_h
+    elif height > 0.35 and 0.05 <= buildup <= 0.30:
+        eff_h = height + buildup
+    rc_len = min(max(_g(i, "parapet_rc_wall_length_m", 0.0), 0.0), rp)
+    blk_perim = max(rp - rc_len, 0.0)
     if ptype == "block_only":
-        return round(_g(i, "roof_perimeter") * height, 2)
-    blk_h = max(height - 0.20, 0.0) if height > 0.35 else height
-    return round(_g(i, "roof_perimeter") * blk_h, 2)
+        return round(blk_perim * eff_h, 2)
+    blk_h = max(eff_h - 0.20, 0.0) if eff_h > 0.35 else eff_h
+    return round(blk_perim * blk_h, 2)
 
 
 def _calc_parapet_conc(i):
@@ -443,16 +462,26 @@ def _calc_parapet_conc(i):
     Parapet Concrete (D.11) — strictly matches BOQ description & structural parapet_type:
       - 'rc_parapet_wall': roof_perimeter * parapet_thickness * parapet_height (full RC parapet wall)
       - 'block_only': 0.0 (lightweight/hollow block parapet without RC coping)
-      - 'block_with_rc_coping' (standard default): roof_perimeter * 0.20 * 0.20 (200x200 mm RC coping beam)
+      - 'block_with_rc_coping' (standard default):
+          partial full-RC parapet portals/upstands (if drawn: rc_len * rc_sec_area or rc_len * thk * rc_h)
+          + remaining coping beam (max(rp - rc_len, 0) * 0.20 * 0.20)
+          + explicit balcony roof RC curbs (curb_len * 0.20 * 0.20).
     """
     ptype = str(i.get("parapet_type") or "block_with_rc_coping").lower()
     if ptype == "block_only":
         return 0.0
+    rp = _g(i, "roof_perimeter")
+    thk = _g(i, "parapet_thickness", 0.20)
+    height = _g(i, "parapet_height", 1.2)
     if ptype == "rc_parapet_wall":
-        thk = _g(i, "parapet_thickness", 0.20)
-        height = _g(i, "parapet_height", 1.2)
-        return round(_g(i, "roof_perimeter") * thk * height, 2)
-    return round(_g(i, "roof_perimeter") * 0.20 * 0.20, 2)
+        return round(rp * thk * height, 2)
+    rc_len = min(max(_g(i, "parapet_rc_wall_length_m", 0.0), 0.0), rp)
+    rc_h = _g(i, "parapet_rc_wall_height_m", 0.0) or height
+    rc_sec_area = _g(i, "parapet_rc_wall_section_area_m2", 0.0)
+    rc_vol = (rc_len * rc_sec_area) if (rc_len > 0 and 0.15 <= rc_sec_area <= 1.20) else (rc_len * thk * rc_h)
+    curb_len = max(_g(i, "parapet_curb_length_m", 0.0), 0.0)
+    coping_len = max(rp - rc_len, 0.0)
+    return round(rc_vol + (coping_len * 0.20 * 0.20) + (curb_len * 0.20 * 0.20), 2)
 
 def _calc_parapet_rebar(i):
     return round(_calc_parapet_conc(i) * 0.090, 2)
@@ -587,33 +616,44 @@ def _calc_generic_floor_item(item_key: str, inputs: Dict) -> float:
 
     wa_deduct = _g(inputs, "windows_deduction", 0.0)
     da_count = _g(inputs, "doors_deduction_count", 0.0)
-    da_deduct = da_count * 2.0  # Assumed standard door area
+    avg_door_a = _g(inputs, "avg_door_area_m2", 0.0)
+    if not (1.80 <= avg_door_a <= 2.75):
+        avg_door_a = 2.15
+    da_deduct = da_count * avg_door_a
 
     # Structural RC elements occupying external wall plane (POMI / NRM2):
-    # External thermal blockwork is built strictly between perimeter columns and beneath
-    # perimeter drop beams (columns & beams are concrete, not masonry!).
+    # External thermal blockwork is built along wall centerline (deducting exterior corner overlap)
+    # strictly between perimeter columns and beneath perimeter drop beams (columns & beams are concrete!).
     # Note: internal plaster STILL covers the inner face of those RC columns & beams,
     # so `thermal_gross_net_openings` is used for plaster while `thermal_block` deducts RC faces.
+    ep_cl = max(ep - 1.6, ep * 0.96) if ep > 20.0 else ep
     _ext_cols_face = sum(
         max(float(c.get("length_m") or 0), float(c.get("width_m") or 0))
         * float(c.get("count") or 0) * fh
         for c in _lst(inputs, "columns_schedule")
-    ) * 0.72
+    ) * 0.78
     _ov_beams = _lst(inputs, "overhead_beams_schedule") or _lst(inputs, "beams_schedule")
     _ext_beams_face = sum(
         float(b.get("depth_m") or 0)
         * float(b.get("length_m") or 0)
         * float(b.get("count") or 1)
         for b in _ov_beams
-    ) * 0.60
+    ) * 0.65
     _ext_doors_ded = (4.5 if is_gf else 0.0) if da_count > 0 else 0.0
     thermal_gross_net_openings = max(0.0, (ep * fh) - wa_deduct)
-    _struct_wall_ded = min(_ext_cols_face + _ext_beams_face + _ext_doors_ded, thermal_gross_net_openings * 0.42)
-    thermal_block = max(0.0, thermal_gross_net_openings - _struct_wall_ded)
+    _thermal_cl_net_openings = max(0.0, (ep_cl * fh) - wa_deduct)
+    _struct_wall_ded = min(_ext_cols_face + _ext_beams_face + _ext_doors_ded, _thermal_cl_net_openings * 0.45)
+    thermal_block = max(0.0, _thermal_cl_net_openings - _struct_wall_ded)
     internal_block_10 = iwl10 * fh
     internal_block_20 = max(0.0, (iwl20 * fh) - da_deduct)
-    # Wet-area wall tiles run up to false ceiling (~0.50m below slab soffit) net of ~7% wet-room door/window openings
-    wall_tiles = wp * max(fh - 0.50, 0) * 0.93
+    # Wet-area wall tiles run up to bathroom/kitchen false ceiling (honouring explicit section false-ceiling
+    # height when printed on drawings, else structural clear height minus 0.50m ceiling void) net of ~7% openings.
+    _fch = _g(inputs, "false_ceiling_height_m", 0.0)
+    if 2.20 <= _fch <= fh:
+        _tile_h = min(max(_fch - 0.20, 2.20), max(fh - 0.50, 0.0))
+    else:
+        _tile_h = max(fh - 0.50, 0.0)
+    wall_tiles = wp * _tile_h * 0.93
     # QS Golden Rule: Internal Plaster = External Inner Face (incl. RC cols/beams) + 2 × Total Internal Block.
     int_plaster_blocks = thermal_gross_net_openings + 2.0 * (internal_block_20 + internal_block_10)
     int_paint_raw = max(0.0, (dp * fh) - da_deduct - wa_deduct)

@@ -149,13 +149,13 @@ def sum_wall_segments(wall_data: dict) -> dict:
             any_core = bool(_MAIN_CORE_RE.search(between))
             if _enforce_core_20:
                 # Reclaim structural core / main-space / long-span walls back to 20cm when AI stamped 10cm everywhere
-                if any_core or (not any_thin) or L >= 3.65:
+                if any_core or (not any_thin) or L >= 3.95:
                     is_10cm = False
                 else:
                     is_10cm = True
-            elif (not _thk_printed) and (not both_thin) and L >= 3.65:
+            elif (not _thk_printed) and (not both_thin) and L >= 3.95:
                 # BS 5628 / UAE Municipality masonry slenderness law: an unprinted 100mm hollow block
-                # partition at typical UAE floor height (3.8-4.6m) cannot span >= 3.65m unsupported
+                # partition at typical UAE floor height (3.8-4.6m) cannot span >= 4.0m unsupported
                 # between main rooms/corridors — those long spans are 200mm (20cm) blockwork.
                 is_10cm = False
             elif _respect_mostly_20:

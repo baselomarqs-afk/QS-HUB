@@ -391,12 +391,13 @@ def _finishes_from_rooms(data: dict) -> dict:
         l, w = dim(r.get("length_m")), dim(r.get("width_m"))
         return l * w
 
+    _NON_SKIRT_RE = re.compile(r"\b(?:porch|spiral\s*stair|ramp|veranda|verandah|open\s+to\s+below|void)\b", re.IGNORECASE)
     indoor_rooms = [r for r in rooms if not is_balcony(r) and not is_outdoor(r)]
     balcony_rooms_area = sum(area(r) for r in rooms if is_balcony(r))
     total_area = sum(area(r) for r in indoor_rooms)
     wet_area   = sum(area(r) for r in indoor_rooms if is_wet(r))
     wet_per    = sum(per(r)  for r in indoor_rooms if is_wet(r))
-    dry_per    = sum(per(r)  for r in indoor_rooms if not is_wet(r))
+    dry_per    = sum(per(r)  for r in indoor_rooms if not is_wet(r) and not _NON_SKIRT_RE.search(str(r.get("name", ""))))
     sum_per    = sum(per(r)  for r in indoor_rooms)
 
     # Sum doors and windows from rooms
@@ -1191,6 +1192,31 @@ def extract_page(page_arr: np.ndarray, drawing_type: str, page_texts: str, user_
             )
             if isinstance(data, dict) and "_error" in data:
                 return _vision_failure_fallback(drawing_type, data.get("_error"))
+        elif page_arr is not None:
+            import tempfile
+            _tmp_el = None
+            try:
+                _el_bytes = _png_bytes(page_arr)
+                with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as _tf:
+                    _tf.write(_el_bytes)
+                    _tmp_el = _tf.name
+                data = asyncio.run(
+                    extract_elevation_data(
+                        _tmp_el,
+                        mgr,
+                        extra_images=table_crops,
+                        force_reextract=force_reextract,
+                        drawing_type=drawing_type,
+                    )
+                )
+                if isinstance(data, dict) and "_error" in data:
+                    return _vision_failure_fallback(drawing_type, data.get("_error"))
+            finally:
+                if _tmp_el and os.path.exists(_tmp_el):
+                    try:
+                        os.unlink(_tmp_el)
+                    except OSError:
+                        pass
         else:
             data = {"gf_height_m": None, "f1_height_m": None, "total_villa_height_m": None, "parapet_height_m": None}
         if page_texts:

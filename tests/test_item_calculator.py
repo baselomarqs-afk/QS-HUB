@@ -71,7 +71,18 @@ def test_slab_on_grade():
 
 
 def test_solid_block_work():
-    assert _approx(calculate_item("solid_block_work", {"external_perimeter": 80.0, "block_thickness": 1.0}), 72.0)
+    # Exact POMI centerline/perimeter solid blockwork below tie beams (no arbitrary 0.9 haircut)
+    assert _approx(calculate_item("solid_block_work", {"external_perimeter": 80.0, "block_thickness": 1.0}), 80.0)
+    # Optional internal strip-footing retaining walls + valid tb_sheet_ext_perimeter
+    assert _approx(
+        calculate_item("solid_block_work", {
+            "external_perimeter": 60.0,
+            "tb_sheet_ext_perimeter": 54.0,
+            "solid_block_height": 1.0,
+            "strip_wall_footing_length_m": 10.0,
+        }),
+        69.0,  # 54.0*1.0 + 10.0*(1.0 + 0.50)
+    )
 
 
 def test_block_work_bitumen():
@@ -119,7 +130,8 @@ def test_staircase():
 
 # ── Finishes (per-floor pattern) ───────────────────────────────────
 def test_thermal_block():
-    assert _approx(calculate_item("thermal_block_gf", {"ext_perimeter": 80.0, "floor_height": 4.0}), 320.0)
+    # Wall centerline deducts 4 exterior corner overlaps (ep_cl = max(80 - 1.6, 80 * 0.96) = 78.4m)
+    assert _approx(calculate_item("thermal_block_gf", {"ext_perimeter": 80.0, "floor_height": 4.0}), 313.6)
 
 
 def test_internal_block():

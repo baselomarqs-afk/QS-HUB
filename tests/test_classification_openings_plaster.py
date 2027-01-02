@@ -150,7 +150,9 @@ def test_internal_plaster_equals_thermal_plus_2x_internal_block_and_never_below_
     tiles = calculate_item("wall_tiles_gf", inp_normal)
     plaster = calculate_item("int_plaster_gf", inp_normal)
 
-    assert abs(plaster - round(thermal + 2.0 * (blk20 + blk10), 2)) < 0.05
+    thermal_gross_net_win = max(0.0, 60.0 * 4.48 - 40.0)
+    assert abs(plaster - round(thermal_gross_net_win + 2.0 * (blk20 + blk10), 2)) < 0.05
+    assert plaster >= round(thermal + 2.0 * (blk20 + blk10), 2)
     assert plaster >= round(paint + tiles, 2)
 
     # Case B: Even if internal wall length is under-measured, plaster NEVER falls below paint + wall_tiles

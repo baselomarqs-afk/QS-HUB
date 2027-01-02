@@ -711,6 +711,12 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         "parapet_height":    project.get("parapet_height") if project.get("parapet_height") is not None else 0.0,
         "parapet_type":      project.get("parapet_type") or "block_with_rc_coping",
         "parapet_thickness": safe_float(project.get("parapet_thickness")) or 0.20,
+        "parapet_rc_wall_length_m": safe_float(project.get("parapet_rc_wall_length_m")) or 0.0,
+        "parapet_rc_wall_height_m": safe_float(project.get("parapet_rc_wall_height_m")) or 0.0,
+        "parapet_rc_wall_section_area_m2": safe_float(project.get("parapet_rc_wall_section_area_m2")) or 0.0,
+        "parapet_curb_length_m":    safe_float(project.get("parapet_curb_length_m")) or 0.0,
+        "roof_screed_buildup_m":    safe_float(project.get("roof_screed_buildup_m")) or 0.0,
+        "false_ceiling_height_m":   safe_float(project.get("false_ceiling_height_m")) or 0.0,
         "excavation_depth":  safe_float(project.get("excavation_depth")) if project.get("excavation_depth") is not None else 0.0,
         "neck_column_height": safe_float(project.get("neck_column_height")) if project.get("neck_column_height") is not None else 0.0,
         "solid_block_height": safe_float(project.get("solid_block_height")) if project.get("solid_block_height") is not None else 0.0,
@@ -728,6 +734,8 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         "tb_width":          tb_w,
         "tb_depth":          tb_d,
         "tb_total_length":   tb_len,
+        "tb_sheet_ext_perimeter": safe_float(project.get("tb_sheet_ext_perimeter")) or 0.0,
+        "strip_wall_footing_length_m": safe_float(project.get("strip_wall_footing_length_m")) or 0.0,
         "doors_schedule":    _doors(project),
         "windows_schedule":  _windows(project),
         "total_windows_area": (
@@ -881,6 +889,8 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
         )
     else:
         _grid_tb_est = round(_ep * 2.0, 2) if _ep > 0 else 0.0
+    _tb_sheet_ep = safe_float(project.get("tb_sheet_ext_perimeter")) or 0.0
+    _tb_cap_ep = _tb_sheet_ep if (_ep > 0 and _tb_sheet_ep >= max(35.0, _ep * 0.84) and _tb_sheet_ep <= _ep) else _ep
     if _ep > 0 and base["tb_total_length"] < (_grid_tb_est * 0.85):
         if _grid_tb_est > base["tb_total_length"]:
             estimates.append(
@@ -888,12 +898,13 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
                 f"~{round(_ep)} m perimeter) - raised to {_grid_tb_est} m via bay-grid geometry; confirm in review."
             )
             base["tb_total_length"] = _grid_tb_est
-    elif _ep > 0 and base["tb_total_length"] > (_ep * 2.18):
+    elif _tb_cap_ep > 0 and base["tb_total_length"] > (_tb_cap_ep * 2.18):
+        _capped_tb = round(min(_grid_tb_est, _tb_cap_ep * 1.85), 2)
         estimates.append(
             f"Tie-beam length looked over-read ({round(base['tb_total_length'])} m vs a "
-            f"~{round(_ep)} m perimeter) - capped to {_grid_tb_est} m via bay-grid geometry; confirm in review."
+            f"~{round(_tb_cap_ep)} m perimeter) - capped to {_capped_tb} m via bay-grid geometry; confirm in review."
         )
-        base["tb_total_length"] = _grid_tb_est
+        base["tb_total_length"] = _capped_tb
 
     if nc_estimated and base["foundations_schedule"]:
         estimates.append("neck columns (typical 0.30×0.40 m section × footing count)")
@@ -1136,6 +1147,17 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
             _above_thk = min(max(_above_thk or 0.24, 0.20), 0.35)
             _clear_fh = round(_f2f_fh - _above_thk, 2)
 
+        # Compute real weighted average door opening area from extracted door schedule (clamped 1.95..2.65 m²)
+        _d_area_sum, _d_cnt_sum = 0.0, 0
+        for _drow in ((project.get("openings") or {}).get("doors") or []):
+            _dw = safe_float(_drow.get("width_m") or 0)
+            _dh = safe_float(_drow.get("height_m") or 0)
+            _dc = safe_int(_drow.get("count") or 0)
+            if 0.6 <= _dw <= 2.5 and 1.8 <= _dh <= 3.5 and _dc > 0:
+                _d_area_sum += (_dw * _dh) * _dc
+                _d_cnt_sum += _dc
+        _avg_door_a = round(min(max(_d_area_sum / _d_cnt_sum, 1.95), 2.65), 2) if _d_cnt_sum > 0 else 2.15
+
         floors[fk] = {
             "floor_id":         fk,
             "is_ground_floor":  bool(f.get("is_ground_floor", fk == "gf")),
@@ -1143,6 +1165,7 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
             "slab_area":        area,
             "slab_thickness":   slab_thk,
             "floor_height":     _clear_fh,
+            "false_ceiling_height_m": safe_float(project.get("false_ceiling_height_m")) or 0.0,
             "ext_perimeter":    _ep_fk,
             "external_perimeter": _ep_fk,
             "int_walls_length": project.get("int_walls_length") if (fk == "gf" and not _has_per_floor_walls and project.get("int_walls_length") is not None) else _wtot_fk,
@@ -1156,6 +1179,7 @@ def build_inputs(project: dict) -> tuple[dict, dict, dict]:
             "columns_schedule": _cols,
             "windows_deduction": base["total_windows_area"] * area_ratio,
             "doors_deduction_count": base["total_doors_count"] * area_ratio,
+            "avg_door_area_m2": _avg_door_a,
         }
 
         # ── Euler Planar Wall-Conservation Lower Bound ─────────────────────

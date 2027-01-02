@@ -35,6 +35,7 @@ Return ONLY this JSON (no markdown, no explanations):
   "gf_height_m": null,
   "f1_height_m": null,
   "f2_height_m": null,
+  "false_ceiling_height_m": null,
   "total_villa_height_m": null,
   "parapet_height_m": null,
   "parapet_thickness_m": null,
@@ -76,6 +77,7 @@ Look carefully at the bottom sub-grade zone (footing pad, PCC blinding, neck col
 - "gf_height_m": Ground floor-to-floor height (m), else null
 - "f1_height_m": First floor-to-floor height (m), else null
 - "f2_height_m": Second floor-to-floor height if G+2 (m), else null
+- "false_ceiling_height_m": Printed clear height from FFL to suspended gypsum FALSE CEILING (m, e.g. 3.00 or 2.80) ONLY if explicitly dimensioned/labelled on this section drawing, else null
 - "total_villa_height_m": Total building height from ground to roof/parapet (m), else null
 - "parapet_height_m": Printed roof parapet height (m), else null
 - "parapet_thickness_m": Printed roof parapet thickness (m), else null
@@ -98,6 +100,7 @@ Return ONLY this JSON (no markdown, no explanations):
   "gf_height_m": null,
   "f1_height_m": null,
   "f2_height_m": null,
+  "false_ceiling_height_m": null,
   "total_villa_height_m": null,
   "parapet_height_m": null,
   "parapet_thickness_m": null,
